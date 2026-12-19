@@ -1,7 +1,6 @@
 //! Command implementations. Every command returns an exit code.
 
 pub mod build;
-pub mod compose;
 pub mod cp;
 pub mod create;
 pub mod delegate;
@@ -16,6 +15,8 @@ pub mod mount;
 pub mod net;
 pub mod oauth;
 pub mod os;
+pub mod policy;
+pub mod project;
 pub mod provider;
 pub mod provision;
 pub mod ps;
@@ -27,8 +28,10 @@ pub mod run;
 pub mod runs;
 pub mod secret;
 pub mod start;
+pub mod stats;
 pub mod sync;
 pub mod tui;
+pub mod utm;
 
 use crate::cli::Cmd;
 use crate::ctx::Ctx;
@@ -142,6 +145,9 @@ fn parent_process_id() -> u32 {
 
 /// Dispatch a CLI command through admission, locking, and journaling.
 pub fn dispatch(ctx: &Ctx, cmd: Cmd) -> Result<i32> {
+    if let Some(request) = tui::request(&cmd) {
+        return tui::run_shell(ctx, request);
+    }
     // The hidden worker is served by the binary before `Ctx` exists (see
     // `main::execute_command`); dispatching it here would run it after full
     // operator-plane initialization, which is the original bug this prevents.
@@ -150,29 +156,27 @@ pub fn dispatch(ctx: &Ctx, cmd: Cmd) -> Result<i32> {
             "the sandbox runtime worker must be served by the vmcrate binary before context initialization, not through commands::dispatch"
         );
     }
-    reject_incompatible_managed_vm_action(ctx, &cmd)?;
     if let Some((admission, names)) = operation_lock_plan(ctx, &cmd)? {
-        // This is the only acquisition point for CLI commands. Internal
-        // *_named helpers stay lock-free so compose/build do not recurse.
         let _locks = OperationLocks::acquire_from_env(&ctx.state, admission, &names)?;
+        reject_incompatible_managed_vm_action(ctx, &cmd)?;
         dispatch_journaled(ctx, cmd)
     } else {
+        reject_incompatible_managed_vm_action(ctx, &cmd)?;
         dispatch_journaled(ctx, cmd)
     }
 }
 
 fn reject_incompatible_managed_vm_action(ctx: &Ctx, cmd: &Cmd) -> Result<()> {
-    use crate::cli::{ComposeAction, DockerAction, MountAction, NetPairAction};
+    use crate::cli::{DockerAction, MountAction, NetPairAction};
     let mut targets = Vec::<String>::new();
-    let reason: &'static str;
-    match cmd {
+    let reason = match cmd {
         Cmd::Start { name, .. } | Cmd::Restart { name, .. } => {
             targets.push(name.clone());
-            reason = "start/restart would bypass the sandbox runtime's enforced network boundary";
+            "start/restart would bypass the sandbox runtime's enforced network boundary"
         }
         Cmd::Ssh { name } | Cmd::Exec { name, .. } | Cmd::Keyinstall { name } => {
             targets.push(name.clone());
-            reason = "this command uses the ordinary SSH/IP path; use the sandbox Tart Guest Agent session path";
+            "this command uses the ordinary SSH/IP path; use the sandbox Tart Guest Agent session path"
         }
         Cmd::Cp {
             source,
@@ -184,74 +188,33 @@ fn reject_incompatible_managed_vm_action(ctx: &Ctx, cmd: &Cmd) -> Result<()> {
             if let Some((name, _)) = destination.split_once(':') {
                 targets.push(name.to_owned());
             }
-            reason =
-                "file copy currently uses ordinary SSH/IP; use the sandbox-aware transfer path";
+            "file copy currently uses ordinary SSH/IP; use the sandbox-aware transfer path"
         }
         Cmd::Mount {
             name,
             action: Some(MountAction::Add { .. } | MountAction::Remove { .. }),
         } => {
             targets.push(name.clone());
-            reason = "mount changes are not admitted for managed agent sandboxes";
+            "mount changes are not admitted for managed agent sandboxes"
         }
         Cmd::Docker {
             action: DockerAction::Enable { vm },
         } => {
             targets.push(vm.clone());
-            reason = "host Docker authority is not admitted for managed agent sandboxes";
+            "host Docker authority is not admitted for managed agent sandboxes"
         }
         Cmd::Sync { name } => {
             targets.push(name.clone());
-            reason = "network synchronization is not admitted for managed agent sandboxes";
+            "network synchronization is not admitted for managed agent sandboxes"
         }
         Cmd::Net {
             action: NetPairAction::Pair { a, b, .. } | NetPairAction::Unpair { a, b },
         } => {
             targets.extend([a.clone(), b.clone()]);
-            reason = "guest peer networking is not admitted for managed agent sandboxes";
-        }
-        Cmd::Compose {
-            file,
-            env_file,
-            action,
-        } => {
-            let target_specs = match action {
-                ComposeAction::Up { .. } | ComposeAction::Restart | ComposeAction::Down => None,
-                ComposeAction::Exec { vm, .. } => Some(vec![vm.as_str()]),
-                ComposeAction::Net {
-                    action: crate::cli::NetAction::Sync,
-                } => None,
-                _ => return Ok(()),
-            };
-            let path = match file {
-                Some(file) => std::path::PathBuf::from(file),
-                None => ["vmcrate-compose.yaml", "vmcrate-compose.yml"]
-                    .into_iter()
-                    .map(std::path::PathBuf::from)
-                    .find(|p| p.is_file())
-                    .ok_or_else(|| anyhow::anyhow!("compose file not found"))?,
-            };
-            let mut warnings = Vec::new();
-            let env = crate::envfile::load_env_source(
-                &path,
-                env_file.as_deref().map(std::path::Path::new),
-                &mut warnings,
-            )?;
-            let project = crate::compose::Compose::load(&path, &env, &mut warnings)?;
-            targets = project
-                .vms
-                .iter()
-                .filter(|spec| {
-                    target_specs
-                        .as_ref()
-                        .is_none_or(|names| names.contains(&spec.name.as_str()))
-                })
-                .map(|spec| project.full_name(&ctx.cfg, spec))
-                .collect();
-            reason = "compose uses ordinary VM lifecycle/network handlers for owned sandboxes";
+            "guest peer networking is not admitted for managed agent sandboxes"
         }
         _ => return Ok(()),
-    }
+    };
     for raw in targets {
         let name = match ctx.normalize_name(&raw) {
             Ok(name) if ctx.state.conf_file(&name).is_file() => name,
@@ -324,7 +287,7 @@ fn journal_intent(ctx: &Ctx, cmd: &Cmd) -> Result<Option<JournalIntent>> {
 }
 
 fn operation_lock_plan(ctx: &Ctx, cmd: &Cmd) -> Result<Option<(AdmissionMode, Vec<String>)>> {
-    use crate::cli::{ComposeAction, DockerAction, MountAction, NetAction, NetPairAction};
+    use crate::cli::{DockerAction, MountAction, NetPairAction};
     let per_vm = |raw: &str| -> Result<(AdmissionMode, Vec<String>)> {
         Ok((AdmissionMode::Shared, vec![ctx.normalize_name(raw)?]))
     };
@@ -346,10 +309,12 @@ fn operation_lock_plan(ctx: &Ctx, cmd: &Cmd) -> Result<Option<(AdmissionMode, Ve
         | Cmd::Restart { name, .. }
         | Cmd::Sync { name } => Some(per_vm(name)?),
         Cmd::Delegate { vm, .. } => Some(per_vm(vm)?),
-        Cmd::Policy { action } => Some(per_vm(match action {
+        Cmd::Policy { action } => match action {
             crate::cli::PolicyAction::Allow { name, .. }
-            | crate::cli::PolicyAction::Revoke { name, .. } => name,
-        })?),
+            | crate::cli::PolicyAction::Revoke { name, .. } => Some(per_vm(name)?),
+            crate::cli::PolicyAction::Validate { .. }
+            | crate::cli::PolicyAction::Explain { .. } => None,
+        },
         Cmd::Rm { name, .. } => Some(per_vm(name)?),
         Cmd::Mount {
             name,
@@ -371,20 +336,6 @@ fn operation_lock_plan(ctx: &Ctx, cmd: &Cmd) -> Result<Option<(AdmissionMode, Ve
             names.dedup();
             Some((AdmissionMode::Shared, names))
         }
-        // A bulk admission lock avoids duplicating compose selection,
-        // profiles, prefix, and build-tag resolution in this dispatcher.
-        Cmd::Compose {
-            action:
-                ComposeAction::Up { .. }
-                | ComposeAction::Stop
-                | ComposeAction::Restart
-                | ComposeAction::Down
-                | ComposeAction::Pull
-                | ComposeAction::Net {
-                    action: NetAction::Sync,
-                },
-            ..
-        } => Some(exclusive()),
         _ => None,
     };
     Ok(plan)
@@ -398,6 +349,7 @@ fn dispatch_unlocked(ctx: &Ctx, cmd: Cmd) -> Result<i32> {
         Cmd::SandboxRuntime { .. } => anyhow::bail!(
             "the sandbox runtime worker must be served by the vmcrate binary before context initialization"
         ),
+        Cmd::Utm { .. } => anyhow::bail!("UTM observation must run before context initialization"),
         Cmd::Init { driver, backend } => {
             let selected = resolve_driver_flag(&driver, &backend)?;
             init::run(ctx, selected)
@@ -473,7 +425,11 @@ fn dispatch_unlocked(ctx: &Ctx, cmd: Cmd) -> Result<i32> {
         ),
         Cmd::Attach { name } => run::attach_named(ctx, &name),
         Cmd::Ssh { name } => remote::ssh(ctx, &name),
-        Cmd::Exec { name, command } => remote::exec(ctx, &name, command),
+        Cmd::Exec {
+            name,
+            timeout,
+            command,
+        } => remote::exec(ctx, &name, timeout, command),
         Cmd::Keyinstall { name } => remote::keyinstall(ctx, &name),
         Cmd::Mount { name, action } => mount::run(ctx, &name, action),
         Cmd::Ip { name } => remote::ip_cmd(ctx, &name),
@@ -481,11 +437,21 @@ fn dispatch_unlocked(ctx: &Ctx, cmd: Cmd) -> Result<i32> {
         Cmd::Delegate {
             vm,
             digest,
+            image,
             cmd,
             cpu,
             memory,
             idem,
-        } => delegate::run(ctx, &vm, &digest, &cmd, cpu, memory, &idem),
+        } => delegate::run(
+            ctx,
+            &vm,
+            &digest,
+            image.as_deref(),
+            &cmd,
+            cpu,
+            memory,
+            &idem,
+        ),
         Cmd::Restart {
             name,
             gui,
@@ -493,11 +459,7 @@ fn dispatch_unlocked(ctx: &Ctx, cmd: Cmd) -> Result<i32> {
         } => restart::run(ctx, &name, gui, headless),
         Cmd::Rm { name, force } => lifecycle::rm(ctx, Some(name), force),
         Cmd::Logs { name } => logs::run(ctx, &name),
-        Cmd::Tui {
-            refresh,
-            vm,
-            no_color,
-        } => tui::run(ctx, refresh, vm, no_color),
+        Cmd::Tui { .. } => unreachable!("routed before dispatch"),
         Cmd::Events {
             vm,
             kind,
@@ -506,13 +468,32 @@ fn dispatch_unlocked(ctx: &Ctx, cmd: Cmd) -> Result<i32> {
             limit,
             json,
         } => events::run(ctx, vm, kind, grep, since, limit, json),
-        Cmd::Info { name } => info::run(ctx, &name),
+        Cmd::Info {
+            driver: None,
+            name,
+            json,
+        } => info::run(ctx, &name, json),
+        Cmd::Info {
+            driver: Some(_), ..
+        } => {
+            anyhow::bail!("external inspection must run before context initialization")
+        }
+        Cmd::Stats {
+            name,
+            json,
+            via_ssh,
+        } => stats::run(ctx, &name, json, via_ssh),
         Cmd::Doctor { name } => doctor::run(ctx, &name),
         Cmd::Cp {
             source,
             destination,
         } => cp::run(ctx, &source, &destination),
-        Cmd::Ps => ps::run(ctx),
+        Cmd::Ps { driver: None, .. } => ps::run(ctx),
+        Cmd::Ps {
+            driver: Some(_), ..
+        } => {
+            anyhow::bail!("external discovery must run before context initialization")
+        }
         Cmd::Sandboxes { json } => {
             let entries = crate::sandboxes::catalog(&ctx.cfg);
             if json {
@@ -560,6 +541,7 @@ fn dispatch_unlocked(ctx: &Ctx, cmd: Cmd) -> Result<i32> {
         Cmd::Pull { image } => pull::run(ctx, image),
         Cmd::Provider { action } => provider::run(ctx, action),
         Cmd::Policy { action } => run::policy(ctx, action),
+        Cmd::Project { action } => project::dispatch(ctx, action),
         Cmd::Docker { action } => match action {
             crate::cli::DockerAction::Enable { vm } => docker::run(ctx, &vm, true),
             crate::cli::DockerAction::Disable { vm } => docker::run(ctx, &vm, false),
@@ -575,11 +557,6 @@ fn dispatch_unlocked(ctx: &Ctx, cmd: Cmd) -> Result<i32> {
             only,
         } => provision::run(ctx, &name, &scripts, force, only.as_deref()),
         Cmd::Net { action } => net::run(ctx, action),
-        Cmd::Compose {
-            file,
-            env_file,
-            action,
-        } => compose::run(ctx, file.as_deref(), env_file.as_deref(), action),
         Cmd::Build {
             file,
             tag,

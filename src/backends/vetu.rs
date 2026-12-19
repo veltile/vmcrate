@@ -15,7 +15,7 @@
 //!   keyinstall, secrets and provision work over plain ssh and are not
 //!   affected; mounts fail closed in `api::build_run_args`.
 
-use super::{Backend, BackendKind, RunMode, tart};
+use super::{Backend, BackendKind, RunMode, roster_table};
 use crate::config::Config;
 use crate::fsx::which;
 use anyhow::{Context, Result, bail};
@@ -88,7 +88,7 @@ impl Backend for VetuBackend {
             "vetu list",
         )
         .ok()?;
-        tart::parse_list_state(&String::from_utf8_lossy(&out.stdout), name)
+        roster_table::parse_list_state(&String::from_utf8_lossy(&out.stdout), name)
     }
 
     fn state_checked(&self, cfg: &Config, name: &str) -> Result<Option<String>> {
@@ -103,7 +103,7 @@ impl Backend for VetuBackend {
                 out.status
             );
         }
-        tart::parse_list_state_checked(&String::from_utf8_lossy(&out.stdout), name)
+        roster_table::parse_list_state_checked(&String::from_utf8_lossy(&out.stdout), name)
     }
 
     fn state_checked_timeout(
@@ -123,7 +123,7 @@ impl Backend for VetuBackend {
                 out.status
             );
         }
-        tart::parse_list_state_checked(&String::from_utf8_lossy(&out.stdout), name)
+        roster_table::parse_list_state_checked(&String::from_utf8_lossy(&out.stdout), name)
     }
 
     fn running(&self, cfg: &Config, name: &str) -> bool {
@@ -375,13 +375,13 @@ mod tests {
         // the tart parser expects (state is the last token)
         let out = "Source Name Disk State\nlocal  vm1  60GB  running\nOCI  img  2GB  stopped";
         assert_eq!(
-            tart::parse_list_state(out, "vm1").as_deref(),
+            roster_table::parse_list_state(out, "vm1").as_deref(),
             Some("running")
         );
         assert_eq!(
-            tart::parse_list_state(out, "img").as_deref(),
+            roster_table::parse_list_state(out, "img").as_deref(),
             Some("stopped")
         );
-        assert_eq!(tart::parse_list_state(out, "nope"), None);
+        assert_eq!(roster_table::parse_list_state(out, "nope"), None);
     }
 }

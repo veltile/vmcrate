@@ -10,14 +10,14 @@
 | Linux | vetu | Linux | Headless; host directory mounts and Rosetta are not supported by vmcrate's vetu adapter. |
 | Windows | none | none | QEMU is reserved, not implemented. |
 
-A vmcrate configuration selects the default backend, and Compose services may override it individually with `backend: tart` or `backend: vetu` when that adapter is supported on the host. Tart is the default on macOS and Vetu on Linux; the Tart adapter also admits Linux, although Tart-on-Linux has no live verification here. Compose's mixed Tart/Vetu plan has shim-based Linux CI coverage, but no real mixed-backend project was run. A separate microVM runtime has been evaluated but is not integrated as a supported backend. Managed peer networking is supported only between Tart services; cross-backend links are rejected before VM creation. Nested virtualization depends on the host and hypervisor configuration; Tart guest-to-guest networking uses sibling VMs and does not require it.
+A vmcrate configuration selects the backend for standalone VMs. The [native project beta](../docs/native-beta.md) uses Linux microVMs on Apple Silicon through VZ, with a separate project state directory and an explicit backend. Direct guest pairing is only available for compatible standalone Tart VMs.
 
 ## Main workflows
 
 - Create a VM: `init → create → start → keyinstall → exec/ssh`.
 - Share selected project folders with `mount`; use `sanitize` to give the guest a filtered read-only copy.
 - Store credentials with `secret` or configure OAuth on the host and push short-lived access tokens.
-- Describe related VMs in `vmcrate-compose.yaml`.
+- Describe related VMs in `bewray.yaml`.
 - Build a reusable stopped VM image from `Sandboxfile.yaml`.
 
 See [getting started](getting-started.md) and [user-case verification](testing.md).

@@ -1,10 +1,11 @@
 # Host and backend support matrix
 
-Evidence labels are used precisely:
+Evidence labels are used precisely, four distinct marks:
 
-- **live-verified** — a real VM run performed in this workspace.
+- **build-verified** — compile/target-check evidence only; no behavior ran.
+- **implemented (shim-tested)** — the code path exists and passes shim / fake-binary tests (imitation); shim tests are never live proof.
 - **host-probed** — a host facility was checked, but the VM path itself was not run.
-- **implemented (shim-tested)** — the code path exists and passes shim / fake-binary tests; shim tests are never live proof.
+- **live-verified** — a real VM run performed in this workspace.
 
 “Live smoke” records only checks performed in this workspace; it does not imply full feature parity.
 
@@ -17,9 +18,19 @@ Evidence labels are used precisely:
 | Linux | Vetu | Linux | No — headless-only; vmcrate rejects GUI | Headless | Supported | Supported by the command path when the image provides SSH | Rejected by vmcrate | Default Vetu network is host-local; managed peer links rejected | **implemented (shim-tested)**; no Linux host or Vetu binary was available for live validation |
 | Windows x86_64 / aarch64 | Hyper-V (`hyperv`, `hyper-v`) | Windows, Linux (capability tables present; guest profiles reserved) | Yes via `vmconnect` (Enhanced Session viewer) | GUI + headless | Adapter implemented: differencing clone, resource management, lifecycle, per-VM registry | SSH/SCP command path toward reported IP; guest-side integration was never exercised | Limited one-way push-copy snapshot at start | Managed peer links rejected | **implemented (shim-tested)**; no live Windows host was available; Windows guest profiles remain reserved pending host and guest gates |
 | macOS on Apple Silicon | micro (`micro`, Virtualization.framework) | Linux | No — headless | micro | vmicro VZ helper boots Linux guests | Guest access via vsock | Contract copy-in/export-diff | vsock agent transport | **live-verified**: micro guest boot and VZ path verified |
-| Windows x86_64 | micro (`micro`, Hyper-V) | Linux | No — headless | micro | Hyper-V micro path uses an EFI-stub image and AF_HYPERV bridge | Guest access via AF_HYPERV | Contract copy-in/export-diff | AF_HYPERV bridge | **host-probed**: PowerShell argv planners tested; live verification needs a Hyper-V host |
+| Windows x86_64 | micro (`micro`, Hyper-V) | Linux | No — headless | micro | Hyper-V micro path uses an EFI-stub image and AF_HYPERV bridge | Guest access via AF_HYPERV named pipe | Contract copy-in/export-diff | AF_HYPERV bridge | **build-verified** + **host-probed**: the `--bin vmicro` Windows cross-check now PASSES (review §6 compile block fixed; transport is parametric over the named pipe, `stop` routes Hyper-V instances through the provider); PowerShell argv planners tested; native windows tests and live verification still need a Hyper-V host |
 | Linux x86_64 | micro (`micro`, Firecracker) | Linux | No — headless | micro | Firecracker jailer, netns, and seccomp path | Guest access via vsock-over-UDS Firecracker framing | Contract copy-in/export-diff | vsock-over-UDS Firecracker framing | **host-probed**: implementation and host setup path checked; live verification needs a KVM host |
 | Any host | AVF (`apple` alias), QEMU | Not applicable | — | — | Reserved; selection fails closed | Not available | Not available | Not available | No adapter implementation |
+
+## Native projects beta
+
+**Pipeline: implemented (fail-closed provenance checks).** The release
+workflow requires an exact vmicro kernel artifact run ID and SHA-256, checks
+the downloaded bytes against that digest and the checked-out vmicro pin, and
+records source/toolchain provenance in the build manifest. Missing provenance
+or mismatches fail the job; there is no latest-run fallback. A live VZ smoke
+was **not performed** for this package. Nothing was published. Ad hoc helper
+signing does not equal publisher signing. See [Native projects](native-beta.md).
 
 ## Profile and driver axes
 
@@ -46,6 +57,39 @@ for confs that predate M1.4.
   (shim-tested)**. The macOS Virtualization.framework path is **live-verified**.
   Windows Hyper-V and Linux Firecracker paths are **host-probed**; their live
   guest runs require Hyper-V and KVM hosts respectively.
+- The vmicro binary can be independently pinned with `VMCRATE_MICRO_SHA256`;
+  the resolved executable is hashed before every invocation and a mismatch
+  fails closed. **Implemented (shim-tested)** (`tests/micro_integrity.rs`).
+  This covers the binary only — helpers, loaded dependencies, and guest
+  images are not covered by this check.
+- Guest stats (`vmcrate stats`) return a typed, versioned sample with an
+  explicit status (`ok/unsupported/unreachable/absent/record_error`) — never
+  a zero-filled guess. The micro path reads vmicro's guest collector; the
+  full-VM path is explicit `--via-ssh` for registered Linux full VMs only.
+  **Implemented (shim-tested)**; no live guest sample has been compared
+  against an independent reference yet.
+- `vmcrate info <vm> --json` prints a versioned report: identity (name,
+  backend, mode, os, image), recorded spec, one bounded observation
+  snapshot (state, source label, timestamp, error) and the micro runtime
+  incarnation. **Implemented (shim-tested)**.
+- `vmcrate exec --timeout <seconds>` forwards the guest deadline to vmicro
+  (`--timeout-ms`) and kills a child that outlives the independent host
+  budget, reporting exit 124. `exec cancel <id>` is not implemented (it
+  needs the vmicro EXEC2/CANCEL path). **Implemented (shim-tested)**.
+- Compose lifecycle preview (`vmcrate compose plan [--json]
+  [--expect-plan-id ID]`) is a read-only admission surface; the plan ID is a
+  fingerprint, not an authorization token (ADR 0004). **Implemented
+  (shim-tested)**.
+- HTTP policy inspection (`vmcrate policy validate|explain`) is a local,
+  VM-independent surface and prints redacted results only. **Implemented
+  (shim-tested)**.
+- Delegated micro spawns carry a flat `owner_run_id` binding into the vmicro
+  runtime record; the delegated command stays host-side. Image resolution
+  accepts a local bundle (`--image`) or resolves a digest through the
+  vmicro image manifest (`vmicro image add|resolve`, content-addressed
+  bundles); unknown digests and unusable sources fail closed.
+  **Implemented (shim-tested)**; the delegation profile is not live-verified
+  end to end.
 - Full-VM tracks are Tart (macOS), vetu (Linux), and Hyper-V (Windows).
 - `ps` / `list` combine the Tart and Vetu instance registries. Hyper-V registry
   enumeration in `ps` is follow-up work, not landed.
@@ -76,6 +120,7 @@ Windows host run has happened.
 
 On 2026-12-10 the available host reported macOS 27.0, arm64, Tart 2.42.0, and
 completed the live Ubuntu lifecycle smoke. Vetu, Docker CLI, and a Linux or
-Windows host were unavailable. As of 2026-12-13, vmicro's macOS helper is
-built and live VZ boot diagnosis is in progress; no live micro guest boot is
-claimed.
+Windows host were unavailable. The macOS micro path (VZ helper + vsock guest
+boot) was subsequently live-verified in this workspace (see the matrix row
+above and the backlog live gates); live `agent_ready`, `session_teardown`, and
+`wall_clock_expired` measurements remain shim-tested only.

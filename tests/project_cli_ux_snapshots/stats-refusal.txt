@@ -1,0 +1,4 @@
+exit: 1
+stdout:
+stderr:
+ERROR: machine is not admitted in this project

@@ -17,8 +17,12 @@ mod secrets {
         let Ok(values) = VALUES.lock() else {
             return Cow::Borrowed(text);
         };
+        // Match the production redactor when a short fixture value is
+        // also a prefix of a later secret.
+        let mut values: Vec<&String> = values.iter().collect();
+        values.sort_by_key(|value| std::cmp::Reverse(value.len()));
         let mut output = text.to_string();
-        for value in values.iter() {
+        for value in values {
             output = output.replace(value, "***");
         }
         if output == text {

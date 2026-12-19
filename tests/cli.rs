@@ -732,6 +732,7 @@ fn init_creates_ssh_key_and_is_idempotent() {
     env.kill_runners();
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn init_backend_selection_persists_to_config_file() {
     let env = setup("init-backend");
@@ -1184,6 +1185,43 @@ fn info_shows_the_vm_facts() {
 }
 
 #[test]
+fn info_json_reports_a_versioned_identity_and_observation_snapshot() {
+    let env = setup("info-json");
+    env.run(&["create", env.vm.as_str()], &[]);
+    env.run(&["start", env.vm.as_str()], &[]);
+
+    let out = env.run(&["info", env.vm.as_str(), "--json"], &[]);
+    assert_success(&out, "info --json of a live VM");
+    let report: serde_json::Value =
+        serde_json::from_slice(&out.stdout).expect("info --json must print one JSON object");
+    assert_eq!(report["schema_version"], 1);
+    assert_eq!(report["name"], env.vm.as_str());
+    assert_eq!(report["backend"], "tart");
+    assert_eq!(report["mode"], "full");
+    assert_eq!(report["observed"]["state"], "running");
+    assert_eq!(report["observed"]["source"], "provider");
+    assert!(
+        report["observed"]["sampled_at_unix"].is_u64(),
+        "{}",
+        report["observed"]
+    );
+    assert_eq!(report["observed"]["ip"], "192.168.64.2");
+    assert_eq!(report["spec"]["ssh_user"], "admin");
+    assert_eq!(report["incarnation"], serde_json::Value::Null);
+    // secret and OAuth values never appear; only names (or nothing)
+    assert!(
+        report["secrets"].as_array().unwrap().is_empty(),
+        "{}",
+        report["secrets"]
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        !stdout.contains("ssh_user@") && !stdout.contains("sandbox identity"),
+        "JSON output must not embed the text-render strings: {stdout}"
+    );
+}
+
+#[test]
 fn host_docker_access_is_disabled_by_default_and_rejects_macos_guests() {
     let env = setup("docker-access");
     let created = env.run(&["create", env.vm.as_str()], &[]);
@@ -1462,6 +1500,7 @@ fn provision_steps_are_idempotent_logged_and_fail_fast() {
 }
 
 #[test]
+#[ignore = "historical fixture for removed Compose CLI"]
 fn compose_up_ps_down_full_cycle() {
     let env = setup("compose");
     let compose_file = env.tmp.join("vmcrate-compose.yaml");
@@ -1512,7 +1551,577 @@ fn compose_up_ps_down_full_cycle() {
     env.kill_runners();
 }
 
+/// Every down target is checked before the first destructive effect: an
+/// invalid LAST target (reverse dependency order removes the dependent
+/// `cmpd-second` first, `cmpd-first` last) aborts the whole operation while
+/// both instances are still intact.
 #[test]
+#[ignore = "historical fixture for removed Compose CLI"]
+fn compose_down_checks_every_target_before_the_first_deletion() {
+    let env = setup("compose-down-preflight");
+    let compose_file = env.tmp.join("vmcrate-compose.yaml");
+    fs::write(
+        &compose_file,
+        "settings:\n  prefix: cmpd-\nvm:\n  - name: first\n    os: macos\n  - name: second\n    os: linux\n    depends_on: [first]\n",
+    )
+    .unwrap();
+    env.run(&["init"], &[]);
+    let f = compose_file.to_str().unwrap().to_string();
+    let up = env.run(&["compose", "-f", &f, "up"], &[]);
+    assert_success(&up, "compose up before the preflight down");
+    // A foreign ownership binding on the last target must refuse the whole down.
+    let conf = env.state_dir().join("cmpd-first.conf");
+    let text = fs::read_to_string(&conf)
+        .unwrap()
+        .replace("PROJECT_UID=", "PROJECT_UID=foreign-");
+    fs::write(&conf, text).unwrap();
+
+    let out = env.run(&["compose", "-f", &f, "down"], &[]);
+    assert_fail(&out, "an invalid last target must abort down");
+    assert!(
+        out_str(&out).contains("first") && out_str(&out).contains("foreign ownership binding"),
+        "{}",
+        out_str(&out)
+    );
+    let names = fs::read_to_string(env.tmp.join("fake").join("names")).unwrap();
+    assert!(names.contains("cmpd-first"), "{names}");
+    assert!(
+        names.contains("cmpd-second"),
+        "nothing may be deleted before every target is checked: {names}"
+    );
+    assert!(!env.calls_log().contains("delete"), "{}", env.calls_log());
+    env.kill_runners();
+}
+
+#[test]
+#[ignore = "historical fixture for removed Compose CLI"]
+fn compose_down_refuses_a_foreign_binding_on_the_last_target_with_zero_changes() {
+    for (tag, binding, expected) in [
+        (
+            "compose-down-foreign-last",
+            "PROJECT_UID=deadbeef\nSERVICE_ID=foreign\nINSTANCE_GENERATION=1\n",
+            "ownership",
+        ),
+        (
+            "compose-down-unbound-last",
+            "CREATED_OUTSIDE_COMPOSE=true\n",
+            "adoption",
+        ),
+    ] {
+        let env = setup(tag);
+        let compose_file = env.tmp.join("vmcrate-compose.yaml");
+        fs::write(
+            &compose_file,
+            "settings:\n  prefix: cmpo-\nvm:\n  - name: a\n    os: macos\n  - name: b\n    os: macos\n    depends_on: [a]\n  - name: c\n    os: macos\n    depends_on: [b]\n",
+        )
+        .unwrap();
+        env.run(&["init"], &[]);
+        let f = compose_file.to_str().unwrap().to_string();
+        let up = env.run(&["compose", "-f", &f, "up"], &[]);
+        assert_success(&up, "compose up before ownership refusal");
+
+        // Teardown order is c, b, a, so a is the final target checked.
+        fs::write(env.state_dir().join("cmpo-a.conf"), binding).unwrap();
+        let out = env.run(&["compose", "-f", &f, "down"], &[]);
+        assert_fail(&out, "invalid final binding refuses all deletions");
+        let message = out_str(&out);
+        assert!(
+            message.contains("a"),
+            "offending service is named: {message}"
+        );
+        assert!(
+            message.to_lowercase().contains(expected),
+            "actionable binding error: {message}"
+        );
+        let names = fs::read_to_string(env.tmp.join("fake/names")).unwrap();
+        for vm in ["cmpo-a", "cmpo-b", "cmpo-c"] {
+            assert!(
+                names.lines().any(|name| name == vm),
+                "{vm} still exists: {names}"
+            );
+        }
+        assert!(!env.calls_log().contains("delete "), "{}", env.calls_log());
+        env.kill_runners();
+    }
+}
+
+#[test]
+#[ignore = "historical fixture for removed Compose CLI"]
+fn compose_down_aborts_when_a_target_conf_changes_between_stages() {
+    let env = setup("compose-down-mutated-binding");
+    let compose_file = env.tmp.join("vmcrate-compose.yaml");
+    fs::write(
+        &compose_file,
+        "settings:\n  prefix: cmpm-\nvm:\n  - name: a\n    os: macos\n    depends_on: [b]\n  - name: b\n    os: macos\n",
+    )
+    .unwrap();
+    env.run(&["init"], &[]);
+    let f = compose_file.to_str().unwrap().to_string();
+    let up = env.run(&["compose", "-f", &f, "up"], &[]);
+    assert_success(&up, "compose up before mutation test");
+
+    let b_conf = env.state_dir().join("cmpm-b.conf");
+    let out = env.run(
+        &["compose", "-f", &f, "down"],
+        &[
+            ("FAKE_TART_MUTATE_CONF", b_conf.to_str().unwrap()),
+            ("FAKE_TART_MUTATE_ON_STOP", "cmpm-a"),
+        ],
+    );
+    assert_fail(&out, "changed ownership aborts the remaining teardown");
+    let message = out_str(&out).to_lowercase();
+    assert!(
+        message.contains("ownership") && message.contains("changed"),
+        "{message}"
+    );
+    let names = fs::read_to_string(env.tmp.join("fake/names")).unwrap();
+    assert!(
+        !names.lines().any(|name| name == "cmpm-a"),
+        "A was deleted before B changed: {names}"
+    );
+    assert!(
+        names.lines().any(|name| name == "cmpm-b"),
+        "B remains: {names}"
+    );
+    let calls = env.calls_log();
+    assert_eq!(
+        calls
+            .lines()
+            .filter(|line| line.starts_with("stop "))
+            .count(),
+        1,
+        "{calls}"
+    );
+    assert!(calls.contains("stop cmpm-a"), "{calls}");
+    assert!(!calls.contains("stop cmpm-b"), "{calls}");
+    assert!(calls.contains("delete cmpm-a"), "A was deleted: {calls}");
+    assert!(
+        !calls.contains("delete cmpm-b"),
+        "B was not deleted: {calls}"
+    );
+    env.kill_runners();
+}
+
+#[test]
+#[ignore = "historical fixture for removed Compose CLI"]
+fn compose_up_post_up_failure_blocks_dependents_even_with_keep_going() {
+    let env = setup("compose-post-up-failure");
+    let compose_file = env.tmp.join("vmcrate-compose.yaml");
+    fs::write(
+        &compose_file,
+        "settings:\n  prefix: cmpp-\nvm:\n  - name: db\n    os: linux\n    auto_provision: true\n    provision: [setup.sh]\n  - name: api\n    os: linux\n    depends_on: [db]\n",
+    )
+    .unwrap();
+    fs::write(env.tmp.join("setup.sh"), "echo setup\n").unwrap();
+    env.run(&["init"], &[]);
+    let f = compose_file.to_str().unwrap().to_string();
+
+    let out = env.run(
+        &["compose", "-f", &f, "up", "--keep-going"],
+        &[("FAKE_EXPECT_EXIT", "1")],
+    );
+    assert_fail(&out, "post_up failure remains an unsuccessful compose up");
+    let combined = out_str(&out);
+    assert!(
+        combined.contains("failed VMs: db"),
+        "db is failed: {combined}"
+    );
+    // Review §7 state model: a blocked dependent may be created but must
+    // never be started — its dependency never confirmed readiness.
+    let calls = env.calls_log();
+    let starts_of = |name: &str| {
+        calls
+            .lines()
+            .filter(|line| line.starts_with("run") && line.contains(name))
+            .count()
+    };
+    assert_eq!(
+        starts_of("cmpp-api"),
+        0,
+        "api must not be started while db failed post_up: {calls}"
+    );
+    assert!(
+        combined.contains("blocked"),
+        "api is reported as blocked: {combined}"
+    );
+    assert!(
+        !calls
+            .lines()
+            .any(|line| line.starts_with("stop") && line.contains("cmpp-db")),
+        "db stays running: {calls}"
+    );
+    assert_eq!(starts_of("cmpp-db"), 1, "db was started: {calls}");
+    let names = fs::read_to_string(env.tmp.join("fake/names")).unwrap();
+    assert!(names.contains("cmpp-db"), "db VM remains: {names}");
+
+    let before = calls.lines().count();
+    let out = env.run(&["compose", "-f", &f, "up"], &[("FAKE_EXPECT_EXIT", "1")]);
+    assert_fail(&out, "post_up failure aborts compose up without keep-going");
+    let calls = env.calls_log();
+    let new_calls = calls.lines().skip(before).collect::<Vec<_>>().join("\n");
+    assert!(
+        !new_calls.contains("cmpp-api"),
+        "api is not started: {new_calls}"
+    );
+    assert!(
+        !new_calls.contains("stop cmpp-db"),
+        "db is not stopped: {new_calls}"
+    );
+    env.kill_runners();
+}
+
+/// A mid-loop failure stops the teardown and reports the partial result;
+/// the remaining services are left untouched instead of being deleted as
+/// compensation.
+#[test]
+#[ignore = "historical fixture for removed Compose CLI"]
+fn compose_down_stops_on_a_mid_loop_failure_without_compensating_deletions() {
+    let env = setup("compose-down-partial");
+    let compose_file = env.tmp.join("vmcrate-compose.yaml");
+    fs::write(
+        &compose_file,
+        "settings:\n  prefix: cmpx-\nvm:\n  - name: a\n    os: macos\n  - name: b\n    os: macos\n  - name: c\n    os: macos\n",
+    )
+    .unwrap();
+    env.run(&["init"], &[]);
+    let f = compose_file.to_str().unwrap().to_string();
+    let up = env.run(&["compose", "-f", &f, "up"], &[]);
+    assert_success(&up, "compose up before the partial down");
+    // A nonsense backend state for the SECOND service in teardown order
+    // (no depends_on: the file order reverses to c, b, a) makes its rm fail.
+    fs::write(env.tmp.join("fake").join("state.cmpx-b"), "clown").unwrap();
+
+    let out = env.run(&["compose", "-f", &f, "down"], &[]);
+    assert_fail(&out, "a mid-loop failure stops the teardown");
+    assert!(out_str(&out).contains("unknown state"), "{}", out_str(&out));
+    let names = fs::read_to_string(env.tmp.join("fake").join("names")).unwrap();
+    assert!(
+        !names.contains("cmpx-c"),
+        "the first service in teardown order was removed: {names}"
+    );
+    assert!(
+        names.contains("cmpx-b"),
+        "the failing service stays: {names}"
+    );
+    assert!(
+        names.contains("cmpx-a"),
+        "no compensating deletions after a failure: {names}"
+    );
+    env.kill_runners();
+}
+
+/// `--keep-going` isolates a failed branch by the dependency graph: the
+/// failed service and its blocked dependent are reported, but independent
+/// services keep running, and a blocked service is never even cloned.
+#[test]
+#[ignore = "historical fixture for removed Compose CLI"]
+fn compose_up_keep_going_isolates_a_failed_branch_and_blocks_dependents() {
+    let env = setup("compose-up-dag");
+    let compose_file = env.tmp.join("vmcrate-compose.yaml");
+    fs::write(
+        &compose_file,
+        "settings:\n  prefix: cmpk-\nvm:\n  - name: db\n    os: linux\n  - name: api\n    os: windows\n  - name: web\n    os: macos\n  - name: worker\n    os: macos\n    depends_on: [api]\n",
+    )
+    .unwrap();
+    env.run(&["init"], &[]);
+    let f = compose_file.to_str().unwrap().to_string();
+
+    let out = env.run(&["compose", "-f", &f, "up", "--keep-going"], &[]);
+    assert_fail(&out, "a partial run keeps the non-zero exit code");
+    let combined = out_str(&out);
+    assert!(
+        combined.contains("failed VMs: api"),
+        "the failed service is named: {combined}"
+    );
+    assert!(
+        combined.contains("blocked VMs") && combined.contains("worker"),
+        "the dependent is reported as blocked: {combined}"
+    );
+
+    let names = fs::read_to_string(env.tmp.join("fake").join("names")).unwrap();
+    assert!(
+        names.contains("cmpk-db"),
+        "the independent service came up: {names}"
+    );
+    assert!(
+        names.contains("cmpk-web"),
+        "the other independent branch came up: {names}"
+    );
+    assert!(
+        !names.contains("cmpk-api"),
+        "the windows service was refused before any clone: {names}"
+    );
+    // A blocked service sits at `Created` (its clone happened in its own
+    // level's create phase) but is never STARTED: no tart run reaches it.
+    let calls = env.calls_log();
+    assert!(
+        !calls
+            .lines()
+            .any(|line| line.starts_with("run ") && line.ends_with("cmpk-worker")),
+        "a blocked service must not be started: {calls}"
+    );
+    let state_path = env.tmp.join("fake").join("state.cmpk-worker");
+    let worker_state = if state_path.exists() {
+        fs::read_to_string(&state_path).unwrap()
+    } else {
+        String::new()
+    };
+    assert_ne!(
+        worker_state.trim(),
+        "running",
+        "the blocked service must stay stopped: {worker_state:?}"
+    );
+    env.kill_runners();
+}
+
+#[test]
+#[ignore = "historical fixture for removed Compose CLI"]
+fn compose_up_refuses_managed_default_and_transitive_targets_before_effects() {
+    let env = setup("compose-managed-selection");
+    let file = env.tmp.join("vmcrate-compose.yaml");
+    fs::write(&file, "settings:\n  prefix: cmp-\nvm:\n  - name: base\n    os: macos\n  - name: app\n    os: macos\n    depends_on: [base]\n").unwrap();
+    fs::write(
+        env.state_dir().join("cmp-base.conf"),
+        "RUN_ID=managed-run\nBACKEND=tart\n",
+    )
+    .unwrap();
+    let f = file.to_str().unwrap();
+    for selection in [&[][..], &["--vm", "app"][..]] {
+        let mut args = vec!["compose", "-f", f, "up"];
+        args.extend_from_slice(selection);
+        let output = env.run(&args, &[]);
+        assert_fail(
+            &output,
+            "managed dependency and default selection must both be rejected",
+        );
+        assert!(out_str(&output).contains("managed sandbox 'cmp-base'"));
+    }
+    assert!(
+        !env.calls_log()
+            .lines()
+            .any(|line| line.starts_with("clone ") || line.starts_with("run "))
+    );
+}
+
+/// A profile filter that would exclude a dependency is a refusal for `up`
+/// — the same shared rule the preview uses — never a silently broken graph.
+#[test]
+#[ignore = "historical fixture for removed Compose CLI"]
+fn compose_up_refuses_a_selection_excluded_dependency() {
+    let env = setup("compose-up-profile-edge");
+    let compose_file = env.tmp.join("vmcrate-compose.yaml");
+    fs::write(
+        &compose_file,
+        "vm:\n  - name: base\n    os: macos\n    profiles: [dev]\n  - name: app\n    os: macos\n    profiles: [ci]\n    depends_on: [base]\n",
+    )
+    .unwrap();
+    env.run(&["init"], &[]);
+    let f = compose_file.to_str().unwrap().to_string();
+
+    let out = env.run(&["compose", "-f", &f, "up", "--profile", "ci"], &[]);
+    assert_fail(&out, "an excluded dependency must abort the run");
+    assert!(out_str(&out).contains("excludes"), "{}", out_str(&out));
+    let names_path = env.tmp.join("fake").join("names");
+    assert!(
+        !names_path.exists()
+            || !fs::read_to_string(&names_path)
+                .unwrap()
+                .contains("cmp-base"),
+        "nothing may be created when the graph is incomplete"
+    );
+    assert!(!env.calls_log().contains("clone"));
+}
+
+/// One observation model across surfaces: a micro VM registered under a
+/// Tart-default process config still takes the micro verified path in
+/// `info --json` (source label + backend from the effective per-VM
+/// config), and `ps` renders the same backend without gating on the
+/// process-default driver (review §11).
+#[test]
+fn one_observation_model_across_ps_and_info() {
+    let env = setup("observation-model");
+    let image = env.tmp.join("obs-image");
+    fs::create_dir_all(&image).unwrap();
+    fs::write(image.join("vmlinux"), b"VMLINUX").unwrap();
+    fs::write(image.join("rootfs.ext4"), b"ROOTFS").unwrap();
+    let micro_shim: &str = Box::leak(
+        env.micro_shim
+            .to_string_lossy()
+            .into_owned()
+            .into_boxed_str(),
+    );
+    let micro_vars = [("VMCRATE_MICRO_BIN", micro_shim)];
+    // Register the micro VM WITHOUT the process-default backend override:
+    // after create, the process config falls back to Tart.
+    let made = env.run(
+        &[
+            "create",
+            "obs-micro",
+            "--driver",
+            "micro",
+            "--os",
+            "linux",
+            "--image",
+            image.to_str().unwrap(),
+        ],
+        &micro_vars,
+    );
+    assert_success(&made, "create the micro VM");
+
+    // create normalizes the name with the global prefix.
+    let conf = env.state_dir().join("sandbox-obs-micro.conf");
+    let conf_text = fs::read_to_string(&conf).unwrap();
+    assert!(conf_text.contains("BACKEND=micro"), "{conf_text}");
+
+    let info = env.run(&["info", "obs-micro", "--json"], &micro_vars);
+    assert_success(&info, "info through the effective backend");
+    let stdout = String::from_utf8_lossy(&info.stdout);
+    assert!(stdout.contains("\"backend\":\"micro\""), "{stdout}");
+    assert!(
+        stdout.contains("\"source\":\"verified_runtime\""),
+        "the micro verified path must win over the tart-default process config: {stdout}"
+    );
+
+    let ps = env.run(&["ps"], &micro_vars);
+    assert_success(&ps, "ps without gating on the process-default backend");
+    let stdout = String::from_utf8_lossy(&ps.stdout);
+    let row = stdout
+        .lines()
+        .find(|line| line.starts_with("sandbox-obs-micro"))
+        .unwrap_or_else(|| panic!("the micro row must render: {stdout}"));
+    assert!(row.contains("micro"), "{row}");
+}
+
+/// `project validate` is the read-only admission surface: a valid
+/// document exits 0, schema violations exit 1 with redacted field paths
+/// and codes (the layer that bound them included), and a parse refusal
+/// exits 2 (review §15).
+#[test]
+fn project_validate_reports_redacted_diagnostics() {
+    let env = setup("project-validate");
+    let good = env.tmp.join("good-project.yaml");
+    fs::write(
+        &good,
+        "apiVersion: bewray.dev/v1alpha1\nkind: Project\nmachines:\n  - name: builder\n    mode: micro\n    driver: micro\n",
+    )
+    .unwrap();
+    let out = env.run(&["project", "validate", good.to_str().unwrap()], &[]);
+    assert_success(&out, "a valid document");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("valid (1 machine(s))"), "{stdout}");
+    assert!(
+        fs::read_dir(env.state_dir()).unwrap().next().is_none(),
+        "validate must not create state entries or logs"
+    );
+
+    let multi = env.tmp.join("multi-project.yaml");
+    fs::write(&multi, "apiVersion: bewray.dev/v1alpha1\nkind: Project\nmachines: []\n---\napiVersion: bewray.dev/v1alpha1\nkind: Project\nmachines: []\n").unwrap();
+    let out = env.run(&["project", "validate", multi.to_str().unwrap()], &[]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(
+        String::from_utf8_lossy(&out.stdout).contains("expected a single YAML document, got 2")
+    );
+
+    let null_rule = env.tmp.join("null-rule.yaml");
+    fs::write(&null_rule, "apiVersion: bewray.dev/v1alpha1\nkind: Project\nmachines:\n  - name: builder\n    policy:\n      network: null\n").unwrap();
+    let out = env.run(&["project", "validate", null_rule.to_str().unwrap()], &[]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&out.stdout)
+            .contains("machines[0].policy.network: explicit_null_not_allowed (project)")
+    );
+
+    let bad = env.tmp.join("bad-project.yaml");
+    fs::write(
+        &bad,
+        "apiVersion: bewray.dev/v1alpha1\nkind: Project\nmachines:\n  - name: builder\n    driver: avf\n    ttl: 90x\n  - name: builder\n",
+    )
+    .unwrap();
+    let out = env.run(&["project", "validate", bad.to_str().unwrap()], &[]);
+    assert_fail(&out, "schema violations exit non-zero");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("machines[0].driver: driver_reserved (host)"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("machines[0].ttl: malformed_ttl (project)"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("machines[1].name: duplicate_machine_name (project)"),
+        "{stdout}"
+    );
+
+    // JSON mode carries the same facts, machine-readable, still redacted.
+    let out = env.run(
+        &["project", "validate", bad.to_str().unwrap(), "--json"],
+        &[],
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("\"code\":\"driver_reserved\"") && stdout.contains("\"layer\":\"host\""),
+        "{stdout}"
+    );
+
+    let unknown = env.tmp.join("unknown-field.yaml");
+    fs::write(
+        &unknown,
+        "apiVersion: bewray.dev/v1alpha1\nkind: Project\nmachines:\n  - name: a\n    nickname: a\n",
+    )
+    .unwrap();
+    let out = env.run(&["project", "validate", unknown.to_str().unwrap()], &[]);
+    assert_eq!(
+        out.status.code(),
+        Some(2),
+        "a parse refusal exits 2: {:?}",
+        out.status.code()
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("unknown field 'nickname'"), "{stdout}");
+}
+
+/// The start preflight validates every mount before any persistent
+/// mutation: a mount whose host directory disappeared fails with no `set`
+/// (resources) and no `run` reaching the backend.
+#[test]
+fn start_preflight_rejects_a_broken_mount_before_touching_resources() {
+    let env = setup("start-preflight");
+    let host = env.project("mounthere", &[("code.py", "print(1)\n")]);
+    env.run(&["create", env.vm.as_str()], &[]);
+    let add = env.run(
+        &["mount", env.vm.as_str(), "add", host.to_str().unwrap()],
+        &[],
+    );
+    assert_success(&add, "mount add before removing the host directory");
+    fs::remove_dir_all(&host).unwrap();
+
+    // Only the calls start itself makes matter: create legitimately runs
+    // clone/set before the preflight is ever reached, so snapshot the log.
+    let calls_before = env.calls_log();
+    let out = env.run(&["start", env.vm.as_str()], &[]);
+    assert_fail(
+        &out,
+        "a mount that lost its host directory must abort start",
+    );
+    assert!(
+        out_str(&out).contains("does not exist or is not a directory"),
+        "{}",
+        out_str(&out)
+    );
+    let calls = env.calls_log();
+    let added = calls.strip_prefix(calls_before.as_str()).unwrap_or(&calls);
+    assert!(
+        !added
+            .lines()
+            .any(|line| line.starts_with("set ") || line.starts_with("run ")),
+        "resources must not be mutated and the VM must not start on a failed preflight: {added}"
+    );
+    env.kill_runners();
+}
+
+#[test]
+#[ignore = "historical fixture for removed Compose CLI"]
 fn compose_config_preserves_per_service_backend_choices_and_up_preflights_host() {
     let env = setup("compose-mixed-backends");
     let compose_file = env.tmp.join("vmcrate-compose.yaml");
@@ -1548,6 +2157,7 @@ fn compose_config_preserves_per_service_backend_choices_and_up_preflights_host()
 }
 
 #[test]
+#[ignore = "historical fixture for removed Compose CLI"]
 fn compose_rejects_links_across_backends_before_creation() {
     let env = setup("compose-cross-backend-link");
     let compose_file = env.tmp.join("vmcrate-compose.yaml");
@@ -1562,6 +2172,7 @@ fn compose_rejects_links_across_backends_before_creation() {
 }
 
 #[test]
+#[ignore = "historical fixture for removed Compose CLI"]
 fn compose_windows_entry_is_reserved_and_vm_select_works() {
     let env = setup("compose2");
     let compose_file = env.tmp.join("vmcrate-compose.yaml");
@@ -1585,6 +2196,7 @@ fn compose_windows_entry_is_reserved_and_vm_select_works() {
 }
 
 #[test]
+#[ignore = "historical fixture for removed Compose CLI"]
 fn compose_net_sync_and_status_wire_linked_guests() {
     let env = setup("net");
     let compose_file = env.tmp.join("vmcrate-compose.yaml");
@@ -1841,6 +2453,7 @@ fn provision_only_filter_and_multi_script_markers() {
 }
 
 #[test]
+#[ignore = "historical fixture for removed Compose CLI"]
 fn compose_profiles_vm_select_exec_logs_and_pull() {
     let env = setup("compose3");
     env.run(&["init"], &[]);
@@ -1904,6 +2517,7 @@ fn compose_profiles_vm_select_exec_logs_and_pull() {
 }
 
 #[test]
+#[ignore = "historical fixture for removed Compose CLI"]
 fn compose_down_cleans_ssh_config_and_keep_going_reports() {
     let env = setup("compose4");
     env.run(&["init"], &[]);
@@ -1954,6 +2568,7 @@ fn compose_down_cleans_ssh_config_and_keep_going_reports() {
 }
 
 #[test]
+#[ignore = "historical fixture for removed Compose CLI"]
 fn net_sync_is_idempotent_and_push_key_stores_secret() {
     let env = setup("net2");
     env.run(&["init"], &[]);
@@ -2027,6 +2642,38 @@ fn net_sync_is_idempotent_and_push_key_stores_secret() {
 }
 
 #[test]
+fn build_recipe_refuses_micro_before_clone_or_boot() {
+    let env = setup("build-micro");
+    let image = env.tmp.join("base.img");
+    fs::write(&image, b"IMAGE").unwrap();
+    let recipe = env.tmp.join("Sandboxfile.yaml");
+    // Even an empty recipe would try SSH key installation after boot.
+    fs::write(
+        &recipe,
+        format!("from: {}\ntag: sandbox-img1\nos: linux\n", image.display()),
+    )
+    .unwrap();
+    let out = env.run(
+        &["build", "-f", recipe.to_str().unwrap()],
+        &[
+            ("VMCRATE_BACKEND", "micro"),
+            ("VMCRATE_MICRO_BIN", env.micro_shim.to_str().unwrap()),
+        ],
+    );
+    assert_fail(&out, "microVM build");
+    assert!(
+        out_str(&out).contains("microVM builds require SSH provisioning"),
+        "{}",
+        out_str(&out)
+    );
+    assert!(!env.state_dir().join("sandbox-img1.conf").exists());
+    assert!(!env.state_dir().join("micro/sandbox-img1").exists());
+    assert!(env.micro_calls_log().is_empty());
+    assert!(env.calls_log().is_empty());
+    assert!(!env.tmp.join("fake/ssh.log").exists());
+}
+
+#[test]
 fn build_recipe_produces_reusable_stopped_image() {
     let env = setup("build");
     env.run(&["init"], &[]);
@@ -2077,6 +2724,7 @@ fn build_recipe_produces_reusable_stopped_image() {
 }
 
 #[test]
+#[ignore = "historical fixture for removed Compose CLI"]
 fn compose_builds_missing_image_on_demand() {
     let env = setup("composebuild");
     env.run(&["init"], &[]);
@@ -2147,6 +2795,7 @@ fn compose_builds_missing_image_on_demand() {
 }
 
 #[test]
+#[ignore = "historical fixture for removed Compose CLI"]
 fn compose_command_validates_a_minimal_project() {
     let env = setup("alias");
     let compose_file = env.tmp.join("vmcrate-compose.yaml");
@@ -2168,6 +2817,7 @@ fn compose_command_validates_a_minimal_project() {
 }
 
 #[test]
+#[ignore = "historical fixture for removed Compose CLI"]
 fn compose_rejects_image_and_build_together() {
     let env = setup("composeconf");
     let compose_file = env.tmp.join("vmcrate-compose.yaml");
@@ -2186,6 +2836,7 @@ fn compose_rejects_image_and_build_together() {
 }
 
 #[test]
+#[ignore = "historical fixture for removed Compose CLI"]
 fn compose_net_status_distinguishes_down_and_stale() {
     let env = setup("net3");
     env.run(&["init"], &[]);
@@ -2222,6 +2873,7 @@ fn compose_net_status_distinguishes_down_and_stale() {
 }
 
 #[test]
+#[ignore = "historical fixture for removed Compose CLI"]
 fn compose_net_sync_counts_skipped_when_a_peer_is_down() {
     let env = setup("net4");
     env.run(&["init"], &[]);
@@ -2268,6 +2920,7 @@ fn rust_log_env_beats_cli_flags() {
 }
 
 #[test]
+#[ignore = "historical fixture for removed Compose CLI"]
 fn compose_up_no_provision_flag_skips_steps() {
     let env = setup("noprov");
     env.run(&["init"], &[]);
@@ -2303,6 +2956,7 @@ fn compose_up_no_provision_flag_skips_steps() {
 }
 
 #[test]
+#[ignore = "historical fixture for removed Compose CLI"]
 fn compose_pull_downloads_images_missing_locally() {
     let env = setup("pullmiss");
     env.run(&["init"], &[]);
@@ -2327,6 +2981,7 @@ fn compose_pull_downloads_images_missing_locally() {
 }
 
 #[test]
+#[ignore = "historical fixture for removed Compose CLI"]
 fn compose_env_interpolates_host_side_config() {
     let env = setup("composeenv");
     let dir = env.project(
@@ -2372,6 +3027,7 @@ fn compose_env_interpolates_host_side_config() {
 }
 
 #[test]
+#[ignore = "historical fixture for removed Compose CLI"]
 fn compose_env_required_variable_fails_closed() {
     let env = setup("envreq");
     let dir = env.project(
@@ -2401,6 +3057,7 @@ fn compose_env_required_variable_fails_closed() {
 }
 
 #[test]
+#[ignore = "historical fixture for removed Compose CLI"]
 fn compose_env_file_flag_and_unset_warning() {
     let env = setup("envflag");
     let dir = env.project(
@@ -2531,10 +3188,16 @@ fn init_fails_closed_when_backend_binary_is_missing() {
 #[test]
 fn every_command_refuses_a_missing_backend_binary() {
     let env = setup("nomissing");
-    // one shared probe across the command surface: require_backend is the
-    // single admission gate, so a missing binary fails everywhere the same way
+    // ps no longer gates on the process-default backend up front: an
+    // uninstalled backend that no registered VM needs must not block the
+    // inventory (review §11) — with an empty registry it prints the header
+    // and succeeds. Every MUTATING or backend-bound command keeps the
+    // require_backend admission gate.
+    let ps = env.run(&["ps"], &[("VMCRATE_TART_BIN", "/nonexistent-dir/tart")]);
+    assert_success(&ps, "ps over an empty registry without a backend");
+    let stdout = String::from_utf8_lossy(&ps.stdout);
+    assert!(stdout.contains("NAME"), "{stdout}");
     for args in [
-        vec!["ps"],
         vec!["pull", "some:image"],
         vec!["create", "sandbox-x"],
         vec!["start", "sandbox-x"],
@@ -2666,6 +3329,96 @@ fn restart_stops_and_starts_and_starts_a_stopped_vm() {
 }
 
 #[test]
+#[ignore = "historical fixture for removed Compose CLI"]
+#[cfg(unix)]
+fn micro_compose_without_ssh() {
+    let env = setup("micro-compose");
+    let micro = [
+        ("VMCRATE_BACKEND", "micro"),
+        ("VMCRATE_MICRO_BIN", env.micro_shim.to_str().unwrap()),
+    ];
+    assert_success(&env.run(&["init"], &micro), "micro init");
+    let image = env.tmp.join("base.img");
+    fs::write(&image, b"IMAGE").unwrap();
+    let compose = env.tmp.join("vmcrate-compose.yaml");
+    let f = compose.to_str().unwrap();
+    let manifest = format!(
+        "settings:\n  prefix: project-\nvm:\n  - name: worker\n    backend: micro\n    os: linux\n    image: {}\n",
+        image.display()
+    );
+    for unsupported in ["    secrets: [TOKEN]\n", "    provision: [bootstrap.sh]\n"] {
+        fs::write(&compose, format!("{manifest}{unsupported}")).unwrap();
+        let result = env.run(&["compose", "-f", f, "up"], &micro);
+        assert_fail(&result, "unsupported microVM Compose declaration");
+        assert!(
+            out_str(&result).contains("not supported for microVMs"),
+            "{}",
+            out_str(&result)
+        );
+        assert!(!env.micro_calls_log().contains("spawn"));
+    }
+    let build_manifest = format!(
+        "settings:\n  prefix: project-\nvm:\n  - name: first\n    backend: micro\n    os: linux\n    image: {}\n  - name: second\n    backend: micro\n    os: linux\n    build: absent-recipe.yaml\n",
+        image.display()
+    );
+    fs::write(&compose, build_manifest).unwrap();
+    let build = env.run(&["compose", "-f", f, "up"], &micro);
+    assert_fail(&build, "unsupported Compose microVM build");
+    assert!(
+        out_str(&build).contains("microVM builds require SSH provisioning"),
+        "{}",
+        out_str(&build)
+    );
+    assert!(!env.micro_calls_log().contains("spawn"));
+    assert!(!env.state_dir().join("project-first.conf").exists());
+
+    fs::write(&compose, manifest).unwrap();
+    let up = env.run(&["compose", "-f", f, "up"], &micro);
+    assert_success(&up, "NIC-less micro Compose up");
+    assert!(!out_str(&up).contains("installing the SSH key"));
+    let restart = env.run(&["compose", "-f", f, "restart"], &micro);
+    assert_success(&restart, "NIC-less micro Compose restart");
+    let calls = env.micro_calls_log();
+    assert_eq!(
+        calls.lines().filter(|line| *line == "spawn").count(),
+        2,
+        "{calls}"
+    );
+    let legacy = [micro[0], micro[1], ("FAKE_MICRO_LEGACY_STATUS", "1")];
+    let legacy_restart = env.run(&["compose", "-f", f, "restart"], &legacy);
+    assert_fail(&legacy_restart, "legacy microVM restart preflight");
+    assert_eq!(
+        env.micro_calls_log()
+            .lines()
+            .filter(|line| line.starts_with("stop "))
+            .count(),
+        calls
+            .lines()
+            .filter(|line| line.starts_with("stop "))
+            .count(),
+        "legacy runtime must not stop the VM"
+    );
+    let stalled = [
+        micro[0],
+        micro[1],
+        ("FAKE_MICRO_SPAWN_STATE", "agent_unreachable"),
+        ("VMCRATE_IP_WAIT_SECONDS", "1"),
+    ];
+    let timeout = env.run(&["compose", "-f", f, "restart"], &stalled);
+    assert_eq!(timeout.status.code(), Some(1), "{}", out_str(&timeout));
+    assert!(
+        out_str(&timeout).contains("guest agent readiness was not confirmed"),
+        "{}",
+        out_str(&timeout)
+    );
+    // Restore the fixture's ready state for ordinary checked shutdown.
+    fs::write(env.tmp.join("fake/state.project-worker"), "running").unwrap();
+    let down = env.run(&["compose", "-f", f, "down"], &micro);
+    assert_success(&down, "NIC-less micro Compose down");
+}
+
+#[test]
+#[ignore = "historical fixture for removed Compose CLI"]
 fn compose_restart_bring_every_vm_back() {
     let env = setup("comprestart");
     let compose_file = env.tmp.join("vmcrate-compose.yaml");
@@ -2678,6 +3431,11 @@ fn compose_restart_bring_every_vm_back() {
     env.run(&["init"], &[]);
     let up = env.run(&["compose", "-f", &f, "up"], &[]);
     assert_success(&up, "compose up");
+    let unsupported = env.run(&["stats", "rst-a", "--json"], &[]);
+    assert_success(&unsupported, "full VM without guest collector");
+    let metrics: serde_json::Value = serde_json::from_slice(&unsupported.stdout).unwrap();
+    assert_eq!(metrics["status"], "unsupported");
+    assert!(metrics["sample"].is_null());
     let ps_raw = env.run(&["ps"], &[]);
     let ps0 = String::from_utf8_lossy(&ps_raw.stdout);
     assert!(
@@ -2704,6 +3462,7 @@ fn compose_restart_bring_every_vm_back() {
 
 #[cfg(target_os = "linux")]
 #[test]
+#[ignore = "historical fixture for removed Compose CLI"]
 fn vetu_backend_full_lifecycle() {
     let env = setup("vetu");
     let vetu = [
@@ -2972,9 +3731,9 @@ fn micro_backend_full_lifecycle() {
     );
 
     // MIC-2 sends `vmicro spawn` with no arguments and the JSON spec on stdin;
-    // start honestly ends at the no-IP boundary (NIC-less by contract).
+    // NIC-less microVM startup waits for the guest agent, not for an IP.
     let started = env.run(&["start", env.vm.as_str()], &micro);
-    assert_fail(&started, "micro start reports the no-IP boundary");
+    assert_success(&started, "NIC-less micro start with ready guest agent");
     let start_out = out_str(&started);
     assert!(
         start_out.contains("vmicro spawn") && !start_out.contains("--name"),
@@ -3012,8 +3771,10 @@ fn micro_backend_full_lifecycle() {
     assert_eq!(
         spec_keys,
         [
+            "attempt_id",
             "cpu",
             "image",
+            "intent",
             "memory_mb",
             "name",
             "overlay",
@@ -3042,6 +3803,27 @@ fn micro_backend_full_lifecycle() {
         row.split_whitespace().any(|c| c == "micro"),
         "ps must show the persisted micro backend: {ps_out}"
     );
+
+    let stats = env.run(&["stats", env.vm.as_str(), "--json"], &micro);
+    assert_success(&stats, "micro guest stats");
+    let metrics: serde_json::Value = serde_json::from_slice(&stats.stdout).unwrap();
+    assert_eq!(metrics["source"], "guest");
+    assert_eq!(metrics["name"], env.vm.as_str());
+    assert_eq!(metrics["sample"]["cpu_busy_ticks"], 4);
+    assert!(metrics["sample"]["mem_available_bytes"].is_null());
+
+    for status in ["unsupported", "unreachable", "absent", "record_error"] {
+        let extra = [micro[0], micro[1], ("FAKE_MICRO_STATS_STATUS", status)];
+        let stats = env.run(&["stats", env.vm.as_str(), "--json"], &extra);
+        assert_success(&stats, "micro no-data guest stats");
+        let metrics: serde_json::Value = serde_json::from_slice(&stats.stdout).unwrap();
+        assert_eq!(metrics["status"], status);
+        assert!(metrics["sample"].is_null());
+    }
+    let extra = [micro[0], micro[1], ("FAKE_MICRO_STATS_NAME", "other-vm")];
+    let wrong = env.run(&["stats", env.vm.as_str(), "--json"], &extra);
+    assert_fail(&wrong, "stats refuses mismatched identity");
+    assert!(wrong.stdout.is_empty());
 
     // MIC-4 uses the vmicro serial channel for exec and host→guest copy.
     let exec = env.run(
@@ -3216,7 +3998,65 @@ fn micro_backend_full_lifecycle() {
     assert!(!env.state_dir().join(format!("{}.conf", env.vm)).exists());
     assert!(
         env.micro_calls_log()
-            .contains(&format!("stop --name {}", env.vm))
+            .contains(&format!("stop --name {} --generation aabbccdd", env.vm))
+    );
+}
+
+#[test]
+fn micro_standalone_start_stop_start_resumes_the_existing_disk() {
+    let env = setup("micro-resume-cycle");
+    let micro = [
+        ("VMCRATE_BACKEND", "micro"),
+        ("VMCRATE_MICRO_BIN", env.micro_shim.to_str().unwrap()),
+    ];
+    let image = env.tmp.join("base.img");
+    fs::write(&image, b"IMAGE-BYTES").unwrap();
+    assert_success(
+        &env.run(
+            &[
+                "create",
+                env.vm.as_str(),
+                "--os",
+                "linux",
+                "--image",
+                image.to_str().unwrap(),
+            ],
+            &micro,
+        ),
+        "create micro instance",
+    );
+    assert_success(
+        &env.run(&["start", env.vm.as_str()], &micro),
+        "initial micro start",
+    );
+    let dir = env.state_dir().join("micro").join(env.vm.as_str());
+    let overlay = fs::read(dir.join("overlay.img")).unwrap();
+    let calls = env.micro_calls_log();
+    assert_success(
+        &env.run(&["stop", env.vm.as_str()], &micro),
+        "stop micro instance",
+    );
+    assert_success(
+        &env.run(&["start", env.vm.as_str()], &micro),
+        "resume micro instance",
+    );
+    let second: serde_json::Value = serde_json::from_str(&env.micro_spawn_spec()).unwrap();
+    let disk: serde_json::Value =
+        serde_json::from_slice(&fs::read(dir.join("disk.json")).unwrap()).unwrap();
+    assert_eq!(second["intent"], "resume");
+    assert_eq!(second["disk_id"], disk["disk_id"]);
+    assert_eq!(fs::read(dir.join("overlay.img")).unwrap(), overlay);
+    let after = env.micro_calls_log();
+    assert_eq!(
+        after.lines().filter(|line| *line == "spawn").count(),
+        2,
+        "{after}"
+    );
+    assert!(
+        !after[calls.len()..]
+            .lines()
+            .any(|line| line.contains("clone") || line.contains("create")),
+        "{after}"
     );
 }
 
@@ -3339,6 +4179,128 @@ fn create_driver_micro_persists_mode_and_ps_shows_it() {
     assert!(
         cells("legacy").contains(&"full".to_string()),
         "the legacy conf must read as full: {ps_out}"
+    );
+    env.kill_runners();
+}
+
+/// O3: `exec --timeout` bounds the whole operation — the guest deadline is
+/// forwarded to vmicro as `--timeout-ms`, and a child that outlives its
+/// host budget is killed and reported as 124 (the timeout convention).
+#[cfg(unix)]
+#[test]
+fn exec_timeout_bounds_micro_exec_and_reports_124() {
+    let env = setup("exec-timeout");
+    let micro = [
+        ("VMCRATE_BACKEND", "micro"),
+        ("VMCRATE_MICRO_BIN", env.micro_shim.to_str().unwrap()),
+    ];
+    let image = env.tmp.join("base-exec.img");
+    fs::write(&image, b"IMAGE-BYTES").unwrap();
+    let created = env.run(
+        &[
+            "create",
+            env.vm.as_str(),
+            "--os",
+            "linux",
+            "--image",
+            image.to_str().unwrap(),
+        ],
+        &micro,
+    );
+    assert_success(&created, "create micro VM");
+    let started = env.run(&["start", env.vm.as_str()], &micro);
+    assert_success(&started, "start micro VM");
+
+    // the guest deadline travels to vmicro verbatim
+    let bounded = env.run(
+        &["exec", env.vm.as_str(), "--timeout", "10", "--", "true"],
+        &micro,
+    );
+    assert_success(&bounded, "bounded exec");
+    let bounded_timeout = env
+        .micro_calls_log()
+        .lines()
+        .filter_map(|line| {
+            let args = line.strip_prefix("exec --name ")?;
+            let args = args.strip_prefix(&format!("{} --timeout-ms ", env.vm))?;
+            args.split_whitespace().next()?.parse::<u64>().ok()
+        })
+        .next_back()
+        .expect("bounded exec should forward a guest timeout");
+    assert!(
+        (1..=10000).contains(&bounded_timeout),
+        "expected remaining timeout in (0, 10000], got {bounded_timeout}; calls: {}",
+        env.micro_calls_log()
+    );
+
+    // The readiness probe spends from the same deadline forwarded to the
+    // guest. Delay only status in a wrapper around the normal fake vmicro.
+    let delayed_probe_shim = env.tmp.join("vmicro-delayed-probe");
+    fs::write(
+        &delayed_probe_shim,
+        "#!/bin/sh\nif [ \"$1\" = status ]; then sleep 1; fi\nexec \"$VMCRATE_REAL_MICRO_BIN\" \"$@\"\n",
+    )
+    .unwrap();
+    let mut permissions = fs::metadata(&delayed_probe_shim).unwrap().permissions();
+    permissions.set_mode(0o755);
+    fs::set_permissions(&delayed_probe_shim, permissions).unwrap();
+    let delayed = env.run(
+        &["exec", env.vm.as_str(), "--timeout", "2", "--", "hang"],
+        &[
+            ("VMCRATE_MICRO_BIN", delayed_probe_shim.to_str().unwrap()),
+            ("VMCRATE_REAL_MICRO_BIN", env.micro_shim.to_str().unwrap()),
+            ("FAKE_MICRO_EXEC_SLEEP", "7"),
+        ],
+    );
+    assert_eq!(delayed.status.code(), Some(124), "{}", out_str(&delayed));
+    let forwarded_timeout = env
+        .micro_calls_log()
+        .lines()
+        .filter_map(|line| {
+            let args = line.strip_prefix("exec --name ")?;
+            let args = args.strip_prefix(&format!("{} --timeout-ms ", env.vm))?;
+            let millis = args.split_whitespace().next()?.parse::<u64>().ok()?;
+            Some(millis)
+        })
+        .next_back()
+        .expect("delayed probe exec should forward a guest timeout");
+    assert!(
+        (1..2000).contains(&forwarded_timeout),
+        "expected remaining timeout in (0, 2000), got {forwarded_timeout}; calls: {}",
+        env.micro_calls_log()
+    );
+
+    let unbounded = env.run(&["exec", env.vm.as_str(), "--", "true"], &micro);
+    assert_success(&unbounded, "exec without timeout");
+    assert!(
+        env.micro_calls_log()
+            .lines()
+            .any(|line| line == format!("exec --name {} -- true", env.vm)),
+        "no-timeout exec must omit --timeout-ms; calls: {}",
+        env.micro_calls_log()
+    );
+
+    // a guest command outliving the budget is killed by the host: 124.
+    // The shim ignores the guest deadline, so the sleep must exceed the
+    // host budget (1s) plus its kill grace (5s) to prove the net fires.
+    let hanging = env.run(
+        &["exec", env.vm.as_str(), "--timeout", "1", "--", "hang"],
+        &[micro[0], micro[1], ("FAKE_MICRO_EXEC_SLEEP", "7")],
+    );
+    let out = out_str(&hanging);
+    assert_eq!(hanging.status.code(), Some(124), "{out}");
+    assert!(out.contains("budget and was killed"), "{out}");
+
+    // zero is not a budget
+    let zero = env.run(
+        &["exec", env.vm.as_str(), "--timeout", "0", "--", "true"],
+        &micro,
+    );
+    assert_fail(&zero, "timeout 0 must be refused");
+    assert!(
+        out_str(&zero).contains("positive number of seconds"),
+        "{}",
+        out_str(&zero)
     );
     env.kill_runners();
 }
@@ -3863,4 +4825,149 @@ fn oauth_token_store_is_never_mountable() {
     assert!(err.contains("OAuth token store"), "{err}");
     assert!(err.contains("forbidden by the security policy"), "{err}");
     env.kill_runners();
+}
+
+#[test]
+fn policy_inspection_is_local_and_explains_actual_http_precedence() {
+    let env = setup("policy-inspect");
+    let path = env.tmp.join("rules.json");
+    let policy = r#"{"schema_version":1,"default":"deny","rules":[
+        {"action":"http","decision":"deny","host":"example.net"},
+        {"action":"http","decision":"allow","host":"example.net","method":"GET","path_prefix":"/api"},
+        {"action":"http","decision":"deny","host":"example.net","method":"GET","path_prefix":"/api"},
+        {"action":"http","decision":"allow","host":"example.net","method":"GET","path_prefix":"/api"}]}"#;
+    fs::write(&path, policy).unwrap();
+    let path = path.to_str().unwrap();
+    let clean_state = env.tmp.join("policy-no-state");
+    let vars = [
+        ("VMCRATE_BACKEND", "invalid-backend"),
+        ("VMCRATE_STATE_DIR", clean_state.to_str().unwrap()),
+    ];
+    let validate = env.run(&["policy", "validate", "--file", path, "--json"], &vars);
+    assert_success(&validate, "validate without backend");
+    let value: serde_json::Value = serde_json::from_slice(&validate.stdout).unwrap();
+    assert_eq!(value["valid"], true);
+    assert_eq!(value["enforceable"], true);
+    let explain = |host, method, route| {
+        env.run(
+            &[
+                "policy", "explain", "--file", path, "--host", host, "--method", method, "--path",
+                route, "--json",
+            ],
+            &vars,
+        )
+    };
+    let matched = explain("example.net", "GET", "/api/list");
+    assert_success(&matched, "explain matching request");
+    let value: serde_json::Value = serde_json::from_slice(&matched.stdout).unwrap();
+    assert_eq!(value["decision"], "deny");
+    assert_eq!(value["rule_index"], 2);
+    assert_eq!(value["specificity"]["constrained_fields"], 2);
+    assert_eq!(value["specificity"]["path_prefix_bytes"], 4);
+    let unmatched = explain("other.net", "GET", "/");
+    assert_success(&unmatched, "explain default deny");
+    let value: serde_json::Value = serde_json::from_slice(&unmatched.stdout).unwrap();
+    assert_eq!(value["reason"], "default_no_match");
+    assert!(value["rule_index"].is_null());
+    assert_fail(&explain("Example.net", "GET", "/"), "reject uppercase host");
+    assert_fail(
+        &explain("example.net", "get", "/"),
+        "reject lowercase method",
+    );
+    assert_fail(
+        &explain("example.net", "GET", "/?password=lie"),
+        "reject query input",
+    );
+    assert!(
+        !clean_state.exists(),
+        "policy inspection must not create state"
+    );
+
+    fs::write(
+        path,
+        r#"{"schema_version":1,"default":"deny","rules":[{"action":"command","decision":"deny"}]}"#,
+    )
+    .unwrap();
+    let declared = env.run(&["policy", "validate", "--file", path, "--json"], &vars);
+    assert_fail(&declared, "declared-only rules are not enforceable");
+    let value: serde_json::Value = serde_json::from_slice(&declared.stdout).unwrap();
+    assert_eq!(value["valid"], true);
+    assert_eq!(value["enforceable"], false);
+    assert_eq!(value["declared_only_rules"], 1);
+    assert_fail(
+        &explain("example.net", "GET", "/"),
+        "do not simulate unsupported policy",
+    );
+}
+
+#[test]
+fn stats_ssh_is_explicit_and_restricted_to_ordinary_linux_full_vm() {
+    let env = setup("stats-ssh");
+    let empty_state = env.tmp.join("absent-stats-state");
+    let missing = env.run(
+        &["stats", "unknown", "--json"],
+        &[("VMCRATE_STATE_DIR", empty_state.to_str().unwrap())],
+    );
+    assert_fail(&missing, "unknown VM stats");
+    assert!(
+        !empty_state.exists(),
+        "read-only stats must not create state"
+    );
+    assert_success(&env.run(&["init"], &[]), "init");
+    assert_success(
+        &env.run(&["create", &env.vm, "--os", "linux"], &[]),
+        "create Linux full VM",
+    );
+    assert_success(&env.run(&["start", &env.vm], &[]), "start shim");
+    let log = env.tmp.join("fake/ssh.log");
+    let before = fs::read_to_string(&log).unwrap_or_default();
+    let no_ssh = env.run(&["stats", &env.vm, "--json"], &[]);
+    assert_success(&no_ssh, "default stats");
+    assert_eq!(fs::read_to_string(&log).unwrap_or_default(), before);
+    let sample = env.run(&["stats", &env.vm, "--via-ssh", "--json"], &[]);
+    assert_success(&sample, "explicit pinned SSH stats");
+    let value: serde_json::Value = serde_json::from_slice(&sample.stdout).unwrap();
+    assert_eq!(value["sample"]["cpu_total_ticks"], 36);
+    assert_eq!(value["sample"]["cpu_busy_ticks"], 27);
+    assert_eq!(value["sample"]["uptime_ms"], 1250);
+    assert_eq!(value["sample"]["mem_available_bytes"], 3145728);
+    let after = fs::read_to_string(&log).unwrap();
+    let probe = after.strip_prefix(&before).unwrap();
+    assert_eq!(probe.lines().count(), 1);
+    assert!(probe.contains("StrictHostKeyChecking=yes"), "{probe}");
+    assert!(!probe.contains("accept-new"), "{probe}");
+    assert!(probe.contains("BatchMode=yes"), "{probe}");
+    let metadata = env.state_dir().join(format!("{}.conf", env.vm));
+    let saved = fs::read_to_string(&metadata).unwrap();
+    fs::write(&metadata, format!("{saved}\nRUN_ID=test-session\n")).unwrap();
+    assert_fail(
+        &env.run(&["stats", &env.vm, "--via-ssh"], &[]),
+        "managed guest refused",
+    );
+    fs::write(&metadata, saved.replace("OS=linux", "OS=macos")).unwrap();
+    assert_fail(
+        &env.run(&["stats", &env.vm, "--via-ssh"], &[]),
+        "non-Linux guest refused",
+    );
+    assert_eq!(fs::read_to_string(&log).unwrap(), after);
+    env.kill_runners();
+}
+
+#[cfg(not(target_os = "linux"))]
+#[test]
+fn off_host_vetu_refuses_explicit_selection_without_running_provider() {
+    let env = setup("unsupported-vetu");
+    let call_path = env.tmp.join("fake/vetu-unexpected");
+    fs::write(
+        &env.vetu_shim,
+        "#!/bin/sh\ntouch \"${VMCRATE_FAKE_DIR:?}/vetu-unexpected\"\nexit 0\n",
+    )
+    .unwrap();
+    fs::set_permissions(&env.vetu_shim, fs::Permissions::from_mode(0o700)).unwrap();
+    let vars = [("VMCRATE_VETU_BIN", env.vetu_shim.to_str().unwrap())];
+    let result = env.run(&["init", "--driver", "vetu"], &vars);
+    assert_fail(&result, "init explicit off-host Vetu");
+    assert!(out_str(&result).contains("backend 'vetu' requires a Linux host"));
+    assert!(!env.tmp.join("home/.config/vmcrate/config.toml").exists());
+    assert!(!call_path.exists());
 }

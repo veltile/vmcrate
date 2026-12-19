@@ -174,6 +174,34 @@ fn grant_revoked_while_dns_worker_runs_is_rechecked_before_connect() {
     assert!(worker.join().unwrap().is_err());
 }
 
+#[test]
+fn broker_policy_resolution_uses_only_the_injected_fake_resolver() {
+    use std::net::SocketAddr;
+    use std::sync::{Arc, Mutex};
+    let policy = PolicyState::memory();
+    policy
+        .grant(
+            "fake-transport".into(),
+            "example.org",
+            443,
+            Duration::from_secs(60),
+        )
+        .unwrap();
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let recorded = calls.clone();
+    let result = policy.resolve_granted_with(
+        "example.org",
+        443,
+        Duration::from_secs(1),
+        move |host, port| {
+            recorded.lock().unwrap().push((host.to_owned(), port));
+            Ok(vec!["8.8.8.8:443".parse::<SocketAddr>().unwrap()])
+        },
+    );
+    assert!(result.is_ok());
+    assert_eq!(*calls.lock().unwrap(), vec![("example.org".into(), 443)]);
+}
+
 fn binding_policy_dir(tag: &str) -> std::path::PathBuf {
     let dir = std::env::temp_dir().join(format!(
         "vmcrate-binding-policy-{tag}-{}",

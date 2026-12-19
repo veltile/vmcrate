@@ -10,6 +10,7 @@
 pub mod agent_kit;
 pub(crate) mod agent_policy;
 pub mod api;
+pub(crate) mod application;
 pub(crate) mod backends;
 pub mod cli;
 pub mod commands;
@@ -17,6 +18,7 @@ pub mod config;
 pub mod ctx;
 pub mod i18n;
 pub mod logging;
+pub mod metrics;
 pub(crate) mod operation_journal;
 #[doc(hidden)]
 pub mod operation_lock;
@@ -27,10 +29,10 @@ pub mod skills;
 pub mod state;
 pub(crate) mod store_lock;
 pub mod ui;
+mod utm_plan;
 pub(crate) mod workspace;
 
 pub(crate) mod buildfile;
-pub(crate) mod compose;
 pub(crate) mod confirmation;
 pub(crate) mod delegation;
 pub(crate) mod delegation_bridge;
@@ -43,7 +45,9 @@ pub(crate) mod mounts;
 pub(crate) mod net;
 pub(crate) mod network_policy;
 pub(crate) mod oauth;
+pub(crate) mod project;
 pub(crate) mod provision;
+mod registered_inventory;
 pub(crate) mod sandbox_broker;
 pub(crate) mod sandbox_runtime;
 pub(crate) mod sandbox_session;

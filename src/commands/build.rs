@@ -4,8 +4,10 @@
 //! separate image store); compose files reference it via `build:` and get it
 //! built on demand.
 
+use crate::api::BackendKind;
 use crate::buildfile::{Recipe, Step};
 use crate::ctx::Ctx;
+use crate::sandboxes::VmMode;
 use crate::ui;
 use anyhow::{Context as _, Result, anyhow, bail};
 use std::fs;
@@ -48,13 +50,25 @@ pub fn run(
     Ok(0)
 }
 
+/// Both standalone and Compose builds install an SSH key, even for an empty
+/// recipe. Check the selected driver before cloning or starting any VM.
+pub(super) fn require_build_backend(backend: BackendKind) -> Result<()> {
+    if VmMode::for_backend(backend) == VmMode::Micro {
+        bail!(
+            "microVM builds require SSH provisioning, which the micro backend does not support; \
+             use a prebuilt microVM image (image: in Compose)"
+        );
+    }
+    Ok(())
+}
+
 /// Build the image: clone the base, boot, keyinstall, run the ordered steps,
 /// stop. Shared with the compose layer (a `build:` entry builds on demand).
 pub fn build_recipe(
     ctx: &Ctx,
     recipe: &Recipe,
     tag: &str,
-    backend: Option<crate::backends::BackendKind>,
+    backend: Option<BackendKind>,
 ) -> Result<()> {
     // the tag becomes a VM name during the build — the same traversal and
     // injection surface as `create` (the recipe may come from any Sandboxfile)
@@ -63,6 +77,7 @@ pub fn build_recipe(
     if let Some(kind) = backend {
         selected_cfg.backend = kind;
     }
+    require_build_backend(selected_cfg.backend)?;
     if crate::api::vm_exists(&selected_cfg, tag)? {
         bail!("image '{tag}' already exists — remove it first: vmcrate rm {tag} -f");
     }
@@ -113,4 +128,18 @@ pub fn build_recipe(
     // 4. stop — a stopped VM is the image
     crate::commands::lifecycle::stop_named(ctx, tag)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn build_preflight_rejects_only_micro_drivers() {
+        let error = require_build_backend(BackendKind::Micro).unwrap_err();
+        assert!(error.to_string().contains("SSH provisioning"));
+        for driver in [BackendKind::Tart, BackendKind::Vetu, BackendKind::HyperV] {
+            require_build_backend(driver).unwrap();
+        }
+    }
 }

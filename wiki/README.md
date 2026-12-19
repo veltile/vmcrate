@@ -10,7 +10,7 @@ Keep command examples executable against the current CLI. When describing a back
 - [CLI reference](cli.md)
 - [Mounts and data safety](mounts-and-security.md)
 - [Secrets and OAuth](secrets-and-oauth.md)
-- [Multi-VM projects](compose.md)
+- [Native projects (VZ beta)](../docs/native-beta.md)
 - [Sandboxfile images](sandboxfile.md)
 - [Networking between guests](networking.md)
 - [Configuration and troubleshooting](configuration-and-troubleshooting.md)

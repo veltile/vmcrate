@@ -11,8 +11,284 @@ pub use crate::backends::{BackendKind, RunMode};
 
 use crate::backends::{self, Backend};
 use crate::config::Config;
-use anyhow::{Result, bail};
+use anyhow::{Context as _, Result, bail};
 use std::path::Path;
+
+use crate::application::machines::{
+    Configured, CpuSetting, ExternalProfileReport, ExternalProfileSnapshot, ExternalUtmInventory,
+    MachineId, MachineInventory, MachineQueries, MachineReadFault, MachineReader, MachineScope,
+    MachineService, MachineSnapshot, MachineState, PowerReading, ProfileField, ProfileObservation,
+    ProfileUnchecked, RegisteredInventory, RegistryScope, UtmUuid,
+};
+
+struct UtmMachineReader;
+
+fn map_utm_read_fault(error: &anyhow::Error) -> MachineReadFault {
+    if is_backend_query_timeout(error) {
+        MachineReadFault::Deadline
+    } else {
+        MachineReadFault::Unavailable(format!("{error:#}"))
+    }
+}
+
+impl MachineReader for UtmMachineReader {
+    fn list_utm(
+        &self,
+        deadline: std::time::Instant,
+    ) -> std::result::Result<Vec<UtmUuid>, MachineReadFault> {
+        if deadline <= std::time::Instant::now() {
+            return Err(MachineReadFault::Deadline);
+        }
+        backends::utm::list_until(deadline)
+            .map(|ids| {
+                ids.into_iter()
+                    .map(|uuid| UtmUuid::from_validated_provider_uuid(uuid.as_str().to_owned()))
+                    .collect()
+            })
+            .map_err(|error| map_utm_read_fault(&error))
+    }
+
+    fn inspect_utm(
+        &self,
+        uuid: &UtmUuid,
+        deadline: std::time::Instant,
+    ) -> std::result::Result<MachineState, MachineReadFault> {
+        if deadline <= std::time::Instant::now() {
+            return Err(MachineReadFault::Deadline);
+        }
+        let provider_id = backends::utm::VmId::parse(uuid.as_str())
+            .map_err(|error| map_utm_read_fault(&error))?;
+        let state = backends::utm::status_until(&provider_id, deadline)
+            .map_err(|error| map_utm_read_fault(&error))?;
+        utm_machine_state(state)
+    }
+
+    fn read_utm_profile(
+        &self,
+        uuid: &UtmUuid,
+        deadline: std::time::Instant,
+    ) -> std::result::Result<ExternalProfileSnapshot, MachineReadFault> {
+        use backends::utm::profile as adapter;
+        let id = backends::utm::VmId::parse(uuid.as_str())
+            .map_err(|error| map_utm_profile_fault(&error))?;
+        let adapter::ExternalProfile {
+            id,
+            state,
+            profile,
+            scope: adapter::Scope::External,
+            clipboard: adapter::Clipboard::NotReported,
+            custody: adapter::Custody::Unverified,
+        } = adapter::inspect_until(&id, deadline).map_err(|error| map_utm_profile_fault(&error))?;
+        let profile = match profile {
+            adapter::Profile::Observed {
+                cpu,
+                memory_mib,
+                network_interfaces,
+                directory_sharing,
+            } => ProfileObservation::Observed {
+                cpu: profile_field(cpu, |cpu| match cpu {
+                    adapter::Cpu::HostDefault => CpuSetting::HostDefault,
+                    adapter::Cpu::Explicit(cores) => CpuSetting::Explicit(cores),
+                }),
+                memory_mib: profile_field(memory_mib, std::convert::identity),
+                network_interfaces: profile_field(network_interfaces, profile_configured),
+                directory_sharing: profile_field(directory_sharing, profile_configured),
+            },
+            adapter::Profile::NotChecked { reason } => ProfileObservation::NotChecked {
+                reason: match reason {
+                    adapter::UncheckedReason::NotStopped => ProfileUnchecked::NotStopped,
+                    adapter::UncheckedReason::UnsupportedVersion => {
+                        ProfileUnchecked::UnsupportedVersion
+                    }
+                    adapter::UncheckedReason::UnsupportedBackend => {
+                        ProfileUnchecked::UnsupportedBackend
+                    }
+                },
+            },
+        };
+        Ok(ExternalProfileSnapshot {
+            uuid: UtmUuid::from_validated_provider_uuid(id.as_str().to_owned()),
+            state: utm_machine_state(state)?,
+            profile,
+        })
+    }
+}
+
+fn map_utm_profile_fault(error: &anyhow::Error) -> MachineReadFault {
+    if is_backend_query_timeout(error) {
+        MachineReadFault::Deadline
+    } else {
+        MachineReadFault::Unavailable(
+            concat!(
+                "UTM profile unavailable; open UTM in this macOS session ",
+                "and check Automation permission and the UUID"
+            )
+            .into(),
+        )
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn utm_profile_arbitrary_backend_error_is_sanitized_not_a_deadline() {
+    let error = map_utm_profile_fault(&anyhow::anyhow!("timed out: /fixture/private-profile"));
+    assert!(matches!(&error, MachineReadFault::Unavailable(_)));
+    assert!(!error.to_string().contains("/fixture/"));
+}
+
+fn utm_machine_state(
+    state: backends::utm::ObservedState,
+) -> std::result::Result<MachineState, MachineReadFault> {
+    match state.as_str() {
+        "running" => Ok(MachineState::Running),
+        "stopped" => Ok(MachineState::Stopped),
+        "starting" => Ok(MachineState::Starting),
+        "stopping" => Ok(MachineState::Stopping),
+        "pausing" => Ok(MachineState::Pausing),
+        "paused" => Ok(MachineState::Paused),
+        "resuming" => Ok(MachineState::Resuming),
+        _ => Err(MachineReadFault::Unavailable(
+            "UTM returned an unknown VM status".into(),
+        )),
+    }
+}
+
+fn profile_field<T, V>(
+    field: backends::utm::profile::Field<T>,
+    map: impl FnOnce(T) -> V,
+) -> ProfileField<V> {
+    match field {
+        backends::utm::profile::Field::Reported(value) => ProfileField::Reported(map(value)),
+        backends::utm::profile::Field::NotChecked => ProfileField::NotChecked,
+    }
+}
+
+fn profile_configured(value: backends::utm::profile::Configured) -> Configured {
+    match value {
+        backends::utm::profile::Configured::None => Configured::None,
+        backends::utm::profile::Configured::Configured => Configured::Configured,
+    }
+}
+
+struct RegisteredMachineReader<'a>(&'a crate::ctx::Ctx);
+
+impl MachineReader for RegisteredMachineReader<'_> {
+    fn list_registered(
+        &self,
+        scope: &RegistryScope,
+    ) -> std::result::Result<RegisteredInventory, MachineReadFault> {
+        crate::registered_inventory::collect(self.0, scope)
+            .map_err(|error| MachineReadFault::Unavailable(format!("{error:#}")))
+    }
+}
+
+/// Read the current registration namespace through the same query service as UTM.
+pub(crate) fn registered_machine_inventory(ctx: &crate::ctx::Ctx) -> Result<RegisteredInventory> {
+    let scope = RegistryScope(ctx.state.dir.clone());
+    match MachineService(RegisteredMachineReader(ctx))
+        .list_machines(MachineScope::Registered(scope))?
+    {
+        MachineInventory::Registered(report) => Ok(report),
+        MachineInventory::ExternalUtm(_) => bail!("registered inventory returned the wrong source"),
+    }
+}
+
+/// Read the UUIDs visible to UTM without adopting any machine or querying state.
+pub(crate) fn discover_utm_machines(
+    deadline: std::time::Instant,
+) -> std::result::Result<ExternalUtmInventory, MachineReadFault> {
+    match MachineService(UtmMachineReader).list_machines(MachineScope::ExternalUtm { deadline })? {
+        MachineInventory::ExternalUtm(report) => Ok(report),
+        MachineInventory::Registered(_) => Err(MachineReadFault::Unavailable(
+            "UTM inventory returned the wrong source".into(),
+        )),
+    }
+}
+
+/// Inspect one exact UTM UUID through the read-only machine service.
+pub(crate) fn inspect_utm_machine(
+    uuid: &str,
+    deadline: std::time::Instant,
+) -> Result<MachineSnapshot> {
+    let uuid = backends::utm::VmId::parse(uuid)?;
+    let id = MachineId::ExternalUtmUuid(UtmUuid::from_validated_provider_uuid(
+        uuid.as_str().to_owned(),
+    ));
+    Ok(MachineService(UtmMachineReader).inspect_machine(id, deadline)?)
+}
+
+/// Inspect one external UUID's sanitized provider profile using one absolute deadline.
+pub(crate) fn inspect_utm_profile(
+    raw_uuid: &str,
+    deadline: std::time::Instant,
+) -> Result<ExternalProfileReport> {
+    let uuid = backends::utm::VmId::parse(raw_uuid)?;
+    let uuid = UtmUuid::from_validated_provider_uuid(uuid.as_str().to_owned());
+    Ok(inspect_utm_profile_id(uuid, deadline)?)
+}
+
+pub(crate) fn inspect_utm_profile_id(
+    uuid: UtmUuid,
+    deadline: std::time::Instant,
+) -> std::result::Result<ExternalProfileReport, MachineReadFault> {
+    MachineService(UtmMachineReader).inspect_external_profile(uuid, deadline)
+}
+
+pub(crate) use crate::utm_plan::{CreatePlan as UtmCreatePlan, CreateRequest as UtmCreateRequest};
+
+/// Validate UTM creation intent without reading media or contacting UTM.
+pub(crate) fn plan_utm_create(request: UtmCreateRequest) -> Result<UtmCreatePlan> {
+    crate::utm_plan::plan_create(request)
+}
+
+/// Central project guest-operation admission result.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum GuestPermission {
+    Allowed,
+    UnverifiedAttempt,
+    Unsupported,
+    PolicyDenied,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct NegotiatedAgent {
+    pub protocol: u16,
+    pub can_flush: bool,
+    pub can_exec2: bool,
+    pub can_stats: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(dead_code)]
+pub(crate) enum GuestOperation {
+    Ready,
+    Exec,
+    Stats,
+}
+
+pub(crate) fn admit_guest_operation(
+    current_attempt: u128,
+    observed_attempt: Option<u128>,
+    agent: NegotiatedAgent,
+    operation: GuestOperation,
+    exec_allowed: bool,
+) -> GuestPermission {
+    if observed_attempt != Some(current_attempt) {
+        return GuestPermission::UnverifiedAttempt;
+    }
+    if operation == GuestOperation::Exec && !exec_allowed {
+        return GuestPermission::PolicyDenied;
+    }
+    if agent.protocol < 2 || !agent.can_flush {
+        return GuestPermission::Unsupported;
+    }
+    match operation {
+        GuestOperation::Exec if !agent.can_exec2 => GuestPermission::Unsupported,
+        GuestOperation::Stats if !agent.can_stats => GuestPermission::Unsupported,
+        GuestOperation::Ready if exec_allowed && !agent.can_exec2 => GuestPermission::Unsupported,
+        _ => GuestPermission::Allowed,
+    }
+}
 
 /// The backend chosen by the configuration. Reserved kinds fail closed here —
 /// the single admission decision lives in `backends::select`.
@@ -57,6 +333,314 @@ pub fn vm_backend_kind(cfg: &Config, name: &str) -> Result<BackendKind> {
         None => cfg.backend,
     };
     Ok(kind)
+}
+
+/// The canonical vmicro image digest of a bundle directory, computed
+/// host-side with the documented recipe (`docs/micro/contract.md`), streamed
+/// in bounded chunks so peak memory never scales with the rootfs.
+pub(crate) fn micro_bundle_digest(dir: &Path) -> Result<String> {
+    use sha2::Digest as _;
+    use std::io::Read as _;
+    let mut hasher = sha2::Sha256::new();
+    hasher.update(b"vmicro-image-v1");
+    let mut buffer = vec![0u8; 64 * 1024];
+    for name in ["vmlinux", "rootfs.ext4"] {
+        let path = dir.join(name);
+        let mut file = std::fs::File::open(&path)
+            .with_context(|| format!("cannot read {}", path.display()))?;
+        let declared = file
+            .metadata()
+            .with_context(|| format!("cannot stat {}", path.display()))?
+            .len();
+        hasher.update(declared.to_le_bytes());
+        let mut streamed = 0u64;
+        loop {
+            let read = file
+                .read(&mut buffer)
+                .with_context(|| format!("cannot read {}", path.display()))?;
+            if read == 0 {
+                break;
+            }
+            hasher.update(&buffer[..read]);
+            streamed += read as u64;
+        }
+        if streamed != declared {
+            bail!(
+                "{} changed while it was being read: declared {declared} bytes, read {streamed}",
+                path.display()
+            );
+        }
+    }
+    Ok(format!("sha256:{:x}", hasher.finalize()))
+}
+
+pub(crate) fn verify_project_runtime(cfg: &Config) -> Result<()> {
+    // Only VZ is admitted in this beta. Its helper has no network NIC,
+    // exposes the agent over vsock, and supports generation-bound stop.
+    if !cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        bail!("native project apply beta currently requires Apple Silicon macOS");
+    }
+    require_backend(cfg)?;
+    backends::micro::require_project_capabilities(cfg)
+}
+
+pub(crate) fn project_slot_vacant(cfg: &Config, name: &str) -> Result<bool> {
+    backends::micro::registry_slot_vacant(cfg, name)
+}
+
+pub(crate) fn require_project_purge_marker_absent(cfg: &Config, name: &str) -> Result<()> {
+    backends::micro::require_project_purge_marker_absent(cfg, name)
+}
+
+pub(crate) fn require_project_create_history_absent(
+    cfg: &Config,
+    name: &str,
+    owner: &str,
+) -> Result<()> {
+    backends::micro::require_project_create_history_absent(cfg, name, owner)
+}
+
+pub(crate) fn validate_project_disk(
+    cfg: &Config,
+    name: &str,
+    owner: &str,
+    digest: &str,
+) -> Result<()> {
+    backends::micro::validate_project_disk(cfg, name, owner, digest)
+}
+
+pub(crate) fn require_project_disk(
+    cfg: &Config,
+    name: &str,
+    owner: &str,
+    digest: &str,
+) -> Result<()> {
+    backends::micro::require_project_disk(cfg, name, owner, digest)
+}
+
+pub(crate) fn bind_project_run(
+    cfg: &Config,
+    name: &str,
+    owner: &str,
+    generation: &str,
+) -> Result<()> {
+    backends::micro::set_delegation(cfg, name, owner, generation, &["project".to_owned()])
+}
+
+pub(crate) fn observe_project_run(
+    cfg: &Config,
+    name: &str,
+    owner: &str,
+    generation: &str,
+    attempt_id: &str,
+) -> Result<Option<String>> {
+    Ok(
+        observe_project_run_detail(cfg, name, owner, generation, attempt_id)?
+            .map(|observation| observation.state),
+    )
+}
+
+pub(crate) fn observe_project_run_detail(
+    cfg: &Config,
+    name: &str,
+    owner: &str,
+    generation: &str,
+    attempt_id: &str,
+) -> Result<Option<ProjectRunObservation>> {
+    Ok(backends::micro::observe_project_attempt(
+        cfg,
+        name,
+        owner,
+        generation,
+        attempt_id,
+        std::time::Duration::from_secs(4),
+    )?
+    .map(|observation| ProjectRunObservation {
+        state: observation.state,
+        capabilities: observation.capabilities,
+        attempt_id: observation.attempt_id,
+    }))
+}
+
+/// Observe a project runtime without refreshing the report's shared deadline.
+pub(crate) fn observe_project_run_detail_until(
+    cfg: &Config,
+    name: &str,
+    owner: &str,
+    generation: &str,
+    attempt_id: &str,
+    deadline: std::time::Instant,
+) -> Result<Option<ProjectRunObservation>> {
+    Ok(backends::micro::observe_project_attempt_until(
+        cfg, name, owner, generation, attempt_id, deadline,
+    )?
+    .map(|observation| ProjectRunObservation {
+        state: observation.state,
+        capabilities: observation.capabilities,
+        attempt_id: observation.attempt_id,
+    }))
+}
+
+/// Durable project expectations for the already-recorded Starting attempt.
+/// A pending provider report is compared to these fields, never filled from them.
+pub(crate) struct StartingProjectRun<'a> {
+    pub name: &'a str,
+    pub owner: &'a str,
+    pub generation: &'a str,
+    pub attempt_id: &'a str,
+    pub disk_id: Option<&'a str>,
+}
+
+pub(crate) enum ProjectStartObservation {
+    PendingSpawn,
+    Runtime(Option<ProjectRunObservation>),
+}
+
+pub(crate) fn observe_starting_project_run(
+    cfg: &Config,
+    expected: &StartingProjectRun<'_>,
+    deadline: std::time::Instant,
+) -> Result<ProjectStartObservation> {
+    backends::micro::observe_starting_project_run(cfg, expected, deadline)
+}
+
+pub(crate) struct ProjectRunObservation {
+    pub state: String,
+    pub capabilities: backends::micro::AgentCapabilities,
+    pub attempt_id: Option<String>,
+}
+
+pub(crate) fn stop_project_run(
+    cfg: &Config,
+    name: &str,
+    owner: &str,
+    generation: &str,
+    attempt_id: &str,
+    force: bool,
+) -> Result<()> {
+    backends::micro::stop_bound(cfg, name, owner, generation, attempt_id, !force)
+}
+
+/// Read guest metrics without executing an arbitrary guest command.
+pub fn vm_guest_stats(cfg: &Config, name: &str) -> Result<crate::metrics::GuestStats> {
+    query_guest_stats(cfg, name, None)
+}
+
+pub(crate) fn vm_project_guest_stats(
+    cfg: &Config,
+    name: &str,
+    owner: &str,
+    attempt: &str,
+) -> Result<crate::metrics::GuestStats> {
+    query_guest_stats(cfg, name, Some((owner, attempt)))
+}
+
+fn query_guest_stats(
+    cfg: &Config,
+    name: &str,
+    binding: Option<(&str, &str)>,
+) -> Result<crate::metrics::GuestStats> {
+    let kind = vm_backend_kind(cfg, name)?;
+    if kind != BackendKind::Micro {
+        return Ok(crate::metrics::GuestStats::unsupported(name));
+    }
+    vm_backend(cfg, name)?.require(cfg)?;
+    let mut command = backends::micro::vmicro_command(cfg)?;
+    command.args(["stats", "--name", name]);
+    if let Some((owner, attempt)) = binding {
+        command.args(["--owner", owner, "--attempt", attempt]);
+    }
+    let out = backends::run_bounded(
+        &mut command,
+        backend_query_timeout()?.min(std::time::Duration::from_secs(5)),
+        "vmicro stats",
+    )?;
+    if !out.status.success() {
+        anyhow::bail!(
+            "vmicro stats failed ({}); check that the configured vmicro supports guest metrics",
+            out.status
+        );
+    }
+    crate::metrics::GuestStats::parse(&out.stdout, name)
+}
+
+/// Read Linux procfs once through explicitly requested, pinned guest SSH.
+pub fn vm_guest_stats_via_ssh(
+    cfg: &Config,
+    state: &crate::state::State,
+    name: &str,
+) -> Result<crate::metrics::GuestStats> {
+    use std::process::Command;
+    crate::security::check_vm_name(name)?;
+    let metadata = state.read_conf(name)?;
+    if metadata.contains_key("RUN_ID") || metadata.contains_key("RUN_NETWORK_POLICY") {
+        bail!("SSH guest stats are not permitted for managed or isolated sessions");
+    }
+    let driver = vm_backend_kind(cfg, name)?;
+    if metadata.get("BACKEND").map(String::as_str) != Some(driver.as_conf())
+        || metadata.get("MODE").map(String::as_str) != Some("full")
+        || metadata.get("OS").map(String::as_str) != Some("linux")
+        || !matches!(
+            driver,
+            BackendKind::Tart | BackendKind::Vetu | BackendKind::HyperV
+        )
+    {
+        bail!("SSH guest stats require recorded full VM mode, Linux OS and a supported driver");
+    }
+    let user = metadata
+        .get("SSH_USER")
+        .filter(|user| {
+            user.as_bytes()
+                .first()
+                .is_some_and(u8::is_ascii_alphanumeric)
+                && user.len() <= 64
+                && user
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+        })
+        .ok_or_else(|| anyhow::anyhow!("SSH guest stats require a safe recorded guest login"))?;
+    let address = require_running(cfg, name)?;
+    let mut options = crate::ssh::ssh_opts(state, name);
+    for option in &mut options {
+        if option == "StrictHostKeyChecking=accept-new" {
+            *option = "StrictHostKeyChecking=yes".to_owned();
+        }
+    }
+    let out = backends::run_bounded(
+        Command::new("ssh").args(options).args([
+            "-T",
+            "-o",
+            "BatchMode=yes",
+            "-o",
+            "ClearAllForwardings=yes",
+            "-o",
+            "UpdateHostKeys=no",
+            "-o",
+            "VerifyHostKeyDNS=no",
+            "-o",
+            "PasswordAuthentication=no",
+            "-o",
+            "KbdInteractiveAuthentication=no",
+            "-o",
+            "PreferredAuthentications=publickey",
+            "-o",
+            "ConnectTimeout=4",
+            "-l",
+            user,
+            "--",
+            &address,
+            crate::metrics::SSH_PROCFS_COMMAND,
+        ]),
+        std::time::Duration::from_secs(5),
+        "SSH guest stats",
+    )?;
+    if !out.status.success() {
+        bail!(
+            "SSH guest stats failed ({}); an existing pinned host key and guest SSH key access are required",
+            out.status
+        );
+    }
+    crate::metrics::GuestStats::parse_ssh(&out.stdout, name)
 }
 
 /// The backend binary must exist (in PATH or by explicit path).
@@ -135,10 +719,19 @@ pub fn version(cfg: &Config) -> String {
         .unwrap_or_else(|_| "unavailable".to_string())
 }
 
+/// Verify that restarting a microVM can safely observe its later absence.
+pub fn require_micro_restart_compatible(cfg: &Config, name: &str) -> Result<()> {
+    backends::micro::require_restart_compatible(cfg, name)
+}
+
 /// All VM names known to the backend.
 pub fn list_quiet(cfg: &Config) -> Result<Vec<String>> {
     // Validate the selected default before enumerating every installed adapter.
     backend(cfg)?;
+    if cfg.backend == BackendKind::Vetu {
+        // An explicit unsupported default must not discover other providers.
+        backend_host_supported_for_kind(cfg, cfg.backend)?;
+    }
     let mut names = Vec::new();
     for kind in [
         BackendKind::Tart,
@@ -182,6 +775,129 @@ pub fn vm_state_checked(cfg: &Config, name: &str) -> Result<Option<String>> {
     vm_backend(cfg, name)?.state_checked(cfg, name)
 }
 
+/// Only the explicit read-only probe is allowed; never fall back to a
+/// legacy status command that can initialize state or append a log.
+pub(crate) fn plan_micro_status(
+    cfg: &Config,
+    name: &str,
+    conf: &std::collections::BTreeMap<String, String>,
+) -> Result<backends::micro::PlanStatus> {
+    crate::security::check_vm_name(name)?;
+    let timeout = backend_query_timeout()?.min(std::time::Duration::from_secs(5));
+    backends::micro::plan_status(cfg, name, conf, timeout)
+}
+
+/// One observation snapshot shared by every read surface (`ps`, `info`,
+/// the TUI): the bounded state probe with its source label, the sampled
+/// IP, and the degradation reason. `source` says where `state` came from —
+/// `verified_runtime` (the micro record matched the local registry; carries
+/// `incarnation_unix`), `runtime_query` (checked status probe),
+/// `provider` (full-VM driver probe), or `none` with a `warning`. An
+/// ordinary observation never gains verified authority.
+pub struct VmObservation {
+    /// The bounded probe result: `running`, `stopped`, `missing` (proven
+    /// absent — never treated as deletable), or `unknown`.
+    pub state: String,
+    /// Where `state` was learned: `verified_runtime`, `runtime_query`,
+    /// `provider`, or `none` (with `warning` set).
+    pub source: &'static str,
+    /// The guest IP, sampled only while the state reads `running`.
+    pub ip: Option<String>,
+    /// The degradation reason when the read did not fully succeed.
+    pub warning: Option<String>,
+    /// The micro runtime incarnation captured with a verified observation.
+    pub incarnation_unix: Option<u64>,
+}
+
+/// The one observation path for every read surface. The FULL effective
+/// per-VM config decides the backend — a micro VM under a Tart-default
+/// process config takes the micro verified path instead of being refused
+/// by a kind check (review §11). One bounded query per invocation; a
+/// degraded read keeps its reason instead of passing for an absent VM.
+pub fn observe_vm(cfg: &Config, state: &crate::state::State, name: &str) -> VmObservation {
+    observe_vm_with_power(cfg, state, name).0
+}
+
+pub(crate) fn observe_vm_with_power(
+    cfg: &Config,
+    state: &crate::state::State,
+    name: &str,
+) -> (VmObservation, PowerReading) {
+    let budget = backend_query_timeout()
+        .map(|budget| budget.min(std::time::Duration::from_secs(5)))
+        .unwrap_or_else(|error| {
+            // An unreadable timeout configuration is an observation
+            // failure, not an absent VM.
+            let _ = error;
+            std::time::Duration::from_secs(5)
+        });
+    let runtime_source = if cfg.backend == BackendKind::Micro {
+        "runtime_query"
+    } else {
+        "provider"
+    };
+    if cfg.backend == BackendKind::Micro
+        && let Ok(conf) = state.read_conf(name)
+        && let Ok(status) = plan_micro_status(cfg, name, &conf)
+    {
+        let state = status.state.to_string();
+        let ip = if state == "running" {
+            vm_ip(cfg, name)
+        } else {
+            None
+        };
+        return (
+            VmObservation {
+                state,
+                source: "verified_runtime",
+                ip,
+                warning: None,
+                incarnation_unix: status.incarnation.map(|(_, created_unix)| created_unix),
+            },
+            PowerReading::MatchedRow,
+        );
+    }
+    // The verified path's specific refusal (a delegated instance, an
+    // unmatched marker, a non-micro backend) is a real observation too:
+    // degrade to the checked probe instead of failing the report.
+    match vm_state_checked_timeout(cfg, name, budget) {
+        Ok(Some(state)) => (
+            VmObservation {
+                ip: if state == "running" {
+                    vm_ip(cfg, name)
+                } else {
+                    None
+                },
+                state,
+                source: runtime_source,
+                warning: None,
+                incarnation_unix: None,
+            },
+            PowerReading::MatchedRow,
+        ),
+        Ok(None) => (
+            VmObservation {
+                state: "missing".to_string(),
+                source: runtime_source,
+                ip: None,
+                warning: None,
+                incarnation_unix: None,
+            },
+            PowerReading::ConfirmedAbsent,
+        ),
+        Err(error) => (
+            VmObservation {
+                state: "unknown".to_string(),
+                source: "none",
+                ip: None,
+                warning: Some(format!("{error:#}")),
+                incarnation_unix: None,
+            },
+            PowerReading::Unavailable,
+        ),
+    }
+}
+
 /// Checked status query with a caller-owned deadline, used by stop lifecycle.
 pub fn vm_state_checked_timeout(
     cfg: &Config,
@@ -189,6 +905,10 @@ pub fn vm_state_checked_timeout(
     timeout: std::time::Duration,
 ) -> Result<Option<String>> {
     vm_backend(cfg, name)?.state_checked_timeout(cfg, name, timeout)
+}
+
+pub(crate) fn is_backend_query_timeout(error: &anyhow::Error) -> bool {
+    error.is::<backends::BackendQueryTimeout>()
 }
 
 /// Bounded budget for read-only backend status queries used by preflight and
@@ -250,12 +970,64 @@ pub fn pull_for_backend(cfg: &Config, kind: BackendKind, image: &str) -> Result<
 
 /// Clone a base image into a new VM.
 pub fn clone(cfg: &Config, image: &str, name: &str) -> Result<()> {
-    backend(cfg)?.clone(cfg, image, name)
+    clone_with_digest(
+        cfg,
+        name,
+        image,
+        cfg.default_cpu.as_str(),
+        cfg.default_memory_mb.as_str(),
+        None,
+    )
+}
+
+/// Clone an image while optionally pinning its expected bundle digest.
+pub fn clone_with_digest(
+    cfg: &Config,
+    name: &str,
+    image_src: &str,
+    vcpu: &str,
+    memory_mib: &str,
+    expected_digest: Option<&str>,
+) -> Result<()> {
+    let mut selected = cfg.clone();
+    selected.default_cpu = vcpu.to_string();
+    selected.default_memory_mb = memory_mib.to_string();
+    if selected.backend == BackendKind::Micro {
+        return backends::micro::clone_with_digest(&selected, image_src, name, expected_digest);
+    }
+    backend(&selected)?.clone(&selected, image_src, name)
 }
 
 /// Persistent CPU/memory settings of a VM.
 pub fn set_resources(cfg: &Config, name: &str, cpu: &str, memory: &str) -> Result<()> {
     vm_backend(cfg, name)?.set_resources(cfg, name, cpu, memory)
+}
+
+pub(crate) fn set_project_spawn_intent(cfg: &Config, name: &str, intent: &str) -> Result<()> {
+    backends::micro::set_project_spawn_intent(cfg, name, intent)
+}
+
+pub(crate) fn set_project_attempt(cfg: &Config, name: &str, attempt: &str) -> Result<()> {
+    backends::micro::set_project_attempt(cfg, name, attempt)
+}
+
+pub(crate) fn set_expected_disk_id(cfg: &Config, name: &str, disk_id: &str) -> Result<()> {
+    backends::micro::set_expected_disk_id(cfg, name, disk_id)
+}
+
+pub(crate) fn prepare_micro_start(cfg: &Config, name: &str) -> Result<()> {
+    backends::micro::prepare_standalone_start(cfg, name)
+}
+
+pub(crate) fn purge_project_run(
+    cfg: &Config,
+    name: &str,
+    owner: &str,
+    generation: &str,
+    attempt_id: &str,
+    disk_id: &str,
+) -> Result<()> {
+    backends::micro::purge_bound(cfg, name, owner, generation, attempt_id, disk_id)
 }
 
 /// The new VM disk size (the backend may only grow a disk).
@@ -309,6 +1081,9 @@ pub fn build_run_args(
     vm_sync_root: &Path,
 ) -> Result<Vec<String>> {
     let backend = backend(cfg)?;
+    if cfg.backend == BackendKind::Vetu {
+        backend_host_supported_for_kind(cfg, cfg.backend)?;
+    }
     let guest = crate::platform::validate_guest_os(os)?;
     guest_supported(cfg, guest)?;
     validate_features(cfg, gui, rosetta, mounts)?;
@@ -571,6 +1346,27 @@ mod tests {
         expect(set_disk_size(&cfg, "vm", "40").unwrap_err());
         expect(run_detached(&cfg, &["vm".to_string()], Path::new("/unused.log")).unwrap_err());
         expect(build_run_args(&cfg, false, "macos", "no", &[], Path::new("/sync")).unwrap_err());
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    #[test]
+    fn off_host_vetu_checked_operations_fail_without_fallback() {
+        let cfg = test_cfg(BackendKind::Vetu);
+        for error in [
+            require_backend(&cfg).unwrap_err(),
+            vm_exists(&cfg, "vm").unwrap_err(),
+            vm_state_checked(&cfg, "vm").unwrap_err(),
+            vm_state_checked_timeout(&cfg, "vm", std::time::Duration::ZERO).unwrap_err(),
+            require_running(&cfg, "vm").unwrap_err(),
+            run_detached(&cfg, &[], Path::new("/unused.log")).unwrap_err(),
+        ] {
+            assert_eq!(error.to_string(), "backend 'vetu' requires a Linux host");
+        }
+        assert_eq!(
+            list_quiet(&cfg).unwrap_err().to_string(),
+            "backend 'vetu' requires a Linux host",
+        );
+        assert_eq!(vm_state(&cfg, "vm").as_deref(), Some("unknown"));
     }
 
     #[cfg(unix)]

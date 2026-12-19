@@ -1,76 +1,140 @@
 //! `ps` — a table (docker ps) of all sandboxes from the state files + the honest tart status.
 
 use crate::api;
+use crate::application::machines::{ExternalUtmInventory, UTM_INVENTORY_BUDGET};
 use crate::ctx::Ctx;
 use anyhow::Result;
-use std::fs;
 
 /// Print a table of VMs and their current states.
 pub fn run(ctx: &Ctx) -> Result<i32> {
-    api::require_backend(&ctx.cfg)?;
+    // An uninstalled backend that no registered VM needs must not block the
+    // inventory: every row observes through its own effective backend and
+    // reports its own degradation; the registry read itself is the only
+    // whole-command failure (review §11).
     println!(
         "{:<28} {:<8} {:<9} {:<8} {:<6} {:<16} MOUNTS",
         "NAME", "OS", "STATE", "BACKEND", "MODE", "IP"
     );
-    let mut names: Vec<String> = Vec::new();
-    for entry in fs::read_dir(&ctx.state.dir)? {
-        let entry = match entry {
-            Ok(entry) => entry,
-            Err(error) => {
-                crate::ui::warn(format!(
-                    "ps: skipping an unreadable entry in {}: {error:#}",
-                    ctx.state.dir.display()
-                ));
-                continue;
-            }
-        };
-        if entry.path().extension().and_then(|x| x.to_str()) != Some("conf") {
-            continue;
-        }
-        if let Some(name) = entry.path().file_stem().and_then(|s| s.to_str()) {
-            names.push(name.to_string());
-        }
+    let report = api::registered_machine_inventory(ctx)?;
+    if let Some(notice) = report.notice() {
+        crate::ui::warn(format!("ps: {notice}"));
     }
-    names.sort();
-
-    for name in names {
-        let cfg = ctx.config_for_vm(&name)?;
-        api::require_backend(&cfg)?;
-        let os = ctx.state.conf_value(&name, "OS", &cfg.default_os)?;
-        // M1.4: the machine mode from the persisted `MODE=` key; confs from
-        // before M1.4 have no MODE= and read as `full` (every VM created
-        // before the micro driver was a full VM). An unknown spelling
-        // degrades to `?` instead of guessing.
-        let mode = crate::sandboxes::VmMode::parse(&ctx.state.conf_value(&name, "MODE", "full")?)
-            .map(|mode| mode.as_conf())
-            .unwrap_or("?");
-        let mut st = match api::vm_state_checked(&cfg, &name) {
-            Ok(Some(state)) => state,
-            Ok(None) => "missing".to_string(),
-            Err(error) => {
-                crate::ui::warn(format!("ps: cannot read the state of '{name}': {error:#}"));
-                "unknown".to_string()
-            }
-        };
-        if st == "running" {
-            st = "RUNNING".to_string();
+    for row in report.rows {
+        if let Some(warning) = row.power.warning() {
+            crate::ui::warn(format!(
+                "ps: cannot read the state of '{}': {warning:#}",
+                row.id.as_str()
+            ));
         }
-        let ip = if st == "RUNNING" {
-            api::vm_ip(&cfg, &name)
-        } else {
-            None
+        // The display convention uppercases the live state; the inventory
+        // model stays lowercase for structured consumers.
+        let state = match row.power.state() {
+            "running" => "RUNNING",
+            state => state,
         };
-        let mcount = ctx.state.mounts_count(&name);
         println!(
             "{:<28} {:<8} {:<9} {:<8} {:<6} {:<16} {}",
-            name,
-            os,
-            st,
-            cfg.backend.as_conf(),
-            mode,
-            ip.as_deref().unwrap_or("-"),
-            mcount
+            row.id.as_str(),
+            row.os,
+            state,
+            row.driver,
+            row.mode,
+            row.guest_ip.as_deref().unwrap_or("-"),
+            row.mounts
         );
     }
     Ok(0)
+}
+
+/// Discover external UTM UUIDs without initializing managed state.
+pub fn run_utm(json: bool) -> Result<i32> {
+    let deadline = std::time::Instant::now() + UTM_INVENTORY_BUDGET;
+    let report = api::discover_utm_machines(deadline)?;
+    print_utm(&report, json);
+    Ok(0)
+}
+
+fn utm_json(report: &ExternalUtmInventory) -> serde_json::Value {
+    serde_json::json!({
+        "schema_version": 1,
+        "driver": "utm",
+        "source": "provider",
+        "uuids": report.utm_uuids().collect::<Vec<_>>(),
+        "observation": report.observation(),
+    })
+}
+
+fn print_utm(report: &ExternalUtmInventory, json: bool) {
+    if json {
+        println!("{}", utm_json(report));
+    } else {
+        let ids = report.utm_uuids();
+        if ids.len() == 0 {
+            println!("No VM UUIDs visible to UTM scripting.");
+        } else {
+            for uuid in ids {
+                println!("{uuid}");
+            }
+        }
+    }
+}
+
+/// Keep the original preview CLI output while both public routes migrate.
+pub(super) fn print_legacy_utm_list(report: &ExternalUtmInventory, json: bool) {
+    if json {
+        println!(
+            "{}",
+            serde_json::json!({"schema_version": 1, "driver": "utm", "uuids": report.utm_uuids().collect::<Vec<_>>()})
+        );
+    } else {
+        print_utm(report, false);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::application::machines::{
+        MachineInventory, MachineQueries, MachineReadFault, MachineReader, MachineScope,
+        MachineService, MachineState, UtmUuid,
+    };
+    use std::time::Instant;
+
+    #[test]
+    fn utm_ps_json_is_provider_inventory_not_a_status_snapshot() {
+        struct Fake;
+        impl MachineReader for Fake {
+            fn list_utm(&self, _: Instant) -> Result<Vec<UtmUuid>, MachineReadFault> {
+                Ok(vec![UtmUuid::from_validated_provider_uuid(
+                    "5D419106-2824-4FED-BFE1-24A7F7E253D8".into(),
+                )])
+            }
+
+            fn inspect_utm(
+                &self,
+                _: &UtmUuid,
+                _: Instant,
+            ) -> Result<MachineState, MachineReadFault> {
+                panic!("inventory must not inspect individual machine state")
+            }
+        }
+        let report = MachineService(Fake)
+            .list_machines(MachineScope::ExternalUtm {
+                deadline: Instant::now() + UTM_INVENTORY_BUDGET,
+            })
+            .unwrap();
+        let MachineInventory::ExternalUtm(report) = report else {
+            panic!("wrong inventory source");
+        };
+        assert_eq!(
+            utm_json(&report),
+            serde_json::json!({
+                "schema_version": 1,
+                "driver": "utm",
+                "source": "provider",
+                "uuids": ["5D419106-2824-4FED-BFE1-24A7F7E253D8"],
+                "observation": "not_checked",
+            })
+        );
+    }
 }

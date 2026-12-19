@@ -57,7 +57,7 @@ pub fn run(ctx: &Ctx, source: &str, destination: &str) -> Result<i32> {
         if !copy_src.is_dir() {
             bail!("micro copy source must be an existing directory");
         }
-        let mut cmd = crate::backends::micro::vmicro_command(&cfg);
+        let mut cmd = crate::backends::micro::vmicro_command(&cfg)?;
         cmd.arg("copy-in");
         // copy-in's vmicro contract deliberately addresses the destination
         // as a fixed workspace root; vmicro chooses the basename itself.

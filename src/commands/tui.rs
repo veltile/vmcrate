@@ -3,27 +3,26 @@
 //! It renders a live list of VMs (state, backend, machine mode, IP, mounts)
 //! beside the recent structured events, refreshing every few seconds. Keys: `q`/Esc quit,
 //! `r` refresh, `j`/`k` (or arrows) move, `Enter` opens the selected VM's log
-//! log, `a` returns to events.
+//! log, `m` samples guest metrics, `a` returns to events.
 
 use crate::api;
+use crate::application::machines::{RegisteredInventory, RegisteredMachine};
 use crate::ctx::Ctx;
-use anyhow::{Context, Result, bail};
+use anyhow::Result;
 use crossterm::cursor::{Hide, MoveTo, Show};
-use crossterm::event::{self, Event, KeyCode, KeyModifiers};
+use crossterm::event::{KeyCode, KeyEvent};
 use crossterm::execute;
 use crossterm::style::{Attribute, ResetColor, SetAttribute, SetForegroundColor};
-use crossterm::terminal::{
-    Clear, ClearType, EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
-};
-#[cfg(not(unix))]
-use std::io::{self as io};
+use crossterm::terminal::{Clear, ClearType};
 use std::io::{Write, stdout};
-use std::process::{Command, Stdio};
-use std::sync::{Arc, Mutex};
+use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
 /// Default refresh cadence; `--refresh` overrides it within 1-60 seconds.
+mod model;
+mod shell;
+
 const DEFAULT_REFRESH_SECS: u64 = 3;
 const BACKDROP: &str = include_str!("../../docs/assets/tui-bg.txt");
 const BACKDROP_WIDTH: usize = 70;
@@ -326,85 +325,8 @@ fn refresh_interval(requested: Option<u64>) -> Duration {
     Duration::from_secs(requested.unwrap_or(DEFAULT_REFRESH_SECS).clamp(1, 60))
 }
 
-fn parse_command_words(raw: &str) -> Vec<String> {
-    let mut words = Vec::new();
-    let mut word = String::new();
-    let mut quote = None;
-    let mut escaped = false;
-    for c in raw.chars() {
-        if escaped {
-            word.push(c);
-            escaped = false;
-            continue;
-        }
-        if c == '\\' && quote != Some('\'') {
-            escaped = true;
-            continue;
-        }
-        if let Some(q) = quote {
-            if c == q {
-                quote = None;
-            } else {
-                word.push(c);
-            }
-        } else if c == '\'' || c == '"' {
-            quote = Some(c);
-        } else if c.is_whitespace() {
-            if !word.is_empty() {
-                words.push(std::mem::take(&mut word));
-            }
-        } else {
-            word.push(c);
-        }
-    }
-    if escaped {
-        word.push('\\');
-    }
-    if !word.is_empty() {
-        words.push(word);
-    }
-    words
-}
-
-/// Restores the terminal even when the loop exits early or panics.
-struct TerminalGuard;
-
-impl TerminalGuard {
-    fn enter() -> Result<Self> {
-        enable_raw_mode().context("cannot switch the terminal to raw mode")?;
-        if inside_tmux() {
-            let _ = Command::new("tmux")
-                .args(["set", "-p", "allow-passthrough", "on"])
-                .status();
-            let _ = Command::new("tmux")
-                .args(["set", "-sg", "escape-time", "10"])
-                .status();
-        }
-        execute!(stdout(), EnterAlternateScreen, Hide)
-            .context("cannot enter the alternate screen")?;
-        Ok(Self)
-    }
-}
-
-impl Drop for TerminalGuard {
-    fn drop(&mut self) {
-        let _ = execute!(stdout(), LeaveAlternateScreen);
-        let _ = disable_raw_mode();
-        let _ = execute!(stdout(), Show);
-    }
-}
-
-struct VmRow {
-    name: String,
-    state: String,
-    backend: String,
-    mode: String,
-    ip: String,
-    mounts: usize,
-}
-
 struct App {
-    rows: Vec<VmRow>,
+    rows: Vec<RegisteredMachine>,
     events: Vec<String>,
     log_lines: Vec<String>,
     log_vm: Option<String>,
@@ -413,189 +335,228 @@ struct App {
     refresh: Duration,
     no_color: bool,
     filter: Option<String>,
+    filter_input: Option<String>,
+    metrics: Option<MetricsView>,
+    metrics_worker: Option<MetricsWorker>,
+    inventory_worker: Option<mpsc::Receiver<Result<RegisteredInventory>>>,
+    inventory_notice: Option<String>,
     marquee: usize,
-    command_input: Option<String>,
-    command_history: Vec<String>,
-    command_history_index: Option<usize>,
-    command_output: Option<CommandResultChannel>,
-    command_view: bool,
-    command_result: Option<(String, Vec<String>)>,
 }
 
-type CommandResultChannel = Arc<Mutex<Option<(String, Vec<String>)>>>;
+struct MetricsView {
+    vm: String,
+    sample: Option<(Instant, Vec<String>)>,
+    message: &'static str,
+}
 
-/// Run the interactive VM dashboard until the user quits.
-/// Run the interactive terminal dashboard.
-pub fn run(ctx: &Ctx, refresh: Option<u64>, vm: Option<String>, no_color: bool) -> Result<i32> {
-    // Terminal probe: libc isatty on Unix, the std `IsTerminal` trait
-    // elsewhere (the same kernel query, no unsafe, same fail-closed error).
-    #[cfg(unix)]
-    let interactive = unsafe { libc::isatty(libc::STDIN_FILENO) } == 1
-        && unsafe { libc::isatty(libc::STDOUT_FILENO) } == 1;
-    #[cfg(not(unix))]
-    let interactive =
-        io::IsTerminal::is_terminal(&io::stdin()) && io::IsTerminal::is_terminal(&stdout());
-    if !interactive {
-        bail!("the interactive dashboard requires a terminal on stdin and stdout");
-    }
-    let _guard = TerminalGuard::enter()?;
-    let log_vm = vm
-        .as_deref()
-        .map(|raw| ctx.normalize_name(raw))
-        .transpose()?;
-    let mut app = App {
-        rows: Vec::new(),
-        events: Vec::new(),
-        selected: 0,
-        log_vm,
-        log_lines: Vec::new(),
-        refreshed: Instant::now(),
-        refresh: refresh_interval(refresh),
-        no_color,
-        filter: None,
-        marquee: 0,
-        command_input: None,
-        command_history: Vec::new(),
-        command_history_index: None,
-        command_output: None,
-        command_view: false,
-        command_result: None,
-    };
-    app.refresh(ctx);
-    let mut needs_draw = true;
-    loop {
-        let mut activity = false;
-        if event::poll(Duration::from_millis(250))? {
-            activity = true;
-            match event::read()? {
-                Event::Key(key) if app.command_input.is_some() => {
-                    let mut value = app.command_input.take().unwrap_or_default();
-                    match command_input_key(
-                        &mut value,
-                        &app.command_history,
-                        &mut app.command_history_index,
-                        key.code,
-                    ) {
-                        CommandInputAction::Cancel => {
-                            app.command_history_index = None;
-                        }
-                        CommandInputAction::Submit => {
-                            app.command_history_index = None;
-                            if !value.trim().is_empty() {
-                                app.start_command(value);
-                            }
-                        }
-                        _ => app.command_input = Some(value),
-                    }
-                }
-                Event::Key(key) if app.filter.is_some() => {
-                    let mut value = app.filter.take().unwrap_or_default();
-                    match filter_key(&mut value, key.code) {
-                        FilterAction::Cancel => app.filter = None,
-                        FilterAction::Apply => app.filter = Some(value),
-                        FilterAction::Changed => app.filter = Some(value),
-                        FilterAction::Ignored => app.filter = Some(value),
-                    }
-                }
-                Event::Key(key) => match key.code {
-                    KeyCode::Char('q') | KeyCode::Esc => break,
-                    KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => break,
-                    KeyCode::Char('r') => app.refresh(ctx),
-                    KeyCode::Char('/') => app.filter = Some(String::new()),
-                    KeyCode::Char(':') => {
-                        app.command_input = Some(String::new());
-                        app.command_history_index = None;
-                    }
-                    KeyCode::Char('j') | KeyCode::Down => {
-                        app.command_view = false;
-                        if !app.rows.is_empty() {
-                            app.selected = (app.selected + 1).min(app.rows.len() - 1);
-                        }
-                    }
-                    KeyCode::Char('k') | KeyCode::Up => {
-                        app.command_view = false;
-                        app.selected = app.selected.saturating_sub(1);
-                    }
-                    KeyCode::Enter => {
-                        app.command_view = false;
-                        app.log_vm = app.rows.get(app.selected).map(|row| row.name.clone());
-                        app.refresh(ctx);
-                    }
-                    KeyCode::Char('a') => {
-                        app.command_view = false;
-                        app.log_vm = None;
-                        app.refresh(ctx);
-                    }
-                    _ => {}
-                },
-                Event::Resize(_, _) => {}
-                _ => {}
+struct MetricsWorker {
+    vm: String,
+    receiver: mpsc::Receiver<MetricsReply>,
+}
+
+enum MetricsReply {
+    Sample(Vec<String>),
+    Unavailable(&'static str),
+}
+
+impl MetricsView {
+    fn accept(&mut self, vm: &str, reply: MetricsReply) -> bool {
+        if vm != self.vm {
+            return false;
+        }
+        match reply {
+            MetricsReply::Sample(lines) => {
+                self.sample = Some((Instant::now(), lines));
+                self.message = "Latest guest sample";
+            }
+            MetricsReply::Unavailable(message) => {
+                self.message = message;
             }
         }
-        if let Some(shared) = &app.command_output
-            && let Ok(mut guard) = shared.lock()
-            && let Some(result) = guard.take()
-        {
-            app.command_view = true;
-            app.command_result = Some(result);
-            activity = true;
+        true
+    }
+
+    fn line(&self, index: usize) -> Option<String> {
+        if index == 0 {
+            return Some(match &self.sample {
+                Some((time, _)) => format!(
+                    "{} · sample age {}s",
+                    self.message,
+                    time.elapsed().as_secs()
+                ),
+                None => self.message.to_string(),
+            });
         }
-        if app.refreshed.elapsed() >= app.refresh {
-            app.refresh(ctx);
-            activity = true;
-        }
-        if activity {
-            needs_draw = true;
-        }
-        if needs_draw {
-            app.draw()?;
-            needs_draw = false;
+        self.sample.as_ref()?.1.get(index - 1).cloned()
+    }
+}
+
+fn query_metrics(cfg: &crate::config::Config, vm: &str) -> MetricsReply {
+    use crate::metrics::GuestStatsStatus;
+    let Ok(stats) = api::vm_guest_stats(cfg, vm) else {
+        return MetricsReply::Unavailable("Guest metrics query failed");
+    };
+    match stats.status {
+        GuestStatsStatus::Ok => stats.sample.as_ref().map_or(
+            MetricsReply::Unavailable("No guest counters returned"),
+            |sample| MetricsReply::Sample(metric_lines(sample)),
+        ),
+        GuestStatsStatus::Unsupported => MetricsReply::Unavailable("Guest metrics unsupported"),
+        GuestStatsStatus::Unreachable => MetricsReply::Unavailable("Guest agent unreachable"),
+        GuestStatsStatus::Absent => MetricsReply::Unavailable("No running guest sample"),
+        GuestStatsStatus::RecordError => {
+            MetricsReply::Unavailable("Guest runtime record unavailable")
         }
     }
-    Ok(0)
+}
+
+fn metric_lines(sample: &crate::metrics::GuestSample) -> Vec<String> {
+    let metric = |label, value: Option<u64>, unit| match value {
+        Some(value) => format!("{label}: {value} {unit}"),
+        None => format!("{label}: unavailable"),
+    };
+    vec![
+        metric("CPU busy", sample.cpu_busy_ticks, "ticks (total)"),
+        metric("CPU elapsed", sample.cpu_total_ticks, "ticks (total)"),
+        metric("RAM available", sample.mem_available_bytes, "bytes"),
+        metric("RAM total", sample.mem_total_bytes, "bytes"),
+        metric("Guest uptime", sample.uptime_ms, "ms"),
+    ]
+}
+
+/// Whether this invocation enters an explicit project scope before opening state or logs.
+pub fn is_project_route(cmd: &crate::cli::Cmd) -> bool {
+    request(cmd).is_some_and(|request| matches!(request.route, model::Route::Project(_)))
+}
+
+/// Open an external-only UTM view without creating a managed context.
+pub fn run_utm() -> Result<i32> {
+    shell::run_external_utm()
+}
+
+pub(super) fn request(cmd: &crate::cli::Cmd) -> Option<model::Request> {
+    model::Request::from_command(cmd)
+}
+
+pub(super) use shell::run_shell;
+
+pub(super) fn run_project(ctx: &Ctx, path: &std::path::Path) -> Result<i32> {
+    run_shell(ctx, model::Request::project(path.to_owned()))
+}
+
+/// Run the interactive machine inventory until the user quits.
+pub fn run(ctx: &Ctx, refresh: Option<u64>, vm: Option<String>, no_color: bool) -> Result<i32> {
+    run_shell(
+        ctx,
+        model::Request {
+            route: model::Route::Machines,
+            refresh,
+            focus: vm,
+            no_color,
+        },
+    )
 }
 
 impl App {
-    fn start_command(&mut self, raw: String) {
-        self.filter = None;
-        self.command_history.push(raw.clone());
-        let args = parse_command_words(&raw);
-        if args.is_empty() {
+    fn new(ctx: &Ctx, refresh: Option<u64>, vm: Option<String>, no_color: bool) -> Result<Self> {
+        let log_vm = vm
+            .as_deref()
+            .map(|name| ctx.normalize_name(name))
+            .transpose()?;
+        Ok(Self {
+            rows: Vec::new(),
+            events: Vec::new(),
+            log_lines: Vec::new(),
+            log_vm,
+            selected: 0,
+            refreshed: Instant::now(),
+            refresh: refresh_interval(refresh),
+            no_color,
+            filter: None,
+            filter_input: None,
+            metrics: None,
+            metrics_worker: None,
+            inventory_worker: None,
+            inventory_notice: None,
+            marquee: 0,
+        })
+    }
+
+    fn key(&mut self, ctx: &Ctx, key: KeyEvent) {
+        if let Some(mut filter) = self.filter_input.take() {
+            match filter_key(&mut filter, key.code) {
+                FilterAction::Cancel => {}
+                FilterAction::Apply => {
+                    self.filter = Some(filter);
+                    self.selected = 0;
+                    self.close_metrics_on_selection_change();
+                }
+                FilterAction::Changed | FilterAction::Ignored => self.filter_input = Some(filter),
+            }
             return;
         }
-        let title = format!(
-            "OUT vmcrate {}",
-            args.iter().take(3).cloned().collect::<Vec<_>>().join(" ")
-        );
-        let shared = Arc::new(Mutex::new(None));
-        self.command_output = Some(shared.clone());
-        self.command_result = Some((format!("running: vmcrate {}", args.join(" ")), Vec::new()));
-        self.command_view = true;
-        thread::spawn(move || {
-            let result = Command::new(std::env::current_exe().unwrap_or_else(|_| "vmcrate".into()))
-                .args(&args)
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .output();
-            let (label, lines) = match result {
-                Ok(output) => {
-                    let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
-                    text.push_str(&String::from_utf8_lossy(&output.stderr));
-                    (title, output_tail(&text))
+        match key.code {
+            KeyCode::Char('r') => {
+                self.refresh(ctx);
+                if self.metrics.is_some() {
+                    self.sample_selected(ctx);
                 }
-                Err(error) => (title, vec![format!("failed to run command: {error}")]),
-            };
-            if let Ok(mut guard) = shared.lock() {
-                *guard = Some((label, lines));
             }
-        });
+            KeyCode::Char('m') => self.sample_selected(ctx),
+            KeyCode::Char('/') => self.filter_input = Some(self.filter.clone().unwrap_or_default()),
+            KeyCode::Char('j') | KeyCode::Down => {
+                let count = self.filtered_rows().len();
+                if count > 0 {
+                    self.selected = (self.selected + 1).min(count - 1);
+                }
+                self.close_metrics_on_selection_change();
+            }
+            KeyCode::Char('k') | KeyCode::Up => {
+                self.selected = self.selected.saturating_sub(1);
+                self.close_metrics_on_selection_change();
+            }
+            KeyCode::Enter => {
+                self.metrics = None;
+                self.log_vm = self.selected_name().map(str::to_owned);
+                self.refresh(ctx);
+            }
+            KeyCode::Char('a') => {
+                self.metrics = None;
+                self.log_vm = None;
+                self.refresh(ctx);
+            }
+            _ => {}
+        }
+    }
+
+    fn tick(&mut self, ctx: &Ctx) -> bool {
+        let changed = self.poll_metrics() | self.poll_inventory();
+        if self.refreshed.elapsed() >= self.refresh {
+            self.refresh(ctx);
+            return true;
+        }
+        changed
     }
 
     fn refresh(&mut self, ctx: &Ctx) {
         self.marquee = self.marquee.wrapping_add(1);
-        self.rows = collect_rows(ctx);
-        if self.selected >= self.rows.len() {
-            self.selected = self.rows.len().saturating_sub(1);
+        // The inventory collects off the key loop: one in-flight worker, so
+        // a slow backend can never block navigation (review §12), and a
+        // stale answer can never overwrite a fresh one.
+        if self.inventory_worker.is_none() {
+            let like = Ctx {
+                cfg: ctx.cfg.clone(),
+                state: ctx.state.clone(),
+            };
+            let (sender, receiver) = mpsc::channel();
+            let spawned = thread::Builder::new()
+                .name("vmcrate-tui-inventory".into())
+                .spawn(move || {
+                    let _ = sender.send(api::registered_machine_inventory(&like));
+                });
+            if spawned.is_ok() {
+                self.inventory_worker = Some(receiver);
+            }
         }
         self.events = collect_events(ctx, 60);
         self.log_lines = match &self.log_vm {
@@ -603,6 +564,45 @@ impl App {
             None => Vec::new(),
         };
         self.refreshed = Instant::now();
+    }
+
+    /// Takes a finished inventory snapshot, if any. Keeps the selection on
+    /// the same VM across refreshes; reports whether the canvas changed.
+    fn poll_inventory(&mut self) -> bool {
+        let Some(receiver) = &self.inventory_worker else {
+            return false;
+        };
+        let collected = match receiver.try_recv() {
+            Ok(collected) => collected,
+            Err(mpsc::TryRecvError::Empty) => return false,
+            Err(mpsc::TryRecvError::Disconnected) => {
+                self.inventory_worker = None;
+                return false;
+            }
+        };
+        self.inventory_worker = None;
+        match collected {
+            Ok(report) => {
+                let selected = self
+                    .filtered_rows()
+                    .get(self.selected)
+                    .map(|row| row.id.clone());
+                self.inventory_notice = report.notice();
+                self.rows = report.rows;
+                let filtered = self.filtered_rows();
+                self.selected = selected
+                    .and_then(|id| filtered.iter().position(|row| row.id == id))
+                    .unwrap_or_else(|| self.selected.min(filtered.len().saturating_sub(1)));
+                self.close_metrics_on_selection_change();
+                true
+            }
+            Err(error) => {
+                // A registry read failure is a visible notice, never a
+                // silently empty list.
+                self.inventory_notice = Some(format!("inventory error: {error}"));
+                true
+            }
+        }
     }
 
     fn draw(&self) -> Result<()> {
@@ -618,7 +618,10 @@ impl App {
         execute!(out, Hide, MoveTo(0, 0), Clear(ClearType::All))?;
 
         if backdrop_fits(height)
-            && backdrop_visible(self.log_vm.is_some(), self.filter.as_deref().unwrap_or(""))
+            && backdrop_visible(
+                self.log_vm.is_some() || self.metrics.is_some(),
+                self.filter.as_deref().unwrap_or(""),
+            )
         {
             let (x, top) = backdrop_offset(width, height);
             if !self.no_color {
@@ -628,24 +631,33 @@ impl App {
                 execute!(out, MoveTo(x as u16, (top + i) as u16))?;
                 write!(out, "{line}")?;
             }
-            execute!(out, ResetColor)?;
+            if !self.no_color {
+                execute!(out, ResetColor)?;
+            }
         }
 
         execute!(out, MoveTo(0, 0), Clear(ClearType::CurrentLine))?;
-        execute!(
-            out,
-            SetForegroundColor(theme::ACCENT),
-            SetAttribute(Attribute::Bold)
-        )?;
-        write!(out, "vmcrate")?;
-        execute!(
-            out,
-            SetAttribute(Attribute::Reset),
-            SetForegroundColor(theme::MUTED)
-        )?;
+        if !self.no_color {
+            execute!(
+                out,
+                SetForegroundColor(theme::ACCENT),
+                SetAttribute(Attribute::Bold)
+            )?;
+        }
+        write!(out, "vmcrate Machines")?;
+        if !self.no_color {
+            execute!(
+                out,
+                SetAttribute(Attribute::Reset),
+                SetForegroundColor(theme::MUTED)
+            )?;
+        }
         write!(out, " {} — ", env!("CARGO_PKG_VERSION"))?;
         let hints = [
+            ("Tab", " Projects · "),
+            ("u", " UTM · "),
             ("q", " quit · "),
+            ("m", " metrics · "),
             ("r", " refresh · "),
             ("j/k", " move · "),
             ("Enter", " logs · "),
@@ -655,18 +667,17 @@ impl App {
         .into_iter()
         .map(|(key, label)| format!("{key}{label}"))
         .collect::<String>();
-        execute!(out, SetForegroundColor(theme::MUTED))?;
-        let prefix_width = 9 + 3 + env!("CARGO_PKG_VERSION").chars().count();
+        if !self.no_color {
+            execute!(out, SetForegroundColor(theme::MUTED))?;
+        }
+        let prefix_width = 18 + 3 + env!("CARGO_PKG_VERSION").chars().count();
         write!(
             out,
             "{}",
             truncate(&hints, width.saturating_sub(prefix_width))
         )?;
-        let right_title = if self.command_view {
-            self.command_result
-                .as_ref()
-                .map(|(title, _)| title.clone())
-                .unwrap_or_else(|| "running command".to_string())
+        let right_title = if let Some(metrics) = &self.metrics {
+            format!("METRICS {}", metrics.vm)
         } else {
             match &self.log_vm {
                 Some(vm) => format!("LOGS {vm}"),
@@ -674,7 +685,9 @@ impl App {
             }
         };
         execute!(out, MoveTo(0, 1), Clear(ClearType::CurrentLine))?;
-        execute!(out, SetForegroundColor(theme::ACCENT))?;
+        if !self.no_color {
+            execute!(out, SetForegroundColor(theme::ACCENT))?;
+        }
         if split {
             write!(
                 out,
@@ -691,9 +704,13 @@ impl App {
             )?;
         }
         execute!(out, MoveTo(0, 2), Clear(ClearType::CurrentLine))?;
-        execute!(out, SetForegroundColor(theme::MUTED))?;
+        if !self.no_color {
+            execute!(out, SetForegroundColor(theme::MUTED))?;
+        }
         write!(out, "{}", "─".repeat(separator_width(width)))?;
-        execute!(out, ResetColor)?;
+        if !self.no_color {
+            execute!(out, ResetColor)?;
+        }
 
         let body = height.saturating_sub(4);
         let stacked_rows = body / 2;
@@ -723,11 +740,15 @@ impl App {
                     .cloned()
                     .unwrap_or_default()
             };
-            let right = if self.command_view {
-                self.command_result
-                    .as_ref()
-                    .and_then(|(_, lines)| lines.get(index))
-                    .cloned()
+            let right = if let Some(metrics) = &self.metrics {
+                right_index
+                    .and_then(|index| {
+                        if !split && index == 0 {
+                            Some(right_title.clone())
+                        } else {
+                            metrics.line(index - usize::from(!split))
+                        }
+                    })
                     .unwrap_or_default()
             } else {
                 right
@@ -744,9 +765,9 @@ impl App {
                         execute!(out, SetForegroundColor(name_color))?;
                     }
                     let name = if selected {
-                        sliding_window(&row.name, cols.name, self.marquee)
+                        sliding_window(row.id.as_str(), cols.name, self.marquee)
                     } else {
-                        truncate(&row.name, cols.name)
+                        truncate(row.id.as_str(), cols.name)
                     };
                     write!(
                         out,
@@ -756,12 +777,12 @@ impl App {
                         nw = cols.name
                     )?;
                     if !self.no_color {
-                        execute!(out, SetForegroundColor(state_color(&row.state)))?;
+                        execute!(out, SetForegroundColor(state_color(row.power.state())))?;
                     }
                     write!(
                         out,
                         " {:<sw$}",
-                        truncate(state_text(&row.state), cols.state),
+                        truncate(state_text(row.power.state()), cols.state),
                         sw = cols.state
                     )?;
                     if !self.no_color {
@@ -770,16 +791,20 @@ impl App {
                     write!(
                         out,
                         " {:<bw$} {:<mw$} {:<iw$} {:<mw2$}",
-                        truncate(&row.backend, cols.backend),
+                        truncate(&row.driver, cols.backend),
                         truncate(&row.mode, cols.mode),
-                        truncate(&row.ip, cols.ip),
+                        truncate(row.guest_ip.as_deref().unwrap_or(""), cols.ip),
                         row.mounts,
                         bw = cols.backend,
                         mw = cols.mode,
                         iw = cols.ip,
                         mw2 = cols.mounts
                     )?;
-                    if divider_visible(self.log_vm.is_some(), index + 3, height) {
+                    if divider_visible(
+                        self.log_vm.is_some() || self.metrics.is_some(),
+                        index + 3,
+                        height,
+                    ) {
                         execute!(out, MoveTo(left_width as u16, (index + 3) as u16))?;
                         write!(out, "│")?;
                     }
@@ -819,21 +844,31 @@ impl App {
                     )?;
                 }
                 write!(out, "\r\n")?;
-                execute!(out, ResetColor)?;
+                if !self.no_color {
+                    execute!(out, ResetColor)?;
+                }
             } else {
                 write!(out, "\r\n")?;
             }
-            if divider_visible(self.log_vm.is_some(), index + 3, height) {
+            if divider_visible(
+                self.log_vm.is_some() || self.metrics.is_some(),
+                index + 3,
+                height,
+            ) {
                 execute!(out, MoveTo(left_width as u16, (index + 3) as u16))?;
                 write!(out, "│")?;
             }
         }
 
-        let view = self
-            .log_vm
-            .as_deref()
-            .map(|vm| format!("logs {vm}"))
-            .unwrap_or_else(|| "events".to_string());
+        let view = self.metrics.as_ref().map_or_else(
+            || {
+                self.log_vm
+                    .as_deref()
+                    .map(|vm| format!("logs {vm}"))
+                    .unwrap_or_else(|| "events".to_string())
+            },
+            |metrics| format!("metrics {}", metrics.vm),
+        );
         execute!(
             out,
             MoveTo(0, height.saturating_sub(1) as u16),
@@ -842,40 +877,17 @@ impl App {
         if !self.no_color {
             execute!(out, SetForegroundColor(theme::MUTED))?;
         }
-        if self.command_view {
-            if let Some((title, _)) = &self.command_result {
-                write!(out, "{title}")?;
-            }
+        if let Some(notice) = &self.inventory_notice {
+            let visible: String = notice.chars().filter(|c| !c.is_control()).collect();
+            write!(out, "{}", truncate(&visible, width.saturating_sub(1)))?;
         } else {
             write!(out, "view: {view} · {} VM(s) · refreshed ", self.rows.len())?;
-        }
-        if !self.no_color {
-            execute!(out, SetForegroundColor(theme::TEXT))?;
-        }
-        write!(out, "{}", jiff::Zoned::now().strftime("%H:%M:%S"))?;
-        if let Some(command) = &self.command_input {
-            execute!(
-                out,
-                MoveTo(0, height.saturating_sub(1) as u16),
-                Clear(ClearType::CurrentLine)
-            )?;
-            if !self.no_color {
-                execute!(out, SetForegroundColor(theme::ACCENT))?;
-            }
-            write!(out, ":")?;
             if !self.no_color {
                 execute!(out, SetForegroundColor(theme::TEXT))?;
             }
-            write!(out, " {command}_")?;
-            execute!(
-                out,
-                MoveTo(
-                    (2 + command.chars().count()) as u16,
-                    height.saturating_sub(1) as u16
-                ),
-                Show
-            )?;
-        } else if let Some(filter) = &self.filter {
+            write!(out, "{}", jiff::Zoned::now().strftime("%H:%M:%S"))?;
+        }
+        if let Some(filter) = &self.filter_input {
             execute!(
                 out,
                 MoveTo(0, height.saturating_sub(1) as u16),
@@ -904,82 +916,93 @@ impl App {
         Ok(())
     }
 
-    fn filtered_rows(&self) -> Vec<&VmRow> {
+    fn selected_name(&self) -> Option<&str> {
+        self.filtered_rows()
+            .get(self.selected)
+            .map(|row| row.id.as_str())
+    }
+
+    fn close_metrics_on_selection_change(&mut self) {
+        if self
+            .metrics
+            .as_ref()
+            .is_some_and(|view| Some(view.vm.as_str()) != self.selected_name())
+        {
+            self.metrics = None;
+        }
+    }
+
+    fn sample_selected(&mut self, ctx: &Ctx) {
+        let Some(name) = self.selected_name().map(str::to_owned) else {
+            return;
+        };
+        let view = self.metrics.get_or_insert_with(|| MetricsView {
+            vm: name.clone(),
+            sample: None,
+            message: "No guest sample yet",
+        });
+        if self.metrics_worker.is_some() {
+            view.message = "Metrics request in progress; press m to try again";
+            return;
+        }
+        view.message = "Querying guest metrics…";
+        let cfg = ctx.cfg.clone();
+        let (sender, receiver) = mpsc::sync_channel(1);
+        let target = name.clone();
+        let worker = thread::Builder::new()
+            .name("vmcrate-tui-metrics".into())
+            .spawn(move || {
+                let _ = sender.send(query_metrics(&cfg, &target));
+            });
+        if worker.is_ok() {
+            self.metrics_worker = Some(MetricsWorker { vm: name, receiver });
+        } else {
+            view.message = "Cannot start guest metrics query";
+        }
+    }
+
+    fn poll_metrics(&mut self) -> bool {
+        let Some(worker) = &self.metrics_worker else {
+            return false;
+        };
+        let reply = match worker.receiver.try_recv() {
+            Ok(reply) => reply,
+            Err(mpsc::TryRecvError::Empty) => return false,
+            Err(mpsc::TryRecvError::Disconnected) => {
+                MetricsReply::Unavailable("Metrics worker stopped")
+            }
+        };
+        let worker = self
+            .metrics_worker
+            .take()
+            .expect("polled worker is still registered");
+        self.metrics.as_mut().is_some_and(|view| {
+            if view.vm != worker.vm {
+                view.message = "No sample for this VM; press m to query";
+                return true;
+            }
+            view.accept(&worker.vm, reply)
+        })
+    }
+
+    fn filtered_rows(&self) -> Vec<&RegisteredMachine> {
         let Some(filter) = self.filter.as_deref().filter(|s| !s.is_empty()) else {
             return self.rows.iter().collect();
         };
         let filter = filter.to_lowercase();
         self.rows
             .iter()
-            .filter(|row| row.name.to_lowercase().contains(&filter))
+            .filter(|row| row.id.as_str().to_lowercase().contains(&filter))
             .collect()
     }
 }
 
-fn collect_rows(ctx: &Ctx) -> Vec<VmRow> {
-    let mut names = Vec::new();
-    if let Ok(entries) = std::fs::read_dir(&ctx.state.dir) {
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.extension().and_then(|value| value.to_str()) != Some("conf") {
-                continue;
-            }
-            if let Some(name) = path.file_stem().and_then(|value| value.to_str()) {
-                names.push(name.to_string());
-            }
-        }
-    }
-    names.sort();
-    names
-        .into_iter()
-        .map(|name| {
-            let conf = ctx.state.read_conf(&name).ok();
-            let cfg = ctx.config_for_vm(&name).ok();
-            let state = cfg
-                .as_ref()
-                .and_then(|cfg| api::vm_state_checked(cfg, &name).ok().flatten())
-                .unwrap_or_else(|| "unknown".to_string());
-            let backend = cfg.as_ref().map(|cfg| cfg.backend.as_conf()).unwrap_or("?");
-            // M1.4: the mode comes from the persisted `MODE=` conf key; confs
-            // from before M1.4 have no MODE= and read as `full`. An unreadable
-            // conf degrades to `?` like the other columns.
-            let mode = match (conf, cfg.as_ref()) {
-                (Some(values), Some(_)) => mode_label(values.get("MODE").map(String::as_str)),
-                _ => "?",
-            };
-            let ip = cfg
-                .as_ref()
-                .filter(|_| state == "running")
-                .and_then(|cfg| api::vm_ip(cfg, &name))
-                .unwrap_or_default();
-            let mounts = ctx.state.mounts_count(&name);
-            VmRow {
-                name,
-                state,
-                backend: backend.to_string(),
-                mode: mode.to_string(),
-                ip,
-                mounts,
-            }
-        })
-        .collect()
-}
-
-/// The machine-mode label for one dashboard row, from the persisted `MODE=`
-/// conf key (M1.4). Absent (pre-M1.4 confs) reads as `full` — every VM this
-/// build could create before the micro driver was a full VM; an unknown
-/// spelling degrades to `?` instead of guessing.
-fn mode_label(mode: Option<&str>) -> &'static str {
-    match mode.map(crate::sandboxes::VmMode::parse) {
-        None => "full",
-        Some(Some(kind)) => kind.as_conf(),
-        Some(None) => "?",
-    }
-}
-
 fn collect_events(ctx: &Ctx, limit: usize) -> Vec<String> {
+    const MAX_EVENT_BYTES: u64 = 256 * 1024;
     let path = ctx.state.dir.join("logs").join("events.jsonl");
-    let Ok(source) = std::fs::read_to_string(&path) else {
+    // Bounded tail read (review §12): a long journal costs a fixed byte
+    // budget; a torn first line from a mid-line window degrades to a skip.
+    let Ok(source) = crate::logging::read_tail(&path, MAX_EVENT_BYTES) else {
         return Vec::new();
     };
     let mut lines: Vec<String> = Vec::new();
@@ -1026,7 +1049,7 @@ fn read_log_tail(ctx: &Ctx, name: &str, limit: usize) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{mode_label, truncate};
+    use super::truncate;
     use crate::backends::BackendKind;
 
     #[test]
@@ -1043,17 +1066,6 @@ mod tests {
         assert_eq!(truncate("short", 10), "short");
         assert_eq!(truncate("0123456789", 5), "0123…");
         assert_eq!(truncate("abc", 0), "");
-    }
-
-    /// M1.4: the mode label comes from the persisted `MODE=` conf key —
-    /// absent (pre-M1.4 confs) reads as `full`, the known spellings map to
-    /// their canonical form, and an unknown spelling degrades to `?`.
-    #[test]
-    fn mode_label_reads_the_persisted_mode_with_full_fallback() {
-        assert_eq!(mode_label(None), "full");
-        assert_eq!(mode_label(Some("full")), "full");
-        assert_eq!(mode_label(Some("micro")), "micro");
-        assert_eq!(mode_label(Some("garbage")), "?");
     }
 
     /// The dashboard row metadata comes from the persisted per-VM confs — no
@@ -1112,15 +1124,15 @@ mod tests {
             cfg,
             state: State::new(state_dir),
         };
-        let rows = super::collect_rows(&ctx);
-        let row = |name: &str| rows.iter().find(|r| r.name == name).unwrap();
+        let rows = crate::api::registered_machine_inventory(&ctx).unwrap().rows;
+        let row = |name: &str| rows.iter().find(|r| r.id.as_str() == name).unwrap();
 
         let tart = row("a-tart");
-        assert_eq!(tart.backend, "tart");
+        assert_eq!(tart.driver, "tart");
         assert_eq!(tart.mode, "full");
         // M1.4: a persisted MODE=micro conf shows the micro mode...
         let micro = row("f-micro-mode");
-        assert_eq!(micro.backend, "micro");
+        assert_eq!(micro.driver, "micro");
         assert_eq!(micro.mode, "micro");
         // ...and an unknown MODE spelling degrades to "?" instead of guessing
         assert_eq!(row("g-stale-mode").mode, "?");
@@ -1129,13 +1141,59 @@ mod tests {
         // conf instead of advertising a runtime this build cannot drive
         for name in ["b-micro-kind", "c-ovmm-conf", "e-hyphen-alias"] {
             let stale = row(name);
-            assert_eq!(stale.backend, "?", "{name}");
+            assert_eq!(stale.driver, "?", "{name}");
             assert_eq!(stale.mode, "?", "{name}");
-            assert_eq!(stale.state, "unknown", "{name}");
+            assert_eq!(stale.power.state(), "unknown", "{name}");
         }
         // an unknown BACKEND conf degrades to "?" instead of guessing
         let broken = row("d-broken");
-        assert_eq!(broken.backend, "?");
+        assert_eq!(broken.driver, "?");
         assert_eq!(broken.mode, "?");
+    }
+}
+
+#[cfg(test)]
+mod metrics_panel_tests {
+    use super::*;
+
+    #[test]
+    fn counters_use_actual_units_and_do_not_fill_missing_samples_with_zero() {
+        let mut sample = crate::metrics::GuestSample {
+            cpu_total_ticks: Some(123),
+            cpu_busy_ticks: None,
+            uptime_ms: Some(0),
+            mem_total_bytes: Some(42),
+            mem_available_bytes: None,
+        };
+        assert_eq!(
+            metric_lines(&sample),
+            [
+                "CPU busy: unavailable",
+                "CPU elapsed: 123 ticks (total)",
+                "RAM available: unavailable",
+                "RAM total: 42 bytes",
+                "Guest uptime: 0 ms",
+            ]
+        );
+        sample.cpu_busy_ticks = Some(10);
+        assert_eq!(metric_lines(&sample)[0], "CPU busy: 10 ticks (total)");
+    }
+
+    #[test]
+    fn metrics_view_ignores_other_vm_and_labels_last_sample_when_unreachable() {
+        let mut view = MetricsView {
+            vm: "selected".into(),
+            sample: None,
+            message: "No guest sample yet",
+        };
+        assert!(!view.accept("other", MetricsReply::Sample(vec!["other data".into()])));
+        assert!(view.sample.is_none());
+        assert!(view.accept("selected", MetricsReply::Sample(vec!["saved data".into()])));
+        assert!(view.accept(
+            "selected",
+            MetricsReply::Unavailable("Guest agent unreachable")
+        ));
+        assert!(view.line(0).unwrap().starts_with("Guest agent unreachable"));
+        assert_eq!(view.line(1).as_deref(), Some("saved data"));
     }
 }

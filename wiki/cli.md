@@ -33,7 +33,7 @@ Run `vmcrate --help` and `vmcrate COMMAND --help` for flags available in the ins
 | `policy allow|revoke NAME ...` | Manage explicit host-mediated egress grants for an owned agent run. |
 | `docker enable|disable NAME` | Opt a Linux guest into an SSH-forwarded host Docker socket (`enable` grants host-daemon authority). |
 | `provision NAME --script PATH...` | Run idempotent guest setup scripts. |
-| `compose config|pull|up|stop|restart|down|exec|logs|net` | Operate a project file. |
+| `project validate|plan|apply|status|exec|stats|tui|logs|stop|destroy` | Operate a [native VZ project](../docs/native-beta.md). |
 | `build [-f Sandboxfile.yaml]` | Build a reusable stopped VM image. |
 | `net pair|unpair VM_A VM_B` | Configure guest SSH trust. |
 | `cp SOURCE DEST` | Copy files between host and guest (`VM:path` syntax). |

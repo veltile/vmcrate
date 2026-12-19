@@ -1,9 +1,10 @@
 //! `start` — start the VM in the background (a detached `tart run …`) and wait
-//! for an IP (docker start).
+//! for guest readiness.
 //!
-//! The start sequence: re-check the security policy of every mount, set
-//! CPU/RAM, build the run args, spawn a detached process with its log and pid
-//! file, wait for an IP, probe the SSH key.
+//! The start sequence: re-check the security policy of every mount, stage
+//! sanitized copies, set CPU/RAM, build the run args, spawn a detached
+//! process with its log and pid file, wait for an IP, probe the SSH key.
+//! Every validation happens before the first persistent mutation.
 
 use crate::api;
 use crate::ctx::Ctx;
@@ -74,12 +75,8 @@ pub fn run_named(ctx: &Ctx, name: &str, gui: bool, headless: bool) -> Result<i32
         }
     }
 
-    // in tart 2.x CPU/RAM are set via tart set (persistent), not run flags
-    let cpu = state.conf_value(&name, "CPU", "4")?;
-    let mem = state.conf_value(&name, "MEMORY_MB", "4096")?;
-    api::set_resources(cfg, &name, &cpu, &mem)?;
-
-    // re-check the security policy of every mount before starting (fail closed)
+    // Prepare phase: validate every mount before any persistent mutation —
+    // an invalid last mount must leave CPU/RAM and mount copies untouched.
     for m in &mounts {
         if m.host.is_empty() {
             continue;
@@ -100,6 +97,14 @@ pub fn run_named(ctx: &Ctx, name: &str, gui: bool, headless: bool) -> Result<i32
         crate::sanitize::sync_mount(cfg, state, &name, m)?;
     }
 
+    // in tart 2.x CPU/RAM are set via tart set (persistent), not run flags
+    let cpu = state.conf_value(&name, "CPU", "4")?;
+    let mem = state.conf_value(&name, "MEMORY_MB", "4096")?;
+    if cfg.backend == api::BackendKind::Micro {
+        api::prepare_micro_start(cfg, &name)?;
+    }
+    api::set_resources(cfg, &name, &cpu, &mem)?;
+
     let mut args = api::build_run_args(
         cfg,
         gui,
@@ -116,6 +121,40 @@ pub fn run_named(ctx: &Ctx, name: &str, gui: bool, headless: bool) -> Result<i32
     ));
     let pid = api::run_detached(cfg, &args, &state.log_file(&name))?;
     state.write_pid(&name, pid)?;
+
+    if cfg.backend == api::BackendKind::Micro {
+        let start = std::time::Instant::now();
+        let budget = Duration::from_secs(cfg.ip_wait_seconds.max(1));
+        let probe_budget = api::backend_query_timeout()?;
+        while let Some(remaining) = budget.checked_sub(start.elapsed()) {
+            if remaining.is_zero() {
+                break;
+            }
+            match api::vm_state_checked_timeout(cfg, &name, remaining.min(probe_budget)) {
+                Ok(status) if status.as_deref() == Some("running") => {
+                    ui::info(format!("VM '{name}' is running; guest agent is ready"));
+                    logging::audit("vm_started", &name, "guest_agent=ready");
+                    return Ok(0);
+                }
+                // A bounded probe may consume the last fraction of the startup
+                // window. Keep the overall readiness diagnostic in that case,
+                // but do not hide malformed status or security failures.
+                Ok(_) => {}
+                Err(error) if api::is_backend_query_timeout(&error) => {}
+                Err(error) => return Err(error),
+            }
+            thread::sleep(
+                budget
+                    .saturating_sub(start.elapsed())
+                    .min(Duration::from_millis(100)),
+            );
+        }
+        ui::warn(format!(
+            "VM '{name}' was launched, but guest agent readiness was not confirmed; inspect {}",
+            state.log_file(&name).display()
+        ));
+        return Ok(1);
+    }
 
     ui::info(i18n::t_params(
         "start.waiting_for_ip",

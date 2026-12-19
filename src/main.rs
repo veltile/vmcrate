@@ -28,10 +28,31 @@ fn execute_command(cmd: cli::Cmd, verbose: u8, quiet: bool) -> anyhow::Result<i3
             commands::runtime_breadcrumb("main.hidden_command");
             return commands::serve_sandbox_runtime(&config);
         }
+        cli::Cmd::Utm { action } => return commands::utm::execute(action),
+        cli::Cmd::Ps {
+            driver: Some(cli::MachineInventoryDriver::Utm),
+            json,
+        } => return commands::ps::run_utm(json),
+        cli::Cmd::Tui {
+            driver: Some(cli::MachineInventoryDriver::Utm),
+            ..
+        } => return commands::tui::run_utm(),
+        cli::Cmd::Info {
+            driver: Some(cli::MachineInventoryDriver::Utm),
+            name,
+            json,
+        } => return commands::info::run_utm(&name, json),
+        cli::Cmd::Policy {
+            action:
+                action @ (cli::PolicyAction::Validate { .. } | cli::PolicyAction::Explain { .. }),
+        } => return commands::policy::inspect(action),
         other => other,
     };
-    let read_only_plan = matches!(&cmd, cli::Cmd::Run { plan: true, .. });
-    let ctx = if read_only_plan {
+    let read_only = matches!(
+        &cmd,
+        cli::Cmd::Run { plan: true, .. } | cli::Cmd::Stats { .. } | cli::Cmd::Project { .. }
+    ) || commands::tui::is_project_route(&cmd);
+    let ctx = if read_only {
         ctx::Ctx::from_env_read_only()?
     } else {
         ctx::Ctx::from_env()?
@@ -39,14 +60,14 @@ fn execute_command(cmd: cli::Cmd, verbose: u8, quiet: bool) -> anyhow::Result<i3
     // Operator-plane logging: stderr level comes from the flags, the full
     // debug stream and the audit trail go to files under the state dir. A
     // broken file layer must not kill the command — degrade with a warning.
-    if !read_only_plan && let Err(e) = logging::init(verbose, quiet, &ctx.cfg.state_dir) {
+    if !read_only && let Err(e) = logging::init(verbose, quiet, &ctx.cfg.state_dir) {
         ui::warn(format!("file logging is disabled: {e:#}"));
     }
     let _root = tracing::info_span!("vmcrate").entered();
     // the interface locale is fixed once — every later message looks it up
     vmcrate::i18n::init(ctx.cfg.locale);
     tracing::debug!("dispatching command");
-    if read_only_plan
+    if read_only
         && let cli::Cmd::Run {
             agent,
             kit,

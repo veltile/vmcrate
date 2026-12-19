@@ -83,10 +83,42 @@ impl LoadedPolicy {
     }
 
     pub fn allows_http(&self, host: &str, method: &str, path: &str) -> bool {
-        let mut best_specificity = None;
-        let mut best_decision = None;
-        let mut best_has_deny = false;
-        for rule in &self.policy.rules {
+        self.http_match(host, method, path)
+            .is_some_and(|rule| rule.allow)
+    }
+
+    /// Validate a hypothetical request and explain its HTTP-only policy decision.
+    pub fn explain_http(&self, host: &str, method: &str, path: &str) -> Result<HttpDecision> {
+        self.require_runnable()?;
+        canonical_host(host)?;
+        if method.is_empty() || !method.bytes().all(|b| b.is_ascii_uppercase() || b == b'-') {
+            bail!("HTTP method must be uppercase");
+        }
+        if !path.starts_with('/')
+            || path.contains(['?', '#'])
+            || path.chars().any(|c| c.is_control() || c.is_whitespace())
+        {
+            bail!("HTTP request path must start with '/' and omit whitespace, query and fragment");
+        }
+        Ok(match self.http_match(host, method, path) {
+            Some(rule) => HttpDecision {
+                decision: if rule.allow { "allow" } else { "deny" },
+                reason: "matching_rule",
+                rule_index: Some(rule.index),
+                specificity: Some(rule.specificity),
+            },
+            None => HttpDecision {
+                decision: "deny",
+                reason: "default_no_match",
+                rule_index: None,
+                specificity: None,
+            },
+        })
+    }
+
+    fn http_match(&self, host: &str, method: &str, path: &str) -> Option<HttpMatch> {
+        let mut best: Option<HttpMatch> = None;
+        for (index, rule) in self.policy.rules.iter().enumerate() {
             if rule.action != "http"
                 || !rule.host.as_deref().is_some_and(|h| host_matches(h, host))
                 || rule.method.as_deref().is_some_and(|m| m != method)
@@ -97,36 +129,55 @@ impl LoadedPolicy {
             {
                 continue;
             }
-            let specificity = (
-                usize::from(rule.method.is_some()) + usize::from(rule.path_prefix.is_some()),
-                rule.path_prefix.as_deref().map_or(0, str::len),
-            );
-            match best_specificity {
-                None => {
-                    best_specificity = Some(specificity);
-                    best_decision = Some(rule.decision.as_str());
-                    best_has_deny = rule.decision == "deny";
-                }
-                Some(current) if specificity > current => {
-                    best_specificity = Some(specificity);
-                    best_decision = Some(rule.decision.as_str());
-                    // A deny at lower specificity does not affect this group.
-                    best_has_deny = rule.decision == "deny";
-                }
-                Some(current) if specificity == current => {
-                    best_has_deny |= rule.decision == "deny";
-                    best_decision = Some(if best_has_deny {
-                        "deny"
-                    } else {
-                        // Same-specificity allows follow last-match ordering.
-                        rule.decision.as_str()
-                    });
-                }
-                _ => {}
+            let specificity = HttpSpecificity {
+                constrained_fields: usize::from(rule.method.is_some())
+                    + usize::from(rule.path_prefix.is_some()),
+                path_prefix_bytes: rule.path_prefix.as_deref().map_or(0, str::len),
+            };
+            let allow = rule.decision == "allow";
+            if best.as_ref().is_none_or(|current| {
+                specificity > current.specificity
+                    || (specificity == current.specificity && current.allow)
+            }) {
+                // At equal specificity, deny wins; among allows, last match wins.
+                // Keep the first equally specific deny as the decisive rule.
+                best = Some(HttpMatch {
+                    index,
+                    allow,
+                    specificity,
+                });
             }
         }
-        best_decision == Some("allow")
+        best
     }
+}
+
+/// Ordering used for equally eligible HTTP rules.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+pub struct HttpSpecificity {
+    /// Count of method and path restrictions present on this rule.
+    pub constrained_fields: usize,
+    /// Length of the configured path prefix in bytes.
+    pub path_prefix_bytes: usize,
+}
+
+struct HttpMatch {
+    index: usize,
+    allow: bool,
+    specificity: HttpSpecificity,
+}
+
+/// One simulated policy outcome, without echoing request or rule values.
+#[derive(Debug, Serialize)]
+pub struct HttpDecision {
+    /// Either allow or deny.
+    pub decision: &'static str,
+    /// Whether a rule decided the outcome or the default applied.
+    pub reason: &'static str,
+    /// Zero-based index of the decisive rule in the JSON array.
+    pub rule_index: Option<usize>,
+    /// Matching specificity, or absent for the default decision.
+    pub specificity: Option<HttpSpecificity>,
 }
 
 impl AgentPolicy {

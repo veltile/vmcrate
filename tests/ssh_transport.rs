@@ -319,6 +319,7 @@ fn native_carrier_without_password_fails_fast_in_batchmode() {
 /// the expect `send` used to provide. Proven end to end on `compose up`
 /// with linked guests.
 #[test]
+#[ignore = "historical fixture for removed Compose CLI"]
 fn native_carrier_feeds_the_sudo_password_through_tty_stdin() {
     let env = setup("ssh-native-tty");
     install_native_ssh_recorder(&env);

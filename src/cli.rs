@@ -161,10 +161,18 @@ pub enum Cmd {
         /// Target VM, run, or resource name, depending on the command.
         name: String,
     },
-    /// run a command over SSH; trailing arguments are literal (use `sh -c` for shell syntax)
+    /// run a command in a guest (full VMs over SSH, microVMs over the
+    /// vmagent control channel); trailing arguments are literal (use `sh -c` for shell syntax)
     Exec {
         /// Name of the target VM or persisted agent run.
         name: String,
+        /// Bound the whole operation to this many seconds: one budget
+        /// covers the status probe, the spawn, and the command itself; on
+        /// expiry the child is killed and the exit code is 124 (timeout
+        /// convention). A guest-side timeout maps to the guest's own exit
+        /// code. Without the flag the wait stays unbounded, as before.
+        #[arg(long)]
+        timeout: Option<u64>,
         /// Command and trailing arguments to pass literally to the guest; use `sh -c` for shell syntax.
 
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
@@ -198,23 +206,35 @@ pub enum Cmd {
     Delegate {
         /// Name of the VM to inspect or act on.
         vm: String,
-        /// Digest argument value.
+        /// Allowed image digest (sha256:<64 hex>) from the delegation
+        /// policy allowlist; the bytes are verified against it before
+        /// anything is cloned.
 
         #[arg(long)]
         digest: String,
-        /// Cmd argument value.
+        /// Local bundle directory (vmlinux + rootfs.ext4) to materialize the
+        /// digest from; without it the digest is resolved through the
+        /// vmicro image manifest and an unknown digest is rejected.
+
+        #[arg(long)]
+        image: Option<String>,
+        /// The delegated command INTENT: host-side authorization and audit
+        /// metadata only — it does not execute inside the guest (the
+        /// delegated workload is defined by the image itself until the
+        /// separate delegate-exec surface lands).
 
         #[arg(long, required = true)]
         cmd: String,
-        /// Cpu argument value.
+        /// Number of virtual CPUs; subject to the parent profile limit.
 
         #[arg(long)]
         cpu: u32,
-        /// Memory argument value.
+        /// Guest memory in MiB; subject to the parent profile limit.
 
         #[arg(long)]
         memory: u32,
-        /// Idem argument value.
+        /// Idempotency key for this delegation; retries must keep the same
+        /// request (digest, cmd, cpu, memory) or the replay is refused.
 
         #[arg(long = "idem")]
         idem: String,
@@ -241,7 +261,14 @@ pub enum Cmd {
         force: bool,
     },
     /// list every sandbox (docker ps)
-    Ps,
+    Ps {
+        /// Explicitly discover external machines in UTM; omit for the managed registry.
+        #[arg(long, value_enum)]
+        driver: Option<MachineInventoryDriver>,
+        /// Print UTM inventory as versioned JSON.
+        #[arg(long, requires = "driver")]
+        json: bool,
+    },
     /// list sandbox profiles and their host capabilities
     Sandboxes {
         /// Json argument value.
@@ -289,6 +316,12 @@ pub enum Cmd {
         #[command(subcommand)]
         action: PolicyAction,
     },
+    /// Operate a native project defined in bewray.yaml.
+    Project {
+        /// Subcommand to run.
+        #[command(subcommand)]
+        action: ProjectAction,
+    },
     /// configure opt-in Docker access from a Linux guest (grants host-daemon authority)
     Docker {
         /// Subcommand to run; available actions depend on the command.
@@ -303,6 +336,12 @@ pub enum Cmd {
     },
     /// open an interactive dashboard over VMs, events and logs
     Tui {
+        /// Open the same dashboard on an explicit external inventory source.
+        #[arg(long, value_enum, conflicts_with_all = ["file", "vm"])]
+        driver: Option<MachineInventoryDriver>,
+        /// Open a project manifest instead of the machine inventory.
+        #[arg(short, long, value_name = "FILE", conflicts_with = "vm")]
+        file: Option<std::path::PathBuf>,
         /// refresh interval in seconds (1-60; default 3)
         #[arg(long, value_name = "SECONDS")]
         refresh: Option<u64>,
@@ -336,8 +375,31 @@ pub enum Cmd {
     },
     /// show one VM's facts: os, image, state, ip, resources, mounts, secrets
     Info {
-        /// Target VM, run, or resource name, depending on the command.
+        /// Registered machine name, or exact UTM UUID with --driver utm.
         name: String,
+        /// Explicitly inspect one external UTM profile on macOS.
+        #[arg(long, value_enum)]
+        driver: Option<MachineInventoryDriver>,
+        /// Print the versioned machine-readable report.
+        #[arg(long)]
+        json: bool,
+    },
+    /// show a point-in-time guest metrics sample (when the runtime supports it)
+    Stats {
+        /// VM name to inspect.
+        name: String,
+        /// Explicitly sample a registered Linux full VM using its pinned SSH key.
+        #[arg(long)]
+        via_ssh: bool,
+        /// Print the versioned JSON observation.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Inspect and plan UTM virtual machines.
+    Utm {
+        /// UTM action to request.
+        #[command(subcommand)]
+        action: UtmAction,
     },
     /// perform bounded, read-only backend and operation-journal checks for one VM
     Doctor {
@@ -403,20 +465,6 @@ pub enum Cmd {
 
         #[command(subcommand)]
         action: NetPairAction,
-    },
-    /// multi-VM projects from vmcrate-compose.yaml (docker compose conventions)
-    Compose {
-        /// path to the compose file (default: ./vmcrate-compose.yaml)
-        #[arg(short = 'f', long)]
-        file: Option<String>,
-        /// .env file for ${VAR} interpolation (default: .env next to the
-        /// compose file); the shell environment always wins over the file
-        #[arg(long)]
-        env_file: Option<String>,
-        /// Subcommand to run; available actions depend on the command.
-
-        #[command(subcommand)]
-        action: ComposeAction,
     },
     /// build a reusable VM image from a Sandboxfile recipe
     Build {
@@ -556,9 +604,184 @@ pub enum ProviderAction {
     },
 }
 
+#[derive(Clone, Copy, clap::ValueEnum)]
+/// Explicit external inventory sources for read-only machine views.
+pub enum MachineInventoryDriver {
+    /// UTM virtual machines on a macOS host.
+    Utm,
+}
+
+#[derive(Subcommand)]
+/// Commands for the opt-in UTM adapter.
+pub enum UtmAction {
+    /// Preview creation of an ARM64 QEMU VM without contacting UTM.
+    Create {
+        /// Display name for the planned VM.
+        name: String,
+        /// Absolute path to an ARM64 installer ISO on macOS.
+        #[arg(long, value_name = "PATH")]
+        iso: std::path::PathBuf,
+        /// Number of virtual CPUs.
+        #[arg(long, default_value_t = 2)]
+        cpus: u16,
+        /// Guest memory in MiB.
+        #[arg(long, default_value_t = 4096)]
+        memory_mib: u32,
+        /// Virtual disk capacity in GiB.
+        #[arg(long, default_value_t = 32)]
+        disk_gib: u32,
+        /// Print a plan; execution is not available yet.
+        #[arg(long)]
+        dry_run: bool,
+        /// Print the versioned JSON plan.
+        #[arg(long)]
+        json: bool,
+    },
+
+    /// List VM UUIDs visible to UTM scripting, without names.
+    List {
+        /// Print the versioned JSON observation.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Query one registered VM by its exact UTM UUID, not its name.
+    Status {
+        /// UTM virtual machine UUID.
+        #[arg(long, value_name = "UUID")]
+        uuid: String,
+        /// Print the versioned JSON observation.
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Subcommand)]
+/// Actions for a native Bewray project.
+pub enum ProjectAction {
+    /// validate `apiVersion: bewray.dev/v1alpha1` / `kind: Project`
+    Validate {
+        /// path to the project document
+        file: String,
+        /// machine-readable diagnostics (field, code, layer)
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show the actions a local apply would take, without writing state.
+    Plan {
+        /// Path to the native project manifest.
+        #[arg(short, long, default_value = "bewray.yaml")]
+        file: String,
+        /// Emit the plan in the legacy JSON schema.
+        #[arg(long)]
+        json: bool,
+        /// Rich project report; conflicts with --json (legacy JSON remains unchanged).
+        #[arg(short = 'o', long = "output", value_enum, conflicts_with = "json")]
+        output: Option<ProjectOutput>,
+    },
+    /// Start the project's admitted machines; no implicit replacement.
+    Apply {
+        /// Path to the native project manifest.
+        #[arg(short, long, default_value = "bewray.yaml")]
+        file: String,
+    },
+    /// Show observed guest readiness for the project's machines.
+    Status {
+        /// Path to the native project manifest.
+        #[arg(short, long, default_value = "bewray.yaml")]
+        file: String,
+        /// Emit lifecycle observations in the legacy JSON schema.
+        #[arg(long)]
+        json: bool,
+        /// Rich project report; conflicts with --json (legacy JSON remains unchanged).
+        #[arg(short = 'o', long = "output", value_enum, conflicts_with = "json")]
+        output: Option<ProjectOutput>,
+    },
+    /// Run argv inside an admitted guest (no shell interpolation).
+    Exec {
+        /// Path to the native project manifest.
+        #[arg(short, long, default_value = "bewray.yaml")]
+        file: String,
+        /// Name of the admitted machine.
+        machine: String,
+        /// Guest command time limit in seconds.
+        #[arg(long, default_value_t = 30, value_parser = clap::value_parser!(u64).range(1..=300))]
+        timeout: u64,
+        /// Literal command arguments after --.
+        #[arg(last = true, required = true)]
+        command: Vec<String>,
+    },
+    /// Read guest-agent metrics for one machine.
+    Stats {
+        /// Path to the native project manifest.
+        #[arg(short, long, default_value = "bewray.yaml")]
+        file: String,
+        /// Name of the admitted machine.
+        machine: String,
+    },
+    /// Open the project's live status and guest metrics dashboard.
+    Tui {
+        /// Path to the native project manifest.
+        #[arg(short, long, default_value = "bewray.yaml")]
+        file: String,
+    },
+    /// Show a bounded tail of one machine's boot log.
+    Logs {
+        /// Path to the native project manifest.
+        #[arg(short, long, default_value = "bewray.yaml")]
+        file: String,
+        /// Name of the admitted machine.
+        machine: String,
+    },
+    /// Stop this project's owned machines and retain their disks.
+    Stop {
+        /// Path to the native project manifest.
+        #[arg(short, long, default_value = "bewray.yaml")]
+        file: String,
+        /// Stop an unresponsive guest without flushing; buffered writes can be lost.
+        #[arg(long)]
+        force: bool,
+    },
+    /// List the owned disks to remove; --confirm removes stopped disks.
+    Destroy {
+        /// Path to the native project manifest.
+        #[arg(short, long, default_value = "bewray.yaml")]
+        file: String,
+        /// Delete the listed stopped disks; otherwise only preview.
+        #[arg(long)]
+        confirm: bool,
+    },
+}
+
 #[derive(Subcommand)]
 /// Actions for granting or revoking bounded host-mediated network access.
 pub enum PolicyAction {
+    /// Validate a local HTTP policy without starting a VM.
+    Validate {
+        /// Path to the version 1 JSON policy.
+        #[arg(long)]
+        file: std::path::PathBuf,
+        /// Print the structured validation result.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Explain how the HTTP policy would decide one request (no network request).
+    Explain {
+        /// Path to the version 1 JSON policy.
+        #[arg(long)]
+        file: std::path::PathBuf,
+        /// Canonical hostname, without a port.
+        #[arg(long)]
+        host: String,
+        /// Uppercase HTTP method.
+        #[arg(long)]
+        method: String,
+        /// Absolute request path, without query or fragment.
+        #[arg(long)]
+        path: String,
+        /// Print the structured decision.
+        #[arg(long)]
+        json: bool,
+    },
     /// Grant one hostname and port for a bounded number of seconds
     Allow {
         /// Name of the target VM or persisted agent run.
@@ -670,66 +893,6 @@ pub enum NetPairAction {
         /// Peer VM name that will trust the source VM.
         b: String,
     },
-}
-
-#[derive(Subcommand)]
-/// Actions for validating and operating a multi-VM compose project.
-pub enum ComposeAction {
-    /// validate and print the effective configuration
-    Config,
-    /// pre-pull the images of every VM of the project
-    Pull,
-    /// create and start the VMs in depends_on order (IP waits run in parallel)
-    Up {
-        /// enable optional profiles, repeatable
-        #[arg(long = "profile")]
-        profiles: Vec<String>,
-        /// restrict the run to these VMs (and their dependencies)
-        #[arg(long = "vm")]
-        vms: Vec<String>,
-        /// skip the provisioning steps
-        #[arg(long)]
-        no_provision: bool,
-        /// keep going when a VM fails
-        #[arg(long)]
-        keep_going: bool,
-    },
-    /// stop every VM of the project
-    Stop,
-    /// stop and start every VM of the project again (docker compose restart)
-    Restart,
-    /// stop and delete every VM with its metadata
-    Down,
-    /// run a command in one VM; trailing arguments are literal (use `sh -c` for shell syntax)
-    Exec {
-        /// Name of the VM to inspect or act on.
-        vm: String,
-        /// Command and trailing arguments to pass literally to the guest; use `sh -c` for shell syntax.
-
-        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
-        command: Vec<String>,
-    },
-    /// show the tail of a VM's tart run log
-    Logs {
-        /// Name of the VM to inspect or act on.
-        vm: String,
-    },
-    /// managed guest-to-guest networking for linked Tart VMs
-    Net {
-        /// Subcommand to run; available actions depend on the command.
-
-        #[command(subcommand)]
-        action: NetAction,
-    },
-}
-
-#[derive(Subcommand)]
-/// Actions for inspecting and synchronizing compose guest networking.
-pub enum NetAction {
-    /// show the peer IP table and the hosts-sync state
-    Status,
-    /// re-sync the /etc/hosts blocks after a DHCP change
-    Sync,
 }
 
 #[derive(Subcommand)]
@@ -851,4 +1014,13 @@ pub enum SkillsAction {
         #[arg(long)]
         json: bool,
     },
+}
+
+/// Rich output formats for read-only project reports.
+#[derive(Clone, Copy, Debug, clap::ValueEnum)]
+pub enum ProjectOutput {
+    /// Render a compact terminal table.
+    Human,
+    /// Serialize the application report as JSON.
+    Json,
 }

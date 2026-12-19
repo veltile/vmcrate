@@ -28,6 +28,30 @@ fn run_named_full(ctx: &Ctx, name: &str, gui: bool, headless: bool) -> Result<i3
             "VM '{name}' is managed by the isolated agent runtime; use `vmcrate run resume` instead of ordinary restart"
         );
     }
+    if cfg.backend == crate::api::BackendKind::Micro {
+        if gui {
+            bail!("microVMs do not support graphics windows");
+        }
+        let state =
+            crate::api::vm_state_checked_timeout(&cfg, name, crate::api::backend_query_timeout()?)?;
+        match state.as_deref() {
+            Some("running") if headless => {
+                ui::info(i18n::t_params(
+                    "restart.already_headless",
+                    &[("name", name)],
+                ));
+                return Ok(0);
+            }
+            Some("running") => {
+                crate::api::require_micro_restart_compatible(&cfg, name)?;
+                ui::info(i18n::t_params("restart.restarting", &[("name", name)]));
+                super::lifecycle::stop_named(ctx, name)?;
+            }
+            Some("stopped") => {}
+            _ => bail!("cannot restart VM '{name}': microVM status is not confirmed"),
+        }
+        return super::start::run_named(ctx, name, false, true);
+    }
     let state = crate::api::vm_state(&cfg, name);
     let ps = ps_lines();
     let current = detect_run_mode(&cfg, state.as_deref(), &ps, name);

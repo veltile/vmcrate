@@ -1962,6 +1962,9 @@ pub fn policy(ctx: &Ctx, action: crate::cli::PolicyAction) -> Result<i32> {
             ttl,
         } => (name, Request::Allow { host, port, ttl }),
         PolicyAction::Revoke { name, id } => (name, Request::Revoke { id }),
+        action @ (PolicyAction::Validate { .. } | PolicyAction::Explain { .. }) => {
+            return super::policy::inspect(action);
+        }
     };
     let name = ctx.normalize_name(&raw_name)?;
     let record = load_run_record(&ctx.state.dir, &name)?

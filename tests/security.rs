@@ -291,8 +291,26 @@ fn secret_values_stay_out_of_argv_and_logs() {
         "the listing must not show the value"
     );
 
+    let audit =
+        fs::read_to_string(env.state_dir().join("logs").join("audit.log")).unwrap_or_default();
+    let captured = [
+        String::from_utf8_lossy(&set.stdout).into_owned(),
+        String::from_utf8_lossy(&set.stderr).into_owned(),
+        String::from_utf8_lossy(&push.stdout).into_owned(),
+        String::from_utf8_lossy(&push.stderr).into_owned(),
+        String::from_utf8_lossy(&all.stdout).into_owned(),
+        String::from_utf8_lossy(&all.stderr).into_owned(),
+        audit,
+    ];
+    for (label, text) in captured.iter().enumerate() {
+        assert!(
+            !text.contains(value),
+            "captured output {label} leaked secret marker"
+        );
+    }
+
     // every shim log stays clean
-    for log in ["calls.log", "ssh.log", "scp.log"] {
+    for log in ["calls.log", "ssh.log", "scp.log", "audit.log"] {
         let text = fs::read_to_string(env.tmp.join("fake").join(log)).unwrap_or_default();
         assert!(!text.contains(value), "{log} leaked the value: {text}");
     }
@@ -362,6 +380,7 @@ fn exec_encodes_explicit_guest_shell_command() {
 /// The compose layer goes through the same gate: a compose file cannot sneak a
 /// forbidden mount past `compose up`.
 #[test]
+#[ignore = "historical fixture for removed Compose CLI"]
 fn compose_mounts_pass_the_same_security_gate() {
     let env = setup("sec-compose");
     let compose_file = env.tmp.join("vmcrate-compose.yaml");

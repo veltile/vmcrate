@@ -12,9 +12,15 @@ placeholders in vmicro until implemented.
 - vmcrate does **not** depend on vmicro as a Rust crate. It consumes a pinned
   external `vmicro` binary through a thin `src/backends/micro.rs` adapter
   that shells out per operation (`run_bounded` / `run_bounded_input`).
-- vmcrate pins the binary by checksum via the `MICRO_BIN` config key (env:
-  `VMCRATE_MICRO_BIN`, default `vmicro`). A missing binary or an unexpected
-  exit code fails closed.
+- `MICRO_BIN` (env: `VMCRATE_MICRO_BIN`, default `vmicro`) selects the binary.
+  Set `VMCRATE_MICRO_SHA256` to a trusted SHA-256 (64 hexadecimal digits, with
+  optional `sha256:` prefix) to verify the resolved executable before every
+  invocation. An invalid or mismatched expectation or a missing runtime fails
+  closed. With this environment variable unset, legacy local developer use
+  remains unverified. Do not obtain the expected digest from the candidate
+  binary itself. Store the binary under a path that is not writable by other
+  actors; verification and execution are separate, and this does not verify
+  helpers, dynamically loaded dependencies, or guest images.
 - All session policy (run tokens, secret providers, wall-clock run budget,
   egress gating) stays host-side in vmcrate; vmicro never receives or proxies
   credentials.
@@ -85,12 +91,82 @@ maps every reserved code to a named error string (never a bare exit status).
   defaults to absent. An image
   directory contains `vmlinux` and `rootfs.ext4`. vmcrate supplies `image`,
   `overlay`, and `vsock_port_id: 1024`; it does not send `kernel` or `rootfs`.
+- When an image is pinned, vmcrate sends `image_digest` with the `sha256:`
+  prefix and 64 lowercase hexadecimal digits. vmicro validates this format and
+  verifies the bundle bytes against the digest before any provider side effect.
+  This is the pinned image identity contract; an absent field preserves
+  unpinned image behavior.
+- Delegated spawns additionally send the flat optional `owner_run_id`
+  (a runtime-safe instance name). vmicro binds it into its per-VM runtime
+  record. The delegated command is host-side audit metadata and never part of
+  the spawn spec: vmicro has no command field, and vmcrate refuses to send
+  fields the runtime would silently drop.
+- Every spawn attempt carries a fresh 32-character lowercase hexadecimal
+  `attempt_id`. vmcrate stores it with the project run and replaces it on
+  every create or resume attempt; generation remains stable for the project
+  run. Resume spawns also carry the expected `disk_id` read from `disk.json`.
+  A resume without a proven disk identity fails closed. An interrupted
+  project's absent runtime must be reconciled by an exact bound stop before
+  the orchestrator issues a new attempt. A generation-only receipt cannot
+  acknowledge a project attempt.
+- Image resolution for `vmcrate delegate`: the allowlisted `--digest` is the
+  authorization identity; the bytes at hand are the proof. vmcrate computes
+  the canonical bundle digest itself (streamed, the published recipe) and
+  refuses to clone bytes that do not hash to the admitted digest — for a
+  local `--image` bundle and for the store object the vmicro manifest
+  resolves (`vmicro image add` publishes content-addressed store objects;
+  `vmicro image resolve` re-hashes the object before answering).
+  Resolution happens before the lease is issued: an unusable, unknown, or
+  tampered image creates no lease record and consumes no quota.
 - Machine-readable payloads are raw bytes with explicit length framing;
   vmicro does not require UTF-8.
 - `copy-in` and `export-diff` use chunked streams, with each frame at most
   6 MiB; the guest reassembles chunks.
+- Generations, attempts, and name reservations: an instance record may carry an
+  opaque `generation` (up to 64 hex digits). `vmicro stop --generation <hex>`
+  refuses — before any signal — when the record holds a different
+  generation. A stop supplies `--attempt <hex>` and, for an owned project,
+  `--owner <id>`; a missing runtime marker permits acknowledgement only from
+  a matching stop receipt. Receipts use schema 1 and contain `name`, optional
+  `owner_run_id` and `disk_id`, `attempt_id`, optional `generation`,
+  `stopped_unix`, and `flush` (`confirmed`, `skipped`, `failed`, or `none`).
+  `--flush-guest` refuses to acknowledge a receipt unless `flush` is
+  `confirmed`. An unconfirmed teardown keeps the record for
+  reconciliation. Spawn names are claimed by a create-exclusive reservation
+  at `$STATE_DIR/reservations/<name>.json` before any resource is created,
+  so two concurrent clients cannot both win a name; the VZ helper publishes
+  its reservation flow. vmcrate stores the generation per instance when the
+  binding work (PR 05/06) starts using it. vmcrate stops always pass the
+  generation returned by status and refuse to stop when a record exists but
+  its generation is missing or unreadable; metadata and pid evidence remain
+  available for reconciliation.
+- Standalone checked stop requires the status record supplying the generation
+  to still say `running` or `stopped`. An uncertain, degraded, or malformed
+  follow-up does not dispatch a stop. Status exit `129` is idempotent only
+  with the explicit matching schema-v2 `absent` record (null PID and image);
+  it causes no stop call. A bare `129` from the stop verb, including after
+  an earlier `stopped` sample, is not evidence of release. The adapter
+  reports failure and retains local VM state for reconciliation.
+- Proof checks share four verdicts with vmicro: `Valid` means the evidence
+  matches the requested identity, `Missing` means it is absent, `Invalid(reason)`
+  means present evidence contradicts the request, and `Unknown(reason)` means
+  evidence could not be read or interpreted. Only `Valid` authorizes a mutation;
+  every other verdict fails closed and retains its reason for reconciliation.
+- Project purge supplies `--generation`, `--attempt`, `--owner`, and the
+  recorded `--disk-id`; vmicro rechecks the binding and disk identity while
+  holding its lock before deleting provider state. Missing runtime markers
+  never grant mutation authority. Project admission also requires helper
+  capability fields `process_identity`, `disk_id`, and `intent`.
+- Transport parametricity: vmicro's guest access is one shared code path
+  over the platform dialer (`DialerKind`) — unix sockets on unix hosts,
+  the Hyper-V named pipe on windows; windows `stop` tears down Hyper-V
+  instances through the provider and refuses records without a binding
+  before any effect. The Windows host binary now passes the
+  `--bin vmicro` MSVC cross-check (the review §6 compile block is fixed);
+  native windows tests and a live Hyper-V scenario remain separate gates.
 - `vmicro --version` prints `vmicro <semver> sha256-<hex>`, where the digest
-  is SHA-256 of the running vmicro binary. Consumers pin both values.
+  is claimed by the running binary and is informational only. The independent
+  expected SHA-256 is checked against file bytes before running this command.
 
 ## Socket layout (draft)
 
@@ -113,3 +189,22 @@ vsock port id is `1024`.
   v2 change and would be a contract break requiring a new review.
 - No credential plumbing, no guest networking guarantees (the v1 microVM
   path is NIC-less; the serial channel is the only guest path).
+
+## Delegation admission
+
+New leases require `vmicro capabilities` with schema version 1 and
+`delegated_spawn: true`. A configured VZ helper must advertise support for
+owner and generation binding. Update the paired binaries together. The
+lease uses a pinned image digest and its own run generation; status must
+confirm owner, generation, and guest readiness before the lease reports
+success. An uncertain or legacy unbound lease stays in the journal for
+reconciliation; a same-name instance or a local registry file is not proof.
+
+### Pending spawn observations
+
+A runner may add an observed `pending_spawn` v1 object to status v2
+`process_unknown`. Only the startup waiter can use it, after comparing the
+name, owner, generation and attempt with the persisted `Starting` operation
+(and disk ID for resume). All probes and sleeps fit the same readiness
+deadline. This observation is neither absence nor readiness and does not
+authorize a new spawn, exec, or cleanup.

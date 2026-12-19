@@ -36,7 +36,8 @@ vmcrate create dev --os linux
 vmcrate start dev
 
 # Проект из нескольких VM
-vmcrate compose -f vmcrate-compose.yaml up
+vmcrate project plan
+vmcrate project apply
 
 # Runtime microVM: отдельный проект vmicro, используется закреплённый бинарный файл
 
@@ -61,9 +62,7 @@ provisioning и compose. Подробнее: [режимы работы](docs/ar
 | Windows | [Hyper-V](https://learn.microsoft.com/en-us/virtualization/hyper-v-on-windows/) (`hyperv`) | Windows, Linux | Да (`vmconnect`, Enhanced Session) | Адаптер реализован, но прошёл только shim-тесты — live-хоста Windows не было. Профили `hyperv-windows`/`hyperv-linux` остаются зарезервированными до live-хоста Windows и проверки гостя Windows. Host-маунты — односторонние копии при старте (`host_mounts = limited`: без живой синхронизации и обратной синхронизации, источники с буквой диска не поддерживаются); управляемая сеть соседей отклоняется. |
 | Любой хост | AVF (`apple`), QEMU | — | — | Зарезервировано, не реализовано; выбор завершается ошибкой. |
 
-Конфигурация задаёт backend по умолчанию; каждый сервис Compose может переопределить его через `backend: tart`, `backend: vetu` или `backend: hyperv`. План проверяет каждый сервис на совместимость с хостом до изменений. Управляемая сеть соседних VM (`links`, `compose net`, `net pair`) требует Tart для обоих связанных сервисов и общей NAT-сети; межbackend-связи отклоняются до создания VM. vmcrate не настраивает Linux bridge и маршрутизацию для vetu; его сеть по умолчанию локальна хосту. Вложенная виртуализация зависит от хоста и гипервизора.
 
-Сервис Compose может выбрать backend, если adapter поддерживается этим хостом. `apple` — псевдоним зарезервированного `avf`; имя `qwen` не распознаётся.
 
 Адаптер Hyper-V **реализован и прошёл только shim-тесты** — это не live-подтверждение. Live-запуска на Windows-хосте не было. Компиляция под Windows подтверждена (зелёный MSVC cross-check, жёсткий CI-gate), что доказывает только сборку. Отдельный runtime `vmicro` используется как закреплённый бинарный файл; этот репозиторий не заявляет live-поддержку microVM. Полные метки подтверждений: [матрица поддержки](docs/support-matrix.md).
 
@@ -117,7 +116,7 @@ macos = "ghcr.io/cirruslabs/macos-tahoe-base:latest"
 linux = "ghcr.io/cirruslabs/ubuntu:latest"
 ```
 
-Встроенные значения ресурсов: 4 vCPU, 4096 МиБ памяти и диск 60 ГБ. ОС гостя по умолчанию — macOS на Tart и Linux на vetu. Образ выбирается по ОС гостя. Сервисы Compose наследуют выбранный backend, если не задать свой `backend`. Ресурсы одной VM можно переопределить флагами `--cpu`, `--memory` (МиБ) и `--disk` (ГБ):
+Встроенные значения ресурсов: 4 vCPU, 4096 МиБ памяти и диск 60 ГБ. ОС гостя по умолчанию — macOS на Tart и Linux на vetu. Образ выбирается по ОС гостя. Ресурсы одной VM можно переопределить флагами `--cpu`, `--memory` (МиБ) и `--disk` (ГБ):
 
 ```bash
 vmcrate create worker --os linux --cpu 8 --memory 8192 --disk 120
@@ -125,7 +124,7 @@ vmcrate create worker --os linux --cpu 8 --memory 8192 --disk 120
 
 CPU и память применяются при каждом `start`, а размер диска задаётся сразу после клонирования. Tart, Vetu и Hyper-V умеют увеличивать диск клона, но не уменьшать. Если запрошенный размер меньше диска базового образа, vmcrate покажет предупреждение, а гость сохранит исходный размер диска.
 
-Переменные для глобальных значений: `VMCRATE_DEFAULT_CPU`, `VMCRATE_DEFAULT_MEMORY_MB`, `VMCRATE_DEFAULT_DISK_GB` и `VMCRATE_DEFAULT_OS`. В Compose можно задать `cpu`, `memory_mb` и `disk_gb` для каждой VM; если поле не задано, применяется глобальный default. Подробнее — в [руководстве по конфигурации](wiki/configuration-and-troubleshooting.md).
+Переменные для глобальных значений: `VMCRATE_DEFAULT_CPU`, `VMCRATE_DEFAULT_MEMORY_MB`, `VMCRATE_DEFAULT_DISK_GB` и `VMCRATE_DEFAULT_OS`. Подробнее — в [руководстве по конфигурации](wiki/configuration-and-troubleshooting.md).
 
 ## Частые задачи
 
@@ -150,7 +149,8 @@ vmcrate provider list
 vmcrate provision dev --script scripts/bootstrap.sh
 
 # Проектные VM и собственный образ
-vmcrate compose -f vmcrate-compose.yaml up
+vmcrate project plan
+vmcrate project apply
 vmcrate build -f Sandboxfile.yaml
 ```
 

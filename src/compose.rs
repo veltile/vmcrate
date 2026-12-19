@@ -52,6 +52,8 @@ pub struct Compose {
     /// The compose file directory — relative mount/provision paths resolve
     /// from here, like docker-compose.
     pub base_dir: PathBuf,
+    /// Canonical compose file path used for stable project ownership binding.
+    pub source_path: PathBuf,
 }
 
 /// A scalar as a string, whatever way YAML typed it (`cpu: 8` → "8").
@@ -200,6 +202,7 @@ impl Compose {
             prefix,
             vms,
             base_dir,
+            source_path: fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf()),
         };
         compose.validate()?;
         Ok(compose)

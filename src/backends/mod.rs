@@ -17,8 +17,14 @@ use std::{fs, io::Read};
 
 pub(crate) mod hyperv;
 pub(crate) mod micro;
+mod roster_table;
 pub(crate) mod tart;
-pub(crate) mod vetu;
+pub(crate) mod utm;
+#[cfg(target_os = "linux")]
+mod vetu;
+#[cfg(not(target_os = "linux"))]
+#[path = "vetu_unsupported.rs"]
+mod vetu;
 
 /// Which hypervisor backend drives the VMs (the `BACKEND` config key).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -241,6 +247,27 @@ pub(crate) const QUERY_TIMEOUT: Duration = Duration::from_secs(30);
 /// Deadline for one bounded backend mutation.
 pub(crate) const MUTATE_TIMEOUT: Duration = Duration::from_secs(120);
 
+/// Deadline elapsed while running the child process.
+#[derive(Debug)]
+pub(crate) struct BackendQueryTimeout(String);
+
+impl std::fmt::Display for BackendQueryTimeout {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for BackendQueryTimeout {}
+
+impl BackendQueryTimeout {
+    fn elapsed(operation: &str, timeout: Option<Duration>) -> Self {
+        Self(match timeout {
+            Some(timeout) => format!("{operation} timed out after {}s", timeout.as_secs()),
+            None => format!("{operation} timed out (deadline elapsed)"),
+        })
+    }
+}
+
 /// Run a backend query/stop command with a hard deadline and bounded captured
 /// stdout. Output goes to a private temporary file, so a full pipe cannot
 /// deadlock the child while the caller polls its status.
@@ -250,6 +277,19 @@ pub(crate) fn run_bounded(
     operation: &str,
 ) -> Result<Output> {
     run_bounded_input(command, timeout, operation, None)
+}
+
+/// Preserve the caller's absolute query deadline across child setup and
+/// collection. No input is forwarded or new duration budget allocated.
+// The current production consumer is macOS; keep this generic supervisor
+// entry point available for non-macOS tests and additional callers.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) fn run_bounded_until(
+    command: &mut Command,
+    deadline: Instant,
+    operation: &str,
+) -> Result<Output> {
+    run_bounded_with_deadline(command, deadline, operation, None, None)
 }
 
 /// Bounded command variant for CLIs that require a small confirmation response.
@@ -262,9 +302,23 @@ pub(crate) fn run_bounded_input(
     let deadline = Instant::now()
         .checked_add(timeout)
         .ok_or_else(|| anyhow::anyhow!("{operation} timeout is out of range"))?;
+    run_bounded_with_deadline(command, deadline, operation, input, Some(timeout))
+}
+
+fn run_bounded_with_deadline(
+    command: &mut Command,
+    deadline: Instant,
+    operation: &str,
+    input: Option<&[u8]>,
+    timeout: Option<Duration>,
+) -> Result<Output> {
+    let timeout_error = || BackendQueryTimeout::elapsed(operation, timeout);
+    if Instant::now() >= deadline {
+        return Err(timeout_error().into());
+    }
     let (stdout_path, stdout_file) = temp_output("stdout", operation)?;
-    let (stderr_path, stderr_file) = temp_output("stderr", operation)?;
     let _stdout_guard = TempOutput(stdout_path.clone());
+    let (stderr_path, stderr_file) = temp_output("stderr", operation)?;
     let _stderr_guard = TempOutput(stderr_path.clone());
     command
         .stdout(Stdio::from(stdout_file))
@@ -278,6 +332,10 @@ pub(crate) fn run_bounded_input(
     {
         use std::os::unix::process::CommandExt;
         command.process_group(0);
+    }
+    // Preparing the command and capture files did not start a fresh clock.
+    if Instant::now() >= deadline {
+        return Err(timeout_error().into());
     }
     let mut child = command
         .spawn()
@@ -322,19 +380,24 @@ pub(crate) fn run_bounded_input(
         };
         if let Some(status) = child_status {
             if Instant::now() >= deadline {
-                bail!("{operation} timed out after {}s", timeout.as_secs());
+                return Err(timeout_error().into());
             }
-            return Ok(Output {
+            let result = Output {
                 status,
                 stdout: read_bounded_output(&stdout_path, operation)?,
                 stderr: read_bounded_output(&stderr_path, operation)?,
-            });
+            };
+            if Instant::now() >= deadline {
+                return Err(timeout_error().into());
+            }
+            return Ok(result);
         }
-        if Instant::now() >= deadline {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
             terminate_group(&mut child);
-            bail!("{operation} timed out after {}s", timeout.as_secs());
+            return Err(timeout_error().into());
         }
-        thread::sleep(Duration::from_millis(10));
+        thread::sleep(Duration::from_millis(10).min(remaining));
     }
 }
 

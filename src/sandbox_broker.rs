@@ -2997,7 +2997,7 @@ mod broker_loop_tests {
     use std::process::{Command, Stdio};
 
     type TestChild = Arc<std::sync::Mutex<std::process::Child>>;
-    type TestStderr = Arc<std::sync::Mutex<std::collections::VecDeque<u8>>>;
+    type TestStderr = Arc<crate::guest_transport::TestStderrTail>;
 
     #[derive(Clone, Default)]
     struct PythonBridgeFactory {
@@ -3034,25 +3034,17 @@ mod broker_loop_tests {
         fn startup_diagnostics(&self) -> Option<String> {
             let child = self.child.lock().ok()?.as_ref()?.clone();
             let deadline = Instant::now() + Duration::from_millis(100);
-            let status = loop {
+            let (status, exited) = loop {
                 if let Some(status) = child.lock().ok()?.try_wait().ok()? {
-                    break format!("exited ({status})");
+                    break (format!("exited ({status})"), true);
                 }
                 if Instant::now() >= deadline {
-                    break "running".into();
+                    break ("running".into(), false);
                 }
                 thread::sleep(Duration::from_millis(5));
             };
-            let tail = self
-                .stderr
-                .lock()
-                .ok()?
-                .as_ref()?
-                .lock()
-                .ok()?
-                .iter()
-                .copied()
-                .collect::<Vec<_>>();
+            let stderr = self.stderr.lock().ok()?.as_ref()?.clone();
+            let tail = stderr.snapshot(Instant::now() + Duration::from_millis(250), exited)?;
             Some(format!(
                 "bridge process {status}; stderr tail: {}",
                 String::from_utf8_lossy(&tail).trim()

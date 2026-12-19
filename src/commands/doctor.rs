@@ -124,7 +124,7 @@ pub fn run(ctx: &Ctx, raw_name: &str) -> Result<i32> {
 // ---- host hypervisor diagnostics (A3.2) ------------------------------------
 
 /// One host diagnostic result. `Pass` means the probed facility is usable,
-/// `Warn` means usable with a caveat worth acting on, `Fail` means the probed
+/// `Warn` marks a caveat or an inconclusive observation, `Fail` means the probed
 /// facility is missing or unusable; `detail` carries the hint (for failures,
 /// the owning adapter's own actionable error — never re-worded here).
 #[derive(Debug)]
@@ -228,8 +228,7 @@ fn adapter_require_check(name: &'static str, cfg: &Config, kind: api::BackendKin
     }
 }
 
-/// macOS checks: Hypervisor.framework availability (structural — every
-/// aarch64 macOS host ships HVF, so nothing is opened here) and tart
+/// macOS checks: structural Hypervisor.framework information and Tart
 /// presence through the adapter's own `require` probe.
 fn macos_checks(cfg: &Config) -> Vec<HostCheck> {
     vec![
@@ -243,15 +242,14 @@ fn macos_checks(cfg: &Config) -> Vec<HostCheck> {
 /// host gates — doctor says so explicitly.
 fn hypervisor_framework_check() -> HostCheck {
     if std::env::consts::ARCH == "aarch64" {
-        HostCheck::pass_with(
+        HostCheck::warn(
             "hypervisor_framework",
-            "structural: every ARM64 macOS host ships Hypervisor.framework",
+            "ships with ARM64 macOS; runtime availability and helper entitlement not checked",
         )
     } else {
         HostCheck::fail(
             "hypervisor_framework",
-            "vmcrate's macOS host gates require an ARM64 Mac (Hypervisor.framework \
-             diagnostics are structural there); this host is unsupported",
+            "this vmcrate macOS build requires an ARM64 target",
         )
     }
 }
@@ -371,11 +369,14 @@ mod tests {
 
     #[cfg(target_arch = "aarch64")]
     #[test]
-    fn hypervisor_framework_is_a_structural_pass_on_arm64() {
+    fn framework_presence_does_not_certify_runtime_availability() {
         let check = hypervisor_framework_check();
-        assert_eq!(check.status, HostStatus::Pass);
+        assert_eq!(check.status, HostStatus::Warn);
         let detail = check.detail.unwrap_or_default();
-        assert!(detail.contains("structural"), "{detail}");
+        assert!(
+            detail.contains("runtime availability and helper entitlement not checked"),
+            "{detail}"
+        );
     }
 
     #[cfg(not(target_arch = "aarch64"))]
@@ -405,6 +406,14 @@ mod tests {
         let checks = macos_checks(&cfg);
         let names: Vec<&str> = checks.iter().map(|c| c.name).collect();
         assert_eq!(names, ["hypervisor_framework", "tart"]);
+        assert_eq!(
+            status_of(&checks, "hypervisor_framework").status,
+            if cfg!(target_arch = "aarch64") {
+                HostStatus::Warn
+            } else {
+                HostStatus::Fail
+            }
+        );
         assert_eq!(status_of(&checks, "tart").status, HostStatus::Pass);
     }
 
@@ -429,38 +438,20 @@ mod tests {
 
     // ---- windows_checks --------------------------------------------------------
 
-    /// Off Windows the adapter fails closed before anything spawns (the
-    /// production Unix stub, or the real adapter's missing-PowerShell probe on
-    /// test builds). On a Windows host with a real PowerShell this test is
-    /// compiled out.
-    ///
-    /// The PowerShell binary travels through the process-global
-    /// `VMCRATE_HYPERV_POWERSHELL` env seam (the adapter's shim-test seam):
-    /// when a sibling shim test's scope is active — or leaked after a panic —
-    /// the adapter's `require` legitimately succeeds through the fake shim.
-    /// The strict fail-closed assertion therefore applies exactly when the
-    /// resolved binary is absent from this host's PATH; otherwise the test
-    /// pins only the honest line shape.
+    /// Use an explicit missing binary so a concurrent shim test cannot
+    /// change the probe by mutating the process-wide PowerShell override.
     #[cfg(not(windows))]
     #[test]
     fn windows_checks_fail_closed_without_powershell() {
-        let cfg = missing_bins_cfg();
+        let mut cfg = missing_bins_cfg();
+        cfg.hyperv_powershell = "/missing-vmcrate-test/powershell.exe".into();
         let checks = windows_checks(&cfg);
         assert_eq!(checks.len(), 1, "{checks:?}");
         assert_eq!(checks[0].name, "hyperv");
-        let detail = checks[0].detail.clone().unwrap_or_default();
-        assert!(
-            !detail.is_empty(),
-            "the check must carry its hint: {checks:?}"
-        );
-        let resolved = std::env::var("VMCRATE_HYPERV_POWERSHELL")
-            .unwrap_or_else(|_| "powershell.exe".to_string());
-        if crate::fsx::which(&resolved).is_none() {
-            assert_eq!(checks[0].status, HostStatus::Fail, "{checks:?}");
-            // the adapter's own actionable message is relayed verbatim
-            assert!(detail.contains("PowerShell"), "{detail}");
-            assert!(detail.contains("not found"), "{detail}");
-        }
+        assert_eq!(checks[0].status, HostStatus::Fail, "{checks:?}");
+        let detail = checks[0].detail.as_deref().unwrap_or_default();
+        assert!(detail.contains("PowerShell"), "{detail}");
+        assert!(detail.contains("not found"), "{detail}");
     }
 
     // ---- dispatch shape --------------------------------------------------------

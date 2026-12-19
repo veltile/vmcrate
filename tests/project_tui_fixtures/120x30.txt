@@ -1,0 +1,9 @@
+00 vmcrate Projects | Tab Machines | q quit
+01 /fixture.yaml
+02 j/k select | m metrics | r refresh | o open
+03 Rows 1-3/3 | viewport only
+04   MACHINE                  RUNTIME  BINDING  PROBE
+05   agent                    running  unknown  read
+06 > batch-builder            unknown  unknown  queued
+07   control                  unknown  unknown  timeout
+28 Guest metrics unavailable: exact current run is not verified

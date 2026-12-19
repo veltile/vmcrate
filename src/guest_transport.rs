@@ -407,7 +407,60 @@ pub struct GuestExecStream {
 }
 
 #[cfg(all(test, unix))]
-type TestStderrTail = Arc<Mutex<std::collections::VecDeque<u8>>>;
+#[derive(Default)]
+pub(crate) struct TestStderrTail {
+    state: Mutex<TestStderrState>,
+    ready: std::sync::Condvar,
+}
+
+#[cfg(all(test, unix))]
+#[derive(Default)]
+struct TestStderrState {
+    bytes: std::collections::VecDeque<u8>,
+    drained: bool,
+}
+
+#[cfg(all(test, unix))]
+impl TestStderrTail {
+    pub(crate) fn snapshot(&self, deadline: Instant, wait_for_drain: bool) -> Option<Vec<u8>> {
+        let mut state = self.state.lock().ok()?;
+        if wait_for_drain {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            (state, _) = self
+                .ready
+                .wait_timeout_while(state, remaining, |s| !s.drained)
+                .ok()?;
+        }
+        Some(state.bytes.iter().copied().collect())
+    }
+
+    fn drain(&self, mut stderr: impl Read) -> io::Result<()> {
+        let result = (|| {
+            let mut buffer = [0u8; 256];
+            loop {
+                let count = stderr.read(&mut buffer)?;
+                if count == 0 {
+                    return Ok(());
+                }
+                let mut state = self
+                    .state
+                    .lock()
+                    .map_err(|_| io::Error::other("stderr tail lock poisoned"))?;
+                for byte in &buffer[..count] {
+                    if state.bytes.len() == 500 {
+                        state.bytes.pop_front();
+                    }
+                    state.bytes.push_back(*byte);
+                }
+            }
+        })();
+        if let Ok(mut state) = self.state.lock() {
+            state.drained = true;
+            self.ready.notify_all();
+        }
+        result
+    }
+}
 
 impl GuestExecStream {
     /// Construct a stream around a subprocess in unit tests so the production
@@ -451,9 +504,7 @@ impl GuestExecStream {
     pub(crate) fn from_test_child_with_diagnostics(
         mut child: Child,
         max_total_bytes: usize,
-    ) -> Result<(Self, Arc<Mutex<Child>>, TestStderrTail)> {
-        use std::collections::VecDeque;
-
+    ) -> Result<(Self, Arc<Mutex<Child>>, Arc<TestStderrTail>)> {
         let stdin = child
             .stdin
             .take()
@@ -464,33 +515,15 @@ impl GuestExecStream {
             .ok_or_else(|| anyhow!("test guest child has no piped stdout"))?;
         set_nonblocking(stdout.as_raw_fd())?;
         let child = Arc::new(Mutex::new(child));
-        let stderr_tail = Arc::new(Mutex::new(VecDeque::with_capacity(500)));
+        let stderr_tail = Arc::new(TestStderrTail::default());
         let stderr_thread = child
             .lock()
             .map_err(|_| anyhow!("test guest child lock poisoned"))?
             .stderr
             .take()
-            .map(|mut stderr| {
+            .map(|stderr| {
                 let tail = stderr_tail.clone();
-                std::thread::spawn(move || {
-                    let mut buffer = [0u8; 256];
-                    loop {
-                        let count = stderr.read(&mut buffer)?;
-                        if count == 0 {
-                            break;
-                        }
-                        let mut tail = tail
-                            .lock()
-                            .map_err(|_| io::Error::other("stderr tail lock poisoned"))?;
-                        for byte in &buffer[..count] {
-                            if tail.len() == 500 {
-                                tail.pop_front();
-                            }
-                            tail.push_back(*byte);
-                        }
-                    }
-                    Ok::<(), io::Error>(())
-                })
+                std::thread::spawn(move || tail.drain(stderr))
             });
         let cancellation = CancellationToken::default();
         let stream = Self {

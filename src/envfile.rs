@@ -140,6 +140,7 @@ pub fn opt_field(
 
 /// Interpolate a list of scalars (a YAML list field); items are numbered in
 /// the error labels so a broken reference points at its line.
+#[cfg(test)]
 pub fn list_field(
     what: &str,
     raw: &[impl AsRef<str>],
