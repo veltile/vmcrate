@@ -1176,9 +1176,14 @@ pub(crate) fn stop_bound(
     }
     // A stop receipt that carries no attempt_id never confirms anything —
     // not even when the recorded attempt happens to equal the generation.
-    // The teardown may have happened; the outcome stays unconfirmed.
-    if String::from_utf8_lossy(&out.stderr).contains("legacy receipt") {
-        bail!("micro stop: legacy receipt cannot confirm project attempt '{attempt_id}'");
+    // The teardown may have happened; the outcome stays unconfirmed. The
+    // "legacy stop receipt" wording is a cross-repository string contract
+    // with vmicro (`legacy stop receipt acknowledged by generation only for
+    // …`, `legacy stop receipt unreadable` in crates/vmicro/src/main.rs,
+    // `legacy stop receipt is missing` in purge_guard.rs); the shim that
+    // feeds this guard in tests emits the real sentence verbatim.
+    if String::from_utf8_lossy(&out.stderr).contains("legacy stop receipt") {
+        bail!("micro stop: legacy stop receipt cannot confirm project attempt '{attempt_id}'");
     }
     if observe_project_attempt(cfg, name, owner, generation, attempt_id, QUERY_TIMEOUT)?.is_some() {
         bail!("runtime did not confirm absence for lease '{name}'");

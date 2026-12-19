@@ -300,7 +300,10 @@ print(json.dumps(record))' "$FAKE/binding.$name.json" "$name" "$state"
       [ "$receipt_attempt" = "$requested_attempt" ] && receipt_identity_matches=true
       if [ -z "$receipt_attempt" ] && [ "${FAKE_MICRO_STOP_RECEIPT:-}" = legacy ] && [ "$receipt_generation" = "$requested_generation" ]; then
         receipt_identity_matches=true
-        echo "legacy receipt missing attempt_id; accepting generation-bound compatibility path" >&2
+        # the real vmicro sentence verbatim (crates/vmicro/src/main.rs,
+        # "legacy stop receipt acknowledged by generation only for …") —
+        # the vmcrate stop guard keys on this wording
+        echo "legacy stop receipt acknowledged by generation only for $name" >&2
       fi
       if [ -f "$receipt" ] && [ "$receipt_identity_matches" = true ] && [ "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("owner_run_id", ""))' "$receipt")" = "$requested_owner" ]; then
         receipt_flush=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("flush", "none"))' "$receipt")
