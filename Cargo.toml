@@ -3,7 +3,7 @@ name = "vmcrate"
 version = "0.1.0-beta.2"
 edition = "2024"
 description = "vmcrate — a VM sandbox manager for safe AI agent work"
-repository = "https://github.com/bewray/vmcrate"
+repository = "https://github.com/veltile/vmcrate"
 license = "MIT OR Apache-2.0"
 
 [lints]

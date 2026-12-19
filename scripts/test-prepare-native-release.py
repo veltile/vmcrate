@@ -30,11 +30,11 @@ class ReleasePreflight(unittest.TestCase):
         for repo in (self.crate, self.runtime):
             (repo / "scripts").mkdir(parents=True)
             self.git(repo, "init", "-q")
-            self.git(repo, "remote", "add", "origin", f"https://github.com/bewray/{repo.name}.git")
+            self.git(repo, "remote", "add", "origin", f"https://github.com/veltile/{repo.name}.git")
         self.script = self.crate / "scripts" / "prepare-native-release.py"
         shutil.copyfile(HERE / self.script.name, self.script)
         self.metadata = {
-            "schema_version": 1, "source": "authenticated-github-api", "repository": "bewray/vmicro",
+            "schema_version": 1, "source": "authenticated-github-api", "repository": "veltile/vmicro",
             "repository_id": 1494298072, "workflow": ".github/workflows/kernel.yml",
             "run_id": 1, "run_attempt": 1, "head": HEAD, "artifact_id": 2,
             "artifact_name": "kernel-arm64", "archive_sha256": ZIP, "image_sha256": sha(IMAGE),
