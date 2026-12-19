@@ -41,7 +41,7 @@ Save a manifest. This one is for the Tart profile — a micro machine differs on
 `mode`/`driver`/`image` (see [project manifest](project-manifest.md)):
 
 ```yaml
-apiVersion: bewray.dev/v1alpha1
+apiVersion: veltile.dev/v1alpha1
 kind: Project
 machines:
   - name: dev

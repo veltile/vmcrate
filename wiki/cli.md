@@ -42,8 +42,8 @@ dev	running	ready
 `no machines applied`. `validate` prints `project: valid (N machine(s))` or one
 `field: code (layer)` line per violation. `stats` prints `name<TAB>value` lines.
 
-With `-o json`, stdout carries exactly one document — `bewray.dev/validate/v1`,
-`plan/v1`, `status/v1`, `exec/v1`, `stats/v1` — or `bewray.dev/error/v1` when the
+With `-o json`, stdout carries exactly one document — `veltile.dev/validate/v1`,
+`plan/v1`, `status/v1`, `exec/v1`, `stats/v1` — or `veltile.dev/error/v1` when the
 command fails. The documents are redacted: names, states and codes only; no host
 paths, no argument values.
 

@@ -1,9 +1,9 @@
 # Preflight a macOS candidate before building
 
 Use a trusted runner with fresh, sibling HTTPS checkouts of the independently
-approved bewray/vmcrate and bewray/vmicro commits. Install toolchain/dependencies
+approved veltile/vmcrate and veltile/vmicro commits. Install toolchain/dependencies
 outside both worktrees. Use an authenticated gh CLI that can read the exact
-upstream archive from bewray/vmicro. Do not assume a token scoped to the
+upstream archive from veltile/vmicro. Do not assume a token scoped to the
 vmcrate workflow can read this cross-repository artifact; verify read access
 before wiring the job and do not reuse a publication credential.
 

@@ -3,7 +3,7 @@
 <p align="center"><img src="docs/assets/kraken.png" alt="Маскот vmcrate — кракен" width="160"></p>
 
 **vmcrate управляет декларативными VM-проектами для безопасной работы ИИ-агентов.**
-Проект — это один манифест `apiVersion: bewray.dev/v1alpha1`, `kind: Project`,
+Проект — это один манифест `apiVersion: veltile.dev/v1alpha1`, `kind: Project`,
 в котором перечислены нужные машины. Одна командная поверхность управляет всем:
 
 ```
@@ -75,7 +75,7 @@ vmcrate --version
 Сохраните как `bewray.yaml`:
 
 ```yaml
-apiVersion: bewray.dev/v1alpha1
+apiVersion: veltile.dev/v1alpha1
 kind: Project
 machines:
   - name: dev
@@ -122,7 +122,7 @@ vmcrate project stop -f bewray.yaml
 манифеста.
 
 ```yaml
-apiVersion: bewray.dev/v1alpha1
+apiVersion: veltile.dev/v1alpha1
 kind: Project
 machines:
   - name: sandbox
@@ -178,19 +178,19 @@ vmcrate project exec -f bewray.yaml sandbox -- /path/to/program
 Без `-o json` команды печатают для терминала строки с табуляцией: `plan` — строки
 `машина<TAB>действие`, `status` — `машина<TAB>runtime<TAB>фаза`, `validate` — одну
 строку-вердикт или по строке `поле: код (слой)` на нарушение. Исключение — `stats`:
-по умолчанию он печатает тот же JSON-документ `bewray.dev/stats/v1`, что и с `-o json`;
+по умолчанию он печатает тот же JSON-документ `veltile.dev/stats/v1`, что и с `-o json`;
 только `-o human` выводит выборку строками `имя<TAB>значение`.
 
 С `-o json` на stdout попадает ровно один версионированный документ:
 
 | Документ | Кто печатает |
 |---|---|
-| `bewray.dev/validate/v1` | `validate -o json` |
-| `bewray.dev/plan/v1` | `plan -o json` |
-| `bewray.dev/status/v1` | `status -o json` |
-| `bewray.dev/exec/v1` | `exec -o json` |
-| `bewray.dev/stats/v1` | `stats` (по умолчанию и с `-o json`) |
-| `bewray.dev/error/v1` | любая команда, падающая под `-o json`, и `stats` всегда, когда его вывод не `human` (включая режим по умолчанию) |
+| `veltile.dev/validate/v1` | `validate -o json` |
+| `veltile.dev/plan/v1` | `plan -o json` |
+| `veltile.dev/status/v1` | `status -o json` |
+| `veltile.dev/exec/v1` | `exec -o json` |
+| `veltile.dev/stats/v1` | `stats` (по умолчанию и с `-o json`) |
+| `veltile.dev/error/v1` | любая команда, падающая под `-o json`, и `stats` всегда, когда его вывод не `human` (включая режим по умолчанию) |
 
 ## Коды выхода
 

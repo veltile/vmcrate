@@ -2,7 +2,7 @@
 
 Every command exits with one documented code; run with `-v` or `-vv` to raise stderr
 log verbosity, and re-run a read-only command with `-o json` to get the typed error
-document (`bewray.dev/error/v1` with `kind` and `message`).
+document (`veltile.dev/error/v1` with `kind` and `message`).
 
 | Exit | Kind | Meaning and what to do |
 |---|---|---|

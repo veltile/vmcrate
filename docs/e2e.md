@@ -37,7 +37,7 @@ live-run-date in the [support matrix](support-matrix.md).
 export VMCRATE_STATE_DIR="$PWD/.e2e-state"   # separate state root for this run
 mkdir -p "$VMCRATE_STATE_DIR"
 cat > bewray.yaml <<'EOF'
-apiVersion: bewray.dev/v1alpha1
+apiVersion: veltile.dev/v1alpha1
 kind: Project
 machines:
   - name: dev
