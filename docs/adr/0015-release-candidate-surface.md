@@ -35,6 +35,23 @@ binary is touched; the refusal is pinned by the parser-level removal guard
 mode, no alias. The TUI is a view of the same project scope, reachable only as
 `project tui -f <manifest>`.
 
+### The API group and the document schemas are `veltile.dev/*`
+
+The organisation behind the product was renamed to `veltile`, and the release
+candidate carries the rename into the contract: the manifest API group is
+`veltile.dev/v1alpha1`, and every JSON document schema is `veltile.dev/…`
+(`veltile.dev/validate/v1`, `veltile.dev/plan/v1`, `veltile.dev/status/v1`,
+`veltile.dev/exec/v1`, `veltile.dev/stats/v1`, `veltile.dev/error/v1`).
+Product identifiers that the API group does not namespace keep their names:
+the default manifest file name `bewray.yaml`, the `bewray-p…` Tart registry
+prefix, and the `BEWRAY_*`/`BWRAY_*` build variables. The pre-rename spelling
+(`bewray.dev`, in the manifest and in every schema) is refused without any
+effect and has no alias — pinned by
+`tests/legacy_removed.rs::bewray_dev_api_version_is_refused_without_any_effect`.
+The rename is a breaking change for manifests and tooling written against
+earlier builds (`bewray.dev/*`); it is accepted deliberately before the first
+release, while no manifests in the wild need migration.
+
 ### Claimed profiles
 
 Profiles are matched as a whole (host, architecture, mode, driver) tuple in
@@ -73,10 +90,7 @@ With `-o json`, stdout carries exactly one versioned document:
 data document is itself one document, `veltile.dev/error/v1`, carrying the exit
 code, the failure kind and the message. Documents carry no host paths, no
 secret values, no data-bearing arguments. In the default mode the same facts
-render as terminal rows; nothing else is printed on stdout. The pre-rename
-spelling of the group (`bewray.dev`, in the manifest and in every schema) is
-refused without any effect and has no alias — pinned by
-`tests/legacy_removed.rs::bewray_dev_api_version_is_refused_without_any_effect`.
+render as terminal rows; nothing else is printed on stdout.
 
 ### A static plan
 
@@ -143,6 +157,12 @@ project manifest; there is no transition command and no conversion of legacy
 state — records that predate the attempt binding are refused, not migrated.
 The full/tart profile is bounded by what its driver evidences (verified Tart
 2.42.x, linux/arm64 guests, no host shares, no SSH).
+
+**Breaking by design.** The API group and the document schemas move from
+`bewray.dev/*` to `veltile.dev/*` with this candidate; manifests written
+against earlier builds must update `apiVersion`. Accepted before the first
+release; the product identifiers (`bewray.yaml`, the `bewray-p…` VM prefix,
+the `BEWRAY_*`/`BWRAY_*` variables) do not change.
 
 **Costs accepted.** No live run of any profile exists yet — the support matrix
 states this verbatim for all three profiles; the release notes carry the same
