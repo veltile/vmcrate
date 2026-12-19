@@ -1073,3 +1073,291 @@ print(json.dumps(dict(schema_version=2, name=spec["name"], state="process_unknow
     assert_ne!(new["attempt_id"], old["attempt_id"]);
     assert_eq!(fs::read(&f.overlay).unwrap(), b"overlay-bytes");
 }
+
+/// A status record without `attempt_id` for a machine with a recorded attempt
+/// is refused everywhere, never accepted: `apply` refuses before any effect,
+/// `status` reports the refusal as an unknown binding and exits 1, and `exec`
+/// is refused as a management failure without any provider exec.
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
+fn status_record_without_attempt_id_is_refused_never_accepted() {
+    let f = fixture("r25legacy", &["w"]);
+    set_phase(&f, "w", "ready");
+    fs::write(f.env.tmp.join("fake/state.w"), "running\n").unwrap();
+    let knob = ("FAKE_MICRO_LEGACY_STATUS", "1");
+    let calls = f.env.micro_calls_log();
+    let project = project_json(&f);
+    let before = byte_snapshot(&[&project, &f.conf, &f.overlay, &f.slot.join("disk.json")]);
+
+    let applied = run(
+        &f,
+        &["project", "apply", "-f", f.manifest.to_str().unwrap()],
+        &[knob],
+    );
+    assert_eq!(
+        applied.status.code(),
+        Some(1),
+        "unbound record must refuse apply before any effect: {}",
+        out_str_of(&applied)
+    );
+    assert!(
+        String::from_utf8_lossy(&applied.stderr).contains("no attempt binding"),
+        "{}",
+        out_str_of(&applied)
+    );
+    let after = f.env.micro_calls_log();
+    assert_eq!(
+        after.matches("spawn").count(),
+        calls.matches("spawn").count(),
+        "no spawn may follow an unbound status record"
+    );
+    assert!(
+        !after[calls.len()..].contains("stop --name"),
+        "no stop call may follow an unbound status record"
+    );
+    assert_eq!(
+        byte_snapshot(&[&project, &f.conf, &f.overlay, &f.slot.join("disk.json")]),
+        before,
+        "a refused apply must not mutate the registry"
+    );
+
+    let status = run(
+        &f,
+        &["project", "status", "-f", f.manifest.to_str().unwrap()],
+        &[knob],
+    );
+    assert_eq!(status.status.code(), Some(1), "{}", out_str_of(&status));
+    assert!(
+        String::from_utf8_lossy(&status.stdout).contains("w\tunknown\tready"),
+        "{}",
+        out_str_of(&status)
+    );
+    let status_json = run(
+        &f,
+        &[
+            "project",
+            "status",
+            "-f",
+            f.manifest.to_str().unwrap(),
+            "-o",
+            "json",
+        ],
+        &[knob],
+    );
+    assert_eq!(
+        status_json.status.code(),
+        Some(1),
+        "{}",
+        out_str_of(&status_json)
+    );
+    let report: serde_json::Value = serde_json::from_slice(&status_json.stdout).unwrap();
+    assert_eq!(
+        report["machines"][0]["binding"],
+        "unknown:runtime_observation_failed"
+    );
+    assert!(
+        report["machines"][0]["diagnostics"][0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("no attempt binding"),
+        "{}",
+        report["machines"][0]["diagnostics"]
+    );
+
+    let exec_plain = run(
+        &f,
+        &[
+            "project",
+            "exec",
+            "-f",
+            f.manifest.to_str().unwrap(),
+            "w",
+            "--",
+            "/usr/bin/true",
+        ],
+        &[knob],
+    );
+    assert_eq!(
+        exec_plain.status.code(),
+        Some(200),
+        "a management refusal is 200 without -o json: {}",
+        out_str_of(&exec_plain)
+    );
+    assert!(
+        String::from_utf8_lossy(&exec_plain.stderr).contains("no attempt binding"),
+        "{}",
+        out_str_of(&exec_plain)
+    );
+    let exec_json = run(
+        &f,
+        &[
+            "project",
+            "exec",
+            "-f",
+            f.manifest.to_str().unwrap(),
+            "w",
+            "-o",
+            "json",
+            "--",
+            "/usr/bin/true",
+        ],
+        &[knob],
+    );
+    assert_eq!(
+        exec_json.status.code(),
+        Some(1),
+        "{}",
+        out_str_of(&exec_json)
+    );
+    let document: serde_json::Value = serde_json::from_slice(&exec_json.stdout).unwrap();
+    assert_eq!(document["schema"], "bewray.dev/error/v1");
+    assert_eq!(document["error"]["exit_code"], 1);
+    assert!(
+        !f.env
+            .micro_calls_log()
+            .lines()
+            .any(|line| line.starts_with("exec ")),
+        "no provider exec may happen: {}",
+        f.env.micro_calls_log()
+    );
+}
+
+/// The degenerate case the old compatibility path ACCEPTED: the recorded
+/// attempt id equals the machine's generation, and the provider answers the
+/// bound stop with a legacy receipt (no `attempt_id`). The stop is never
+/// confirmed — the outcome is Uncertain, the machine stays `stopping`, and
+/// the registry is byte-identical.
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
+fn legacy_stop_receipt_never_confirms_an_attempt_equal_to_the_generation() {
+    let f = fixture("r26gen", &["w"]);
+    set_phase(&f, "w", "stopping");
+    let _ = fs::remove_file(f.env.tmp.join("fake/state.w"));
+    let project = project_json(&f);
+    let mut journal: serde_json::Value =
+        serde_json::from_slice(&fs::read(&project).unwrap()).unwrap();
+    let generation = journal["machines"]["w"]["generation"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    journal["machines"]["w"]["attempt_id"] = serde_json::json!(generation);
+    fs::write(&project, serde_json::to_vec_pretty(&journal).unwrap()).unwrap();
+    let binding = f.env.tmp.join("fake/binding.w.json");
+    let mut spec: serde_json::Value = serde_json::from_slice(&fs::read(&binding).unwrap()).unwrap();
+    spec["attempt_id"] = serde_json::json!(generation);
+    fs::write(&binding, spec.to_string()).unwrap();
+
+    let before = fs::read(&project).unwrap();
+    let conf_before = fs::read(&f.conf).unwrap();
+    let out = run(
+        &f,
+        &["project", "stop", "-f", f.manifest.to_str().unwrap()],
+        &[("FAKE_MICRO_STOP_RECEIPT", "legacy")],
+    );
+    assert_eq!(
+        out.status.code(),
+        Some(6),
+        "a receipt without attempt_id must leave the stop unconfirmed: {}",
+        out_str_of(&out)
+    );
+    assert!(
+        String::from_utf8_lossy(&out.stdout).contains("w\tfailed\t6"),
+        "{}",
+        out_str_of(&out)
+    );
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("stop not confirmed"),
+        "{}",
+        out_str_of(&out)
+    );
+    let journal: serde_json::Value = serde_json::from_slice(&fs::read(&project).unwrap()).unwrap();
+    assert_eq!(journal["machines"]["w"]["phase"], "stopping");
+    assert_eq!(
+        fs::read(&project).unwrap(),
+        before,
+        "registry must not change"
+    );
+    assert_eq!(fs::read(&f.conf).unwrap(), conf_before);
+}
+
+/// A status failure after a successful spawn is an unconfirmed start: the
+/// outcome is Uncertain (exit 6) with the machine left in `starting`, never
+/// an Invalid refusal of something that may already be running.
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
+fn post_spawn_status_failure_is_uncertain_not_invalid() {
+    use sha2::Digest as _;
+    let env = setup("r27post");
+    let bundle = env.tmp.join("image");
+    fs::create_dir(&bundle).unwrap();
+    fs::write(bundle.join("vmlinux"), b"kernel").unwrap();
+    fs::write(bundle.join("rootfs.ext4"), b"rootfs").unwrap();
+    let digest = canonical_bundle_digest(&bundle);
+    let manifest = env.tmp.join("r27.yaml");
+    fs::write(
+        &manifest,
+        format!(
+            "apiVersion: bewray.dev/v1alpha1\nkind: Project\nmachines:\n  - name: w\n    mode: micro\n    driver: micro\n    image: ./image\n    imageDigest: {digest}\n"
+        ),
+    )
+    .unwrap();
+    let owner = format!(
+        "p{:x}",
+        sha2::Sha256::digest(
+            manifest
+                .canonicalize()
+                .unwrap()
+                .as_os_str()
+                .as_encoded_bytes()
+        )
+    );
+    let out = env.run(
+        &["project", "apply", "-f", manifest.to_str().unwrap()],
+        &[
+            ("VMCRATE_MICRO_BIN", env.micro_shim.to_str().unwrap()),
+            ("FAKE_MICRO_STATUS_EXIT_AFTER_SPAWN", "1"),
+        ],
+    );
+    assert_eq!(
+        out.status.code(),
+        Some(6),
+        "an unconfirmed start is Uncertain: {}",
+        out_str_of(&out)
+    );
+    assert!(
+        String::from_utf8_lossy(&out.stdout).contains("w\tfailed\t6"),
+        "{}",
+        out_str_of(&out)
+    );
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("apply stopped at 'w' (exit 6)"),
+        "{}",
+        out_str_of(&out)
+    );
+    let journal: serde_json::Value = serde_json::from_slice(
+        &fs::read(
+            env.state_dir()
+                .join("p")
+                .join(&owner[..25])
+                .join("project.json"),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(journal["machines"]["w"]["phase"], "starting");
+    assert!(env.micro_calls_log().contains("spawn"));
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+fn out_str_of(output: &std::process::Output) -> String {
+    format!(
+        "exit={}\n--stdout--\n{}--stderr--\n{}",
+        output
+            .status
+            .code()
+            .map(|code| code.to_string())
+            .unwrap_or_else(|| "signal".into()),
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    )
+}
