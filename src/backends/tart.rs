@@ -941,10 +941,7 @@ mod tests {
             false,
             "macos",
             "no",
-            &[
-                m("~/Dev/proj", "proj", ""),
-                m("~/Dev/docs", "ref", "ro"),
-            ],
+            &[m("~/Dev/proj", "proj", ""), m("~/Dev/docs", "ref", "ro")],
             Path::new("/sync"),
         );
         assert_eq!(
