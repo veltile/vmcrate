@@ -2,195 +2,242 @@
 
 <p align="center"><img src="docs/assets/kraken.png" alt="vmcrate mascot — the kraken" width="160"></p>
 
-**A general-purpose VM orchestrator for development, GUI desktops, and optional isolated agent sessions.** Full-VM tracks are Tart on macOS, vetu on Linux, and Hyper-V on Windows. The microVM runtime is a separate project, `vmicro`, consumed as a pinned binary; this repository does not claim live microVM support. Share selected project directories, deliver secrets separately, and manage repeatable multi-VM projects from the CLI.
+**vmcrate operates declarative VM projects for safe AI agent work.** A project is one
+manifest — `apiVersion: bewray.dev/v1alpha1`, `kind: Project` — listing the machines it
+wants. One command surface drives it:
 
-> [Русская версия](README.ru.md) · [User and operator wiki](wiki/README.md) · [User cases and live verification](USER_CASES.md)
-
-[![Rust](https://img.shields.io/badge/Rust-CLI-orange?logo=rust)](https://www.rust-lang.org/) [![Tart](https://img.shields.io/badge/Tart-macOS%20host-blue?logo=apple)](https://tart.run/) [![Tart guests](https://img.shields.io/badge/Tart%20guests-macOS%20%2B%20Linux-blue)](https://tart.run/) [![vetu](https://img.shields.io/badge/vetu-Linux%20host-yellow?logo=linux)](https://github.com/openai/vetu) [![vetu guests](https://img.shields.io/badge/vetu%20guests-Linux-yellow)](https://github.com/openai/vetu)
-
-## What it does
-
-- Creates, starts, inspects and removes guest VMs from the terminal, including GUI desktop VMs.
-- Keeps GUI desktops, headless development and multi-VM projects as first-class modes; the isolated agent sandbox is opt-in.
-- Lists host-aware sandbox profiles with `vmcrate sandboxes [--json]` and selects one with `create --sandbox NAME`.
-- Shares explicitly allowed host folders; sanitized mounts provide a filtered read-only copy.
-- Keeps secret values out of command arguments and delivers them to guests over SSH/SCP.
-- Runs idempotent provisioning scripts and builds reusable VM images from `Sandboxfile.yaml`.
-- Coordinates related VMs using compose files, dependency ordering, profiles and guest networking.
-- Records application logs and security decisions in an audit log.
-
-## Modes
-
-vmcrate is VM-first: pick the mode that fits the work, and ignore the agent
-features if you do not need them.
-
-```bash
-# Desktop VM with a window
-vmcrate create desk --os macos --gui
-vmcrate start desk
-# Override the saved preference for a one-off headless start
-vmcrate start desk --headless
-
-# Headless development VM
-vmcrate create dev --os linux
-vmcrate start dev
-
-# Native project (Apple Silicon VZ beta; see docs/native-beta.md)
-vmcrate project plan
-vmcrate project apply
-
-# MicroVM runtime: separate vmicro project, consumed as a pinned binary
-
-# Optional isolated agent session (host-mediated broker)
-vmcrate run --kit codex --provider NAME --workspace ~/Dev/proj --name agent-1
+```
+vmcrate project <validate|plan|apply|status|exec|stats|tui|logs|stop|destroy>
 ```
 
-`vmcrate sandboxes` lists backend/guest profiles and their capabilities,
-including GUI. Agent-only commands (`run`, `--policy`, `--kit`, `--skill`,
-`runs`) are additive and never replace normal VM lifecycle, mounts, secrets,
-provisioning or compose workflows. See [workload modes](docs/architecture/workload-modes.md).
+> [Русская версия](README.ru.md) · [User wiki](wiki/README.md) · [Documentation index](docs/README.md)
 
-## Host and guest support
+The release candidate (0.1.0-rc.1) ships this surface only. The earlier imperative
+VM manager and its commands (`create`, `start`, `rm`, `compose`, `run`, `init`, …),
+GUI desktop mode, host mounts, secrets, OAuth, sandboxes, Sandboxfile, and the vetu
+and Hyper-V drivers were removed; release history lives in Git.
 
-Full-VM tracks: Tart (macOS), vetu (Linux), and Hyper-V (Windows). The separate `vmicro` project owns microVM runtime functionality and is consumed as a pinned binary.
+## What a project gives you
 
-| Host | Backend | Guests | GUI | Current limitations and evidence |
-|---|---|---|---|---|
-| macOS 13+ on Apple Silicon | [Tart](https://tart.run) 2.x | macOS, Linux | Yes | Windows guest is not supported. Live-verified here: Ubuntu lifecycle smoke (clone/start/IP/stop/delete). |
-| Linux | [vetu](https://github.com/openai/vetu) | Linux | No (headless-only) | No host directory mounts or Rosetta through vmcrate. Adapter is shim-tested; no live Linux run yet. |
-| Linux with Tart installed | [Tart](https://tart.run) 2.x | macOS, Linux | Yes | Adapter permits selection; Linux/Tart runtime was not live-verified here (shim-tested only). |
-| Windows | [Hyper-V](https://learn.microsoft.com/en-us/virtualization/hyper-v-on-windows/) (`hyperv`) | Windows, Linux | Yes (`vmconnect` Enhanced Session) | Adapter implemented, shim-tested only — no live Windows host yet. `hyperv-windows`/`hyperv-linux` sandbox profiles stay reserved until a live Windows host and the Windows-guest gate land. Host mounts are one-way push-copies at start (`host_mounts = limited`: no live sync, no sync-back, drive-letter sources unsupported); managed peer networking is rejected. |
-| Any host | AVF (`apple` alias), QEMU | — | — | Reserved, not implemented; selection fails closed. |
+- **Declare machines, not scripts.** The manifest names each machine's mode, driver,
+  pinned image, resources and policy. `project apply` starts exactly what the manifest
+  admits, in `dependsOn` order — no implicit replacement, no adoption of foreign VMs.
+- **Deny by default.** A machine can do nothing to the host unless the manifest grants
+  it. `policy.exec: allow` is what enables `project exec`; everything else — host
+  transfer, TTY, guest networking — is denied or refused by this release.
+- **Typed results.** Every command exits with one of ten documented codes and can print
+  one versioned JSON document instead of text.
+- **Static planning.** `project plan` shows what an apply would do without contacting
+  a provider, writing state, or downloading anything.
 
+## Requirements
 
+| Profile | Host | Runtime | Guest |
+|---|---|---|---|
+| `macos/arm64 full/tart` | Apple Silicon Mac | [Tart](https://tart.run) 2.42.x | Linux arm64 |
+| `macos/arm64 micro/micro` | Apple Silicon Mac | pinned `vmicro` binary (Apple Virtualization) | Linux arm64 |
+| `linux/arm64 micro/micro` | arm64 Linux host | pinned `vmicro` binary (Firecracker/KVM) | Linux arm64 |
 
-The Hyper-V adapter is **implemented and shim-tested only**; this is not live proof. No live Windows host run has happened yet. Windows compilation is verified (green MSVC cross-check, hard CI gate), which proves compilation, not behavior. The separate vmicro runtime is consumed as a pinned binary; this repository makes no live microVM claim. Full evidence labels: [support matrix](docs/support-matrix.md).
+Everything else — Windows hosts, x86-64 hosts, `vetu`, Hyper-V, any other mode/driver
+pair — is refused with a typed `unsupported` result (exit 3). Guests are Linux arm64
+only. `mode` and `driver` must be set explicitly on every machine; nothing is defaulted.
 
-Release notes and validation limits: [0.1.0](docs/releases/0.1.0.md). Public versioning starts at 0.1.0; earlier internal candidates were superseded.
+The `micro` driver consumes a separate, pinned `vmicro` binary: point `VMCRATE_MICRO_BIN`
+at it and, optionally, `VMCRATE_MICRO_SHA256` at its expected SHA-256 so every invocation
+is verified before it runs. See the [vmicro contract](docs/micro/contract.md).
 
 ## Install
 
-On macOS, install Tart and the system SSH tools, then build vmcrate:
+Download a release artefact and its checksums from the release page:
+
+- `vmcrate-<version>-aarch64-apple-darwin.tar.gz` — the macOS/arm64 binary
+- `SHA256SUMS` — SHA-256 of every artefact
+- `BUILD-MANIFEST.json` — what was built, from which revisions
+
+The artefacts are produced by `scripts/rc-build.sh` in this repository.
 
 ```bash
-brew install openai/tools/tart
-scripts/install.sh --user
-hash -r
-command -v vmcrate && vmcrate --version      # expect vmcrate 0.1.0
-cmp -s target/release/vmcrate "$(command -v vmcrate)" && echo "byte-identical"
-vmcrate init
+shasum -a 256 -c SHA256SUMS          # must say OK for the tarball
+tar -xzf vmcrate-<version>-aarch64-apple-darwin.tar.gz
+install -m 0755 "vmcrate" /usr/local/bin/vmcrate
+vmcrate --version
 ```
 
-On Linux, install vetu and follow its host setup for `/dev/kvm` access and required capabilities. Install `ssh` and `scp`; `expect` is optional (vmcrate uses OpenSSH askpass natively and uses `expect` only when present). `rsync` is needed for sanitized mounts (which are currently Tart-only). Linux defaults to vetu and Linux guests; set `backend = "vetu"` explicitly only when overriding the host default. See [Vetu installation](https://github.com/openai/vetu/blob/main/INSTALL.md) and the [configuration guide](wiki/configuration-and-troubleshooting.md).
+`/usr/local/bin` stands for any directory on your `PATH`.
 
-## Quick start on macOS/Tart
+## Quickstart — full VM on macOS (Tart)
+
+Save this as `bewray.yaml`:
+
+```yaml
+apiVersion: bewray.dev/v1alpha1
+kind: Project
+machines:
+  - name: dev
+    mode: full
+    driver: tart
+    image: ghcr.io/example/bewray-ubuntu@sha256:04cbad81b6c9f7b5608c8aeecddff57a3a836601169405847dc90f9aa03d6e3f
+    imageDigest: sha256:04cbad81b6c9f7b5608c8aeecddff57a3a836601169405847dc90f9aa03d6e3f
+    resources:
+      cpu: 2
+      memory_mib: 2048
+    policy:
+      exec: { mode: allow }
+```
+
+The image reference must carry the exact digest you admit. `project apply` never
+downloads: pull the image into the local Tart cache yourself first.
 
 ```bash
-vmcrate create dev --os macos --mount ~/Dev/myproject:work
-vmcrate start dev
-vmcrate keyinstall dev
-vmcrate exec dev uname -m
-vmcrate ssh dev
-vmcrate stop dev
-vmcrate rm dev -f
+tart pull ghcr.io/example/bewray-ubuntu@sha256:04cbad81b6c9f7b5608c8aeecddff57a3a836601169405847dc90f9aa03d6e3f
 ```
 
-`exec` treats each trailing command argument literally and preserves its boundary on POSIX guest shells. Use `vmcrate exec dev sh -c 'command with shell syntax'` when shell operators or expansion are intentional. See the [managed SSH transport contract](docs/sandbox/ssh-transport.md).
-
-`create` prints the full VM name (`sandbox-dev`) and the guest mount path: macOS guests see shares under `/Volumes/My Shared Files/<alias>`, Linux guests under `/mnt/shared/<alias>` (mounted by `start`).
-
-For a Linux guest on Tart, use `--os linux`. On a Linux host with vetu, Linux is the only supported guest OS. The first image pull may take several gigabytes.
-
-On a Linux host, create a Linux VM with `vmcrate create dev`, then use the same `start`, `keyinstall`, `exec`, `stop` and `rm` commands. Linux defaults to vetu/Linux; host mounts are unavailable on that backend.
-
-## VM resources and defaults
-
-Set defaults in `~/.config/vmcrate/config.toml`; `vmcrate create` flags override them for one VM:
-
-```toml
-default_os = "macos"
-default_cpu = 4
-default_memory_mb = 4096
-default_disk_gb = 60
-
-[image]
-macos = "ghcr.io/cirruslabs/macos-tahoe-base:latest"
-linux = "ghcr.io/cirruslabs/ubuntu:latest"
-```
-
-The built-in resource defaults are 4 vCPUs, 4096 MiB RAM and 60 GB disk. Guest OS defaults to macOS on Tart and Linux on vetu. Image defaults are selected by guest OS. Override resources per VM with `--cpu`, `--memory` (MiB) and `--disk` (GB), for example:
+Then run the project:
 
 ```bash
-vmcrate create worker --os linux --cpu 8 --memory 8192 --disk 120
+vmcrate project validate bewray.yaml
+vmcrate project plan -f bewray.yaml
+vmcrate project apply -f bewray.yaml
+vmcrate project status -f bewray.yaml
+vmcrate project exec -f bewray.yaml dev -- uname -m
+vmcrate project stats -f bewray.yaml dev
+vmcrate project stop -f bewray.yaml
 ```
 
-CPU and memory are applied at each `start`; disk sizing is requested just after cloning. Tart, Vetu and Hyper-V can grow a cloned disk but cannot shrink it. If the requested size is smaller than the base image disk, vmcrate warns and the guest keeps the base disk size.
+`stop` keeps the machines' disks; `vmcrate project destroy` lists the owned disks and
+`--confirm` removes the stopped ones. To grant the machine outbound network access,
+add `network: { mode: allow }` — the Tart profile only; its guest traffic then rides
+Tart's shared NAT.
 
-The equivalent environment defaults are `VMCRATE_DEFAULT_CPU`, `VMCRATE_DEFAULT_MEMORY_MB`, `VMCRATE_DEFAULT_DISK_GB` and `VMCRATE_DEFAULT_OS`. See the [configuration guide](wiki/configuration-and-troubleshooting.md).
+## Quickstart — microVM (macOS or arm64 Linux)
 
-## Common workflows
+A micro machine runs from a local image bundle — a directory holding `vmlinux` and
+`rootfs.ext4` — pinned by digest. The path is resolved relative to the manifest.
+
+```yaml
+apiVersion: bewray.dev/v1alpha1
+kind: Project
+machines:
+  - name: sandbox
+    mode: micro
+    driver: micro
+    image: images/micro-linux-arm64
+    imageDigest: sha256:04cbad81b6c9f7b5608c8aeecddff57a3a836601169405847dc90f9aa03d6e3f
+    resources:
+      cpu: 1
+      memory_mib: 512
+    policy:
+      exec: { mode: allow }
+```
 
 ```bash
-# Multiple mounts
-vmcrate mount dev add --path ~/Dev/app:work --path ~/Dev/spec:spec:ro
-
-# Secrets: the value is read from stdin
-printf '%s' "$NPM_TOKEN" | vmcrate secret dev set NPM_TOKEN
-vmcrate secret dev push --key NPM_TOKEN
-
-# Provider keys are stored on the host and never passed as arguments
-printf '%s' "$OPENAI_API_KEY" | vmcrate provider set openai-dev --kind openai --model MODEL_ID
-vmcrate provider set local-fixture --kind local --port 8765 --model MODEL_ID
-vmcrate provider list
+vmcrate project validate bewray.yaml
+vmcrate project apply -f bewray.yaml
+vmcrate project exec -f bewray.yaml sandbox -- /path/to/program
 ```
 
-`provider set --kind openai` rejects terminal input and reads a bounded key from piped or redirected stdin. The local Responses option stores no credential and only targets the explicit loopback port. `provider list` never displays key values. See the [provider and run contract](docs/sandbox/run-contract.md).
+A micro machine has no network device; `network: { mode: allow }` is refused for it.
 
-```bash
-# Repeatable guest setup
-vmcrate provision dev --script scripts/bootstrap.sh
+## Commands
 
-# Project VMs and custom image
-vmcrate project plan
-vmcrate project apply
-vmcrate build -f Sandboxfile.yaml
-```
+| Command | Effect |
+|---|---|
+| `vmcrate project validate FILE` | Check the manifest against the schema; no provider, no state. |
+| `vmcrate project plan` | Show the actions a local apply would take. Static by contract. |
+| `vmcrate project apply` | Start the admitted machines in `dependsOn` order. |
+| `vmcrate project status` | Observed state of the project's machines. |
+| `vmcrate project exec MACHINE -- ARGV…` | Run argv inside an admitted guest. No shell interpolation. |
+| `vmcrate project stats MACHINE` | Guest-agent metrics for one machine. |
+| `vmcrate project tui` | Live status and guest-metrics dashboard. |
+| `vmcrate project logs MACHINE` | Bounded tail of one machine's provider log stream. |
+| `vmcrate project stop` | Stop this project's machines; disks are retained. |
+| `vmcrate project destroy` | List owned disks; with `--confirm`, remove stopped ones. |
 
-The full command list is in [the CLI reference](wiki/cli.md); task-based walkthroughs are in [the wiki](wiki/README.md).
+`plan`, `apply`, `status`, `exec`, `stats`, `tui`, `logs`, `stop` and `destroy` take
+`-f FILE` (default `bewray.yaml`). `exec` takes `--timeout N` (seconds, 1–300, default
+30) before `--`. Global flags: `-v`/`-vv` raise stderr log levels, `-q` silences them.
+Every read-only command also accepts `-o human` (explicit text) or `-o json`.
 
-### Monitoring
+## Output: rows or one JSON document
 
-`vmcrate events` searches the structured JSONL stream (`kind=egress` decisions today) with `--kind`, `--grep`, `--since 15m`, `--limit` and `--json`. `vmcrate tui` opens a live dashboard: `q` quit, `r` refresh, `j`/`k` move, `Enter` shows the selected VM's run log, `a` returns to events. Events are destination-scoped, so `--vm` matches the subject text, not a VM name.
+Without `-o json`, commands print tab-separated rows for a terminal: `plan` prints
+`machine<TAB>action` rows, `status` prints `machine<TAB>runtime<TAB>phase` rows,
+`stats` prints `name<TAB>value` lines, `validate` prints one verdict line or one
+`field: code (layer)` line per violation.
 
-## Security model
+With `-o json`, stdout carries exactly one versioned document:
 
-Mounts must be explicitly added and remain under configured `allowed_mount_roots` (default `~/Dev`). System paths and the vmcrate secret store are denied. Secret-looking files are rejected or warned about according to `secret_policy`; sanitized copies exclude configured secret patterns and are read-only. Secret values are not stored in argv or audit logs. See [mounts and security](wiki/mounts-and-security.md) and [secrets](wiki/secrets-and-oauth.md).
+| Document | Produced by |
+|---|---|
+| `bewray.dev/validate/v1` | `validate -o json` |
+| `bewray.dev/plan/v1` | `plan -o json` |
+| `bewray.dev/status/v1` | `status -o json` |
+| `bewray.dev/exec/v1` | `exec -o json` |
+| `bewray.dev/stats/v1` | `stats` (default and `-o json`) |
+| `bewray.dev/error/v1` | any command that fails with `-o json` |
 
-SSH host keys are pinned in `"${VMCRATE_STATE_DIR:-$HOME/.vmcrate}"/ssh_known_hosts` per VM name; changed keys are rejected, and `vmcrate rm` removes the pin. The first connection uses OpenSSH `accept-new`, so it trusts the first key seen. Run guests on a trusted host network.
+## Exit codes
 
-### Host Docker access
+| Code | Meaning |
+|---|---|
+| 0 | Success. For `status`/`stats`: every admitted machine is in a confirmed steady state. |
+| 1 | Invalid spec, unknown machine, or a refusal that happened before any effect. |
+| 2 | Command-line usage error. |
+| 3 | Unsupported: the (host, mode, driver, target) tuple is not a claimed profile. |
+| 4 | Denied by project policy. |
+| 5 | Busy: another cooperating process holds the project lock; nothing happened. |
+| 6 | Timeout or uncertain: an effect may have happened, the outcome is unknown. |
+| 7 | Provider failure reported by the runtime. |
+| 200 | `exec` without `-o json` only: the management plane failed. |
+| other | `exec` only: the guest command's own exit status. |
 
-Linux VMs can opt in to the selected host Docker context with `vmcrate docker enable NAME`; use `vmcrate docker disable NAME` to revoke access. The setting is off by default. The selected Docker context must point to a local Unix socket named `docker.sock`; TCP endpoints and non-Linux guests are rejected. vmcrate forwards that socket over the VM's pinned SSH connection to `/tmp/vmcrate-docker.sock` inside the guest. Set `DOCKER_HOST=unix:///tmp/vmcrate-docker.sock` in the guest to use it; the guest SSH server must allow remote Unix socket forwarding. This grants guest processes the host Docker daemon's authority, which commonly includes root-equivalent control of the host and potential access to host files. Enable it only for guests and workloads you trust. `info` reports whether access is enabled. The forward starts with the VM and is terminated on stop or removal.
+## Resource limits
 
-## State and diagnostics
+Admission enforces 1–8 vCPUs and 256–8192 MiB of RAM per machine, and 8 vCPUs /
+8192 MiB total per project. Omitted values default to 1 vCPU and 512 MiB. The manifest
+fields `profile`, `ttl` and `disk_gb` are refused by this release, as are `routes`
+(no runtime serves them) and every `policy.transfer`/`policy.tty` grant.
 
-Default state is `~/.vmcrate`; set `VMCRATE_STATE_DIR` to change it. `vmcrate doctor --name NAME` performs bounded, read-only backend and operation-journal checks for one VM, plus advisory host hypervisor diagnostics (`host_check` lines: backend binaries, HVF/KVM posture, Hyper-V feature). It reports unfinished intent without deciding whether it is active or interrupted, and does not reconcile or repair operations. `vmcrate info NAME`, `vmcrate logs NAME`, `-v`/`-vv`, and `RUST_LOG` also help diagnose a guest. Security events are in `"${VMCRATE_STATE_DIR:-$HOME/.vmcrate}"/logs/audit.log`. See the [doctor contract](docs/sandbox/recovery-contract.md).
+## Safety model
+
+- Deny by default: a machine without an explicit `policy.exec: { mode: allow }` cannot
+  be entered with `project exec`; `policy.network` is grantable only on the Tart profile.
+- A project owns only the machines it created. Tart VMs are named
+  `bewray-p<project hash>-<machine>`, and no command adopts, stops or deletes anything
+  else — an ordinary VM that happens to match a machine name is never addressed.
+- Project state lives under the vmcrate state directory in a scope keyed by the
+  canonical manifest path. Upgrading from an earlier release leaves all old VMs, disks
+  and state untouched and unadopted; there is no automatic conversion.
+- `plan` writes nothing and contacts no provider; `apply` re-checks the whole admission
+  under the project lock before its first effect, so a manifest that changed between
+  `plan` and `apply` is re-admitted, not assumed.
+
+## Evidence status
+
+| Profile | Evidence |
+|---|---|
+| `macos/arm64 full/tart` | offline end-to-end test with a FAKE tart (`tests/project_tart.rs`); live run through `vmcrate project` on a real VM: NOT verified in this candidate |
+| `macos/arm64 micro/micro` | offline tests with a FAKE vmicro only; live: NOT verified |
+| `linux/arm64 micro/micro` | cross-compiled only, never executed; live: NOT verified |
+| Windows and x86-64 hosts | not claimed by this candidate |
+
+Nothing in this candidate is live-verified yet. Read the labels precisely:
+[support matrix](docs/support-matrix.md), [E2E recipe](docs/e2e.md), and the
+[release notes draft](docs/releases/0.1.0-rc.1.md).
 
 ## Development
 
 ```bash
-cargo test
-VMCRATE_E2E=1 cargo test --test e2e -- --nocapture
-cargo clippy --all-targets -- -D warnings
-cargo fmt --check
+cargo fmt --all -- --check
+cargo clippy --workspace --locked --all-targets --all-features -- -D warnings
+cargo test --workspace --locked --all-targets
+python3 -I scripts/check-docs.py
 ```
 
-SBOM and license release artifacts are generated under `dist/sbom/` via `scripts/check-licenses.sh`.
-The SBOM (CycloneDX 1.5 JSON) and third-party notices are regenerated from the locked
-dependency graph; see `docs/sbom.md` for details and regeneration instructions.
-
-The default suite uses fake hypervisor/SSH tools. The gated E2E test uses real Tart and requires a cached compatible image. See [test coverage](wiki/testing.md) and [live user cases](USER_CASES.md).
+The test suite uses fake provider binaries and temporary state directories only; no
+test starts a real VM. SBOM and third-party licence reports are generated offline by
+`scripts/sbom.py` and `scripts/check-licenses.sh` — see [docs/sbom.md](docs/sbom.md).
 
 ## License
 
-See [LICENSE](LICENSE) if present in this checkout.
+Distributed under MIT OR Apache-2.0, as declared in `Cargo.toml`.

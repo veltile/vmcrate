@@ -1,59 +1,73 @@
 # CLI reference
 
-Run `vmcrate --help` and `vmcrate COMMAND --help` for flags available in the installed version.
+The whole surface is `vmcrate project` plus ten actions. `vmcrate --help` and
+`vmcrate project --help` show what the installed build accepts. Global flags `-v`
+(debug logs on stderr), `-vv` (trace) and `-q` (errors only) go before the
+subcommand. All exit codes are in the [troubleshooting page](troubleshooting.md).
 
-| Command | Purpose |
-|---|---|
-| `init` | Check the selected backend and create the sandbox SSH identity. |
-| `sandboxes [--json]` | List capability-aware sandbox profiles and host availability. |
-| `pull [IMAGE]` | Download a base image into the local cache in advance. |
-| `create NAME [--gui]` (alias `new`) | Clone a guest image and optionally add mounts/resources; `--gui` saves a window preference for later starts. |
-| `start NAME [--gui\|--headless]` | Start a VM using its saved GUI preference, or override it for this start, and wait for an IP. |
-| `run --agent AGENT --workspace PATH --name NAME` | Start an isolated Codex/OpenCode agent session in a private guest workspace. |
-| `run --agent AGENT --workspace PATH --name NAME --plan [--json]` | Resolve and display the run configuration without creating state or starting a VM. |
-| `runs list [--json] [--all]` | List persisted agent runs; `--all` includes archived records. |
-| `runs inspect NAME [--json]` | Inspect one redacted persisted run record. |
-| `runs export NAME --out FILE [--force]` | Write a redacted record with mode 0600; existing files require `--force`. |
-| `runs archive NAME` | Archive a stopped or failed record. |
-| `runs delete NAME [--force]` | Delete only a record; a VM must be absent unless `--force` is used. |
-| `kits list [--json]` / `kits show NAME [--json]` | Inspect the built-in versioned agent kits. |
-| `run --kit NAME --workspace PATH --name NAME` | Start a run using a built-in kit's agent and bundled profile. |
-| `attach NAME` | Attach to a live, vmcrate-owned agent session. |
-| `keyinstall NAME` | Add the host public key to the guest. |
-| `ssh NAME` / `exec NAME COMMAND...` | Interactive login or remote command. |
-| `ip NAME`, `ps`, `info NAME`, `logs NAME` | Inspect guests and logs. |
-| `events [--vm NAME] [--kind KIND] [--grep TEXT] [--since 15m] [--json]` | Search the structured guest/egress event stream. |
-| `tui [--refresh SECONDS] [--vm NAME] [--no-color]` | Interactive dashboard over VMs, events and per-VM logs (`Enter` opens the log, `a` returns). |
-| `doctor --name NAME` | Run bounded, read-only backend and operation-journal checks for one VM. |
-| `stop NAME`, `restart NAME`, `rm NAME [-f]` | Manage VM lifecycle. |
-| `mount NAME add|list|remove` / `sync NAME` | Manage mounts and refresh sanitized copies. |
-| `secret NAME set|setf|list|rm|push|wipe` | Store and deliver secrets. Note the VM name comes before the action. |
-| `oauth NAME login|list|push|logout|wipe` | Host-side OAuth authorization and access-token delivery. |
-| `provider set|list|rm` | Configure host-side provider credentials without sending keys to the guest. |
-| `policy allow|revoke NAME ...` | Manage explicit host-mediated egress grants for an owned agent run. |
-| `docker enable|disable NAME` | Opt a Linux guest into an SSH-forwarded host Docker socket (`enable` grants host-daemon authority). |
-| `provision NAME --script PATH...` | Run idempotent guest setup scripts. |
-| `project validate|plan|apply|status|exec|stats|tui|logs|stop|destroy` | Operate a [native VZ project](../docs/native-beta.md). |
-| `build [-f Sandboxfile.yaml]` | Build a reusable stopped VM image. |
-| `net pair|unpair VM_A VM_B` | Configure guest SSH trust. |
-| `cp SOURCE DEST` | Copy files between host and guest (`VM:path` syntax). |
-| `os list` | Show guest OS images and capabilities for the selected backend. |
+| Action | Syntax | Notes |
+|---|---|---|
+| `validate` | `vmcrate project validate FILE [-o human\|json]` | Read-only schema check. The file is a positional argument. No provider, no state. |
+| `plan` | `vmcrate project plan [-f FILE] [-o human\|json]` | Static: what an apply would do. `-f` defaults to `bewray.yaml`. |
+| `apply` | `vmcrate project apply [-f FILE]` | Start the admitted machines in `dependsOn` order. Never downloads. |
+| `status` | `vmcrate project status [-f FILE] [-o human\|json]` | Observed machine state. Exit 0 only when the project is steady. |
+| `exec` | `vmcrate project exec [-f FILE] MACHINE [--timeout N] [-o human\|json] -- ARGV…` | Run argv in a guest. `--timeout` is 1–300 seconds, default 30. No shell interpolation. |
+| `stats` | `vmcrate project stats [-f FILE] MACHINE [-o human\|json]` | One guest-agent sample. |
+| `tui` | `vmcrate project tui [-f FILE] [--refresh N]` | Live dashboard. `--refresh` is 1–60 seconds, default 3. |
+| `logs` | `vmcrate project logs [-f FILE] MACHINE` | Bounded tail of the machine's provider log stream. |
+| `stop` | `vmcrate project stop [-f FILE] [--force]` | Stop this project's machines; disks are retained. `--force` skips flushing an unresponsive guest — buffered writes can be lost. |
+| `destroy` | `vmcrate project destroy [-f FILE] [--confirm]` | Without `--confirm`: preview of the owned disks. With it: delete the stopped disks. |
 
-Names receive `vm_name_prefix` (default `sandbox-`) unless the calling workflow uses exact project/image names. Check the command's output for the full VM name.
+`-f FILE` defaults to `bewray.yaml` on every action that takes it; `validate` takes
+the path positionally. `FILE` is canonicalized, and the canonical path identifies the
+project: state, lock and VM names all derive from it, so the same manifest reached
+through a different path is the same project.
 
-## VM creation resources
+## Output forms
 
-`vmcrate create NAME` accepts `--cpu N`, `--memory MIB` and `--disk GB`. All values must be positive integers. Flags override global defaults from `~/.config/vmcrate/config.toml` (`default_cpu`, `default_memory_mb`, `default_disk_gb`), whose built-in defaults are 4 vCPUs, 4096 MiB and 60 GB. `--os` overrides `default_os`; `--image` overrides the per-OS image configured under `[image]`. Config values can also be set through matching `VMCRATE_DEFAULT_*` environment variables.
+Without `-o json`, output is tab-separated rows for a terminal:
 
-Use `vmcrate sandboxes` to inspect named profiles. `create --sandbox NAME` selects the profile's backend, guest OS and configured per-OS image; it cannot be combined with `--backend` or `--os`.
-
-```bash
-vmcrate create worker --os linux --cpu 8 --memory 8192 --disk 120
+```text
+# plan (default and -o human): machine<TAB>action
+dev	create
 ```
-### Agent policy
 
-`vmcrate run --policy FILE` loads a schema-version-1 JSON action policy before run side effects. The current run path accepts `http` and `network` rules only; it checks that the selected provider's `POST /v1/responses` host/path is allowed before creating the VM. Network grants remain controlled by `vmcrate policy`. File, command, and MCP rules are declared-only and cause the run to fail. See [Agent action policy](../docs/sandbox/agent-policy.md) for the schema, precedence, and enforcement limits.
+```text
+# status (default): machine<TAB>runtime<TAB>phase
+dev	running	ready
+```
 
-### Built-in skills
+`status -o human` adds a header and the binding/diagnostic columns:
+`MACHINE  PHASE  RUNTIME  BINDING  DIAGNOSTICS`. Empty projects print
+`no machines applied`. `validate` prints `project: valid (N machine(s))` or one
+`field: code (layer)` line per violation. `stats` prints `name<TAB>value` lines.
 
-`vmcrate skills list [--json]` lists the bundled instruction skills; `vmcrate skills show NAME [--json]` shows one entry. Attach distinct skills to a run with repeatable `--skill NAME` (up to eight). `run --plan` includes skill IDs, versions, and tree hashes. Skills are local built-ins with no external fetch. See [Built-in skills](../docs/sandbox/skills.md) for validation, hashing, and trust limits.
+With `-o json`, stdout carries exactly one document — `bewray.dev/validate/v1`,
+`plan/v1`, `status/v1`, `exec/v1`, `stats/v1` — or `bewray.dev/error/v1` when the
+command fails. The documents are redacted: names, states and codes only; no host
+paths, no argument values.
+
+## Plan actions
+
+`plan` rows name what apply would do to each machine:
+
+- `create` — the machine is new to this project.
+- `start` — registered but not running (prepared, pending or stopped).
+- `verify` — registered and possibly running; apply decides from a fresh observation.
+- `finish-destroy` — a destroy was interrupted and needs its final step.
+
+`plan` is static, so `create`/`verify` rows are decisions a provider has not confirmed
+yet; `apply` re-admits them under the project lock before its first effect and refuses
+if the world changed.
+
+## Machine identity
+
+Machine names must be lowercase, at most 24 bytes, and safe as VM names; the names
+`images`, `locks`, `logs`, `receipts`, `reservations` and `terminals` are reserved
+for runtime state and refused. Two machines of one project cannot share a name.
+
+## State and locks
+
+Every mutable command holds the project lock; a second concurrent command exits 5
+(`busy`) without effect. State files live under the vmcrate state directory in the
+project's scope (see [getting started](getting-started.md#where-state-lives)).
