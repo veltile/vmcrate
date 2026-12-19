@@ -188,8 +188,15 @@ case "$cmd" in
       [ -n "$expected_disk" ] && [ "$expected_disk" = "$actual_disk" ] || { echo "resume disk identity mismatch" >&2; exit 1; }
     fi
     echo "${FAKE_MICRO_SPAWN_STATE:-running}" > "$FAKE/state.$name"
+    # marker for FAKE_MICRO_STATUS_EXIT_AFTER_SPAWN: status fails only for a
+    # spawn this fake has already completed (a post-effect provider failure)
+    : > "$FAKE/spawned.$name"
     exit 0 ;;
   status)
+    if [ -n "${FAKE_MICRO_STATUS_EXIT_AFTER_SPAWN:-}" ] && [ -f "$FAKE/spawned.$name" ]; then
+      echo "fake vmicro status failure after spawn" >&2
+      exit "$FAKE_MICRO_STATUS_EXIT_AFTER_SPAWN"
+    fi
     if [ -f "$FAKE/binding.$name.json" ]; then
       status_attempt=$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d.get("attempt_id", d.get("generation", "")))' "$FAKE/binding.$name.json")
       printf '%s %s\n' "$name" "$status_attempt" >> "$FAKE/status-attempts.log"
