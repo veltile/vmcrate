@@ -45,9 +45,9 @@ candidate carries the rename into the contract: the manifest API group is
 Product identifiers that the API group does not namespace keep their names:
 the default manifest file name `bewray.yaml`, the `bewray-p…` Tart registry
 prefix, and the `BEWRAY_*`/`BWRAY_*` build variables. The rename is a
-breaking change for manifests and tooling written against earlier builds
-(the former name `bewray.dev/*`); it is accepted deliberately before the
-first release, while no manifests in the wild need migration.
+breaking change for manifests and tooling written against builds from before
+this candidate, which used the former group name; it is accepted deliberately
+before the first release, while no manifests in the wild need migration.
 
 ### Claimed profiles
 
@@ -155,9 +155,10 @@ state — records that predate the attempt binding are refused, not migrated.
 The full/tart profile is bounded by what its driver evidences (verified Tart
 2.42.x, linux/arm64 guests, no host shares, no SSH).
 
-**Breaking by design.** The API group and the document schemas move from the
-former `bewray.dev/*` to `veltile.dev/*` with this candidate; manifests
-written against earlier builds must update `apiVersion`. Accepted before the
+**Breaking by design.** The API group and the document schemas are
+`veltile.dev/*` with this candidate; manifests written against earlier
+builds, which used the former group name (spelled out in the amendment notes
+of ADR-0012 and ADR-0013), must update `apiVersion`. Accepted before the
 first release; the product identifiers (`bewray.yaml`, the `bewray-p…` VM
 prefix, the `BEWRAY_*`/`BWRAY_*` variables) do not change.
 
