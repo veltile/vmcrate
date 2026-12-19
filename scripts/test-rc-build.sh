@@ -22,8 +22,12 @@ usage() {
 fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
 
 root=$(cd "$(dirname "$0")/.." && pwd -P)
-vmcrate_repo=${VMCRATE_REPO_DEFAULT:-/Users/zvladimir/Dev/Infra/bewray/vmcrate}
-vmicro_repo=${VMICRO_REPO_DEFAULT:-/Users/zvladimir/Dev/Infra/bewray/vmicro}
+# Default checkouts derive from this script's own location: this repository is
+# the parent of scripts/, the vmicro repository its sibling directory. Point
+# the test at other checkouts with VMCRATE_REPO_DEFAULT / VMICRO_REPO_DEFAULT
+# or the --vmcrate / --vmicro flags.
+vmcrate_repo=${VMCRATE_REPO_DEFAULT:-$root}
+vmicro_repo=${VMICRO_REPO_DEFAULT:-$root/../vmicro}
 rc_build=$root/scripts/rc-build.sh
 vmcrate_sha= vmicro_sha=
 while (($#)); do

@@ -9,12 +9,16 @@ exactly the requested clean commit.
 
 ## Build
 
-```sh
-scripts/rc-build.sh \
-  --vmcrate /path/to/vmcrate --vmcrate-sha <40-hex-sha> \
-  --vmicro  /path/to/vmicro  --vmicro-sha  <40-hex-sha> \
-  --out     /path/to/output
-```
+All five arguments are required. `--vmcrate` takes this vmcrate checkout,
+`--vmicro` the vmicro checkout to build, `--vmcrate-sha` and `--vmicro-sha`
+the exact commits to build (full lowercase 40-character commit ids), and
+`--out` the output directory. From the vmcrate root, building the sibling
+vmicro checkout:
+
+    scripts/rc-build.sh \
+      --vmcrate . --vmcrate-sha <40-hex-sha> \
+      --vmicro ../vmicro --vmicro-sha <40-hex-sha> \
+      --out <output-directory>
 
 Both SHAs must be full lowercase 40-character commit ids that resolve in the
 respective repository. For each repository the script:
@@ -22,8 +26,8 @@ respective repository. For each repository the script:
 1. `git worktree add --detach <private temp dir> <sha>`;
 2. verifies `git rev-parse HEAD` equals the requested SHA and that
    `git status --porcelain` is empty;
-3. builds with `SOURCE_DATE_EPOCH=<vmcrate commit time> cargo build
-   --release --locked` inside the worktree;
+3. builds inside the worktree with `SOURCE_DATE_EPOCH` set to the vmcrate
+   commit time and `cargo build --release --locked`;
 4. copies the binary out (`target/release/vmcrate`, `target/release/vmicro`);
 5. removes exactly that temporary worktree again.
 
@@ -33,7 +37,7 @@ The output is
 <out>/bewray-rc-<vmcrate-sha-12>/
   vmcrate
   vmicro
-  vmcrate-<version>-<host-target>.tar.gz   # contains vmcrate and vmicro
+  vmcrate-<version>-<host-target>.tar.gz   # the pair archive, both binaries
   SHA256SUMS
   BUILD-MANIFEST.json
 ```
@@ -143,6 +147,13 @@ builds twice into fresh temporary directories under `target/`, verifies
 `SHA256SUMS`, the manifest pins, the protocol version, sandboxed
 `--version` runs of both binaries, byte-identity of the pair across runs,
 and that no temporary worktree is left in either repository.
+
+The repository paths default to this checkout itself and to its sibling
+`../vmicro`, both derived from the test script's own location (this
+repository is the parent of `scripts/`). To point the test at other
+checkouts, pass `--vmcrate` / `--vmicro` paths on the command line, or set
+the `VMCRATE_REPO_DEFAULT` / `VMICRO_REPO_DEFAULT` environment variables;
+the `--vmcrate-sha` / `--vmicro-sha` arguments are always required.
 
 ## Relation to the older release tooling
 
