@@ -14,7 +14,7 @@
 vmcrate — Rust-CLI (с TUI-панелью) для декларативных VM-проектов. Релиз
 имеет **одну** поверхность: `vmcrate project
 <validate|plan|apply|status|exec|stats|logs|tui|stop|destroy>` поверх
-манифеста `apiVersion: bewray.dev/v1alpha1`, `kind: Project`
+манифеста `apiVersion: veltile.dev/v1alpha1`, `kind: Project`
 ([src/cli.rs:52](src/cli.rs), enum `ProjectAction`). Всё остальное
 (императивный менеджер ВМ, compose-совместимые алиасы, песочный маршрут)
 удалено ещё на уровне парсера аргументов — гвард: [tests/legacy_removed.rs](tests/legacy_removed.rs).
@@ -66,7 +66,7 @@ src/main.rs            — тонкий бинарник: разбор, дисп
   одном месте ([src/main.rs:19-28](src/main.rs)). Две ветви: скрытый
   network-holder подкомандой **до построения любого контекста**
   ([src/main.rs:32-35](src/main.rs); идентификатор — `HOLDER_SUBCOMMAND`,
-  [src/backends/tart.rs:811](src/backends/tart.rs)) и `project`, который
+  [src/backends/tart.rs:874](src/backends/tart.rs)) и `project`, который
   строит read-only контекст (`Ctx::from_env_read_only`,
   [src/ctx.rs:21-25](src/ctx.rs)) и один раз фиксирует локаль
   ([src/i18n.rs](src/i18n.rs), `init`).
@@ -74,23 +74,23 @@ src/main.rs            — тонкий бинарник: разбор, дисп
   становятся текстом `--help`. Surface-тест на уровне парсера лежит рядом:
   [src/cli.rs:167](src/cli.rs).
 - [src/commands/project.rs](src/commands/project.rs) — диспетчер семейства
-  ([src/commands/project.rs:135-146](src/commands/project.rs)); здесь же
+  ([src/commands/project.rs:148-159](src/commands/project.rs)); здесь же
   `validate` и `report_failure` — граница контрактных кодов: с `-o json`
-  неудача без документа это ровно один `bewray.dev/error/v1`
-  ([src/commands/project.rs:103-114](src/commands/project.rs)).
+  неудача без документа это ровно один `veltile.dev/error/v1`
+  ([src/commands/project.rs:106-117](src/commands/project.rs)).
 - [src/commands/project/lifecycle.rs](src/commands/project/lifecycle.rs) —
   декларативный жизненный цикл: допуск машины (`decide_machine`,
   [551](src/commands/project/lifecycle.rs)), статичный план
-  (`static_plan`, [2052](src/commands/project/lifecycle.rs)), apply/stop/destroy
-  ([1005](src/commands/project/lifecycle.rs), [1380](src/commands/project/lifecycle.rs),
-  [1494](src/commands/project/lifecycle.rs)), наблюдение и status
-  ([1733](src/commands/project/lifecycle.rs)), exec/stats/logs
-  ([1846](src/commands/project/lifecycle.rs), [1881](src/commands/project/lifecycle.rs),
-  [1934](src/commands/project/lifecycle.rs)).
+  (`static_plan`, [2081](src/commands/project/lifecycle.rs)), apply/stop/destroy
+  ([1022](src/commands/project/lifecycle.rs), [1406](src/commands/project/lifecycle.rs),
+  [1523](src/commands/project/lifecycle.rs)), наблюдение и status
+  ([1762](src/commands/project/lifecycle.rs)), exec/stats/logs
+  ([1875](src/commands/project/lifecycle.rs), [1910](src/commands/project/lifecycle.rs),
+  [1963](src/commands/project/lifecycle.rs)).
 - [src/commands/project/lifecycle/tart.rs](src/commands/project/lifecycle/tart.rs) —
   ветка полного профиля: собственная запись машины `instance.conf`,
   производное имя в реестре Tart, идентичность процесса в ядре, бюджеты фаз
-  ([19-34](src/commands/project/lifecycle/tart.rs)).
+  ([20-39](src/commands/project/lifecycle/tart.rs)).
 - [src/commands/project/format.rs](src/commands/project/format.rs) — рендеры:
   одна и та же наблюдаемая фактура кормит строки, таблицу и JSON;
   `StatusFacts::is_steady` определяет единственные два «устойчивых» состояния
@@ -100,7 +100,7 @@ src/main.rs            — тонкий бинарник: разбор, дисп
   `project tui -f <манифест>` ([src/commands/tui.rs:320-325](src/commands/tui.rs)).
   Превью реестра рисуется до любых обращений к провайдеру, число проб и
   размер чтения ограничены
-  ([src/commands/project/lifecycle.rs:2174-2215](src/commands/project/lifecycle.rs)).
+  ([src/commands/project/lifecycle.rs:2211-2252](src/commands/project/lifecycle.rs)).
 - [src/commands/remote.rs](src/commands/remote.rs) — `project exec` micro-ветки:
   один монотонный `Deadline` на всю команду, зарезервированные коды 126–130
   отображаются в именованные отказы
@@ -155,24 +155,24 @@ transfer/tty, `routes` — отказ с типизированной причи
   Внутри: реестр `project.json` (0600, атомарно,
   [442-448](src/commands/project/lifecycle.rs)), слот Тарт-машины
   `<state>/full/<масшин>/` с `instance.conf`/`runtime.json`/`holder.conf`/`tart.log`
-  ([src/commands/project/lifecycle/tart.rs:19-22](src/commands/project/lifecycle/tart.rs)),
+  ([src/commands/project/lifecycle/tart.rs:20-27](src/commands/project/lifecycle/tart.rs)),
   слот micro `<state>/micro/<имя>/` с `instance.conf`, `rpc.sock`, `disk.json`
   ([src/backends/micro.rs:131-137](src/backends/micro.rs)), журналы в
   `logs/`.
 - **Привязка записи**: Tарт-запись адресуется только при совпадении
   `OWNER_RUN_ID` и `GENERATION` с проектом и совпадении `TART_NAME` с
   производным именем `bewray-p<16-hex>-<машина>` — иначе отказ, никогда не
-  усыновление ([src/commands/project/lifecycle/tart.rs:104-130](src/commands/project/lifecycle/tart.rs),
-  [src/backends/tart.rs:446-462](src/backends/tart.rs)). Хранящиеся
+  усыновление ([src/commands/project/lifecycle/tart.rs:146-172](src/commands/project/lifecycle/tart.rs),
+  [src/backends/tart.rs:449-465](src/backends/tart.rs)). Хранящиеся
   `generation`/`attempt_id` обязаны быть 32 hex — записи без валидной попытки
   не конвертируются, а отказывают
   ([src/commands/project/lifecycle.rs:428-439](src/commands/project/lifecycle.rs)).
 - **Идентичность в ядре**: живая Тарт-машина — это процесс `tart run`,
   опознаваемый парой pid + время старта процесса (`ProcessIdentity`) —
   переиспользованный pid не пройдёт
-  ([src/backends/tart.rs:374-441](src/backends/tart.rs)); расхождение ядра и
+  ([src/backends/tart.rs:377-444](src/backends/tart.rs)); расхождение ядра и
   реестра провайдера — ошибка, а не догадка
-  ([src/commands/project/lifecycle/tart.rs:145-176](src/commands/project/lifecycle/tart.rs)).
+  ([src/commands/project/lifecycle/tart.rs:187-218](src/commands/project/lifecycle/tart.rs)).
 - **Права**: корень состояния 0700 и проверяется при каждом открытии
   ([src/state.rs:184-202](src/state.rs), [373-401](src/state.rs)); записи —
   0600 через атомарную запись с `O_NOFOLLOW`-временником, fsync файла и
@@ -198,13 +198,13 @@ transfer/tty, `routes` — отказ с типизированной причи
   ([268-383](src/backends/mod.rs)).
 - [src/backends/tart.rs](src/backends/tart.rs) — драйвер полной ВМ: отказ на
   любом Tart ≠ 2.42.x до первого эффекта (`verified_tart`,
-  [505-528](src/backends/tart.rs)); листинг только `--format json` (текстовый
-  локализован, [530-556](src/backends/tart.rs)); `pinned_image_cached` — apply
-  никогда не скачивает ([561-565](src/backends/tart.rs)); клон с отказом на
-  существующее имя ([584-610](src/backends/tart.rs)); отдельные запуски
-  возвращают идентичность ребёнка ([625-643](src/backends/tart.rs)); гостевой
+  [508-531](src/backends/tart.rs)); листинг только `--format json` (текстовый
+  локализован, [533-559](src/backends/tart.rs)); `pinned_image_cached` — apply
+  никогда не скачивает ([564-568](src/backends/tart.rs)); клон с отказом на
+  существующее имя ([587-613](src/backends/tart.rs)); отдельные запуски
+  возвращают идентичность ребёнка ([628-646](src/backends/tart.rs)); гостевой
   доступ — агент гостя через ограниченный exec
-  ([765-783](src/backends/tart.rs)).
+  ([816-834](src/backends/tart.rs)).
 - [src/backends/micro.rs](src/backends/micro.rs) — адаптер vmicro: спецификация
   запуска только на stdin ([11-13](src/backends/micro.rs)); дайджест бинарника
   сверяется с `VMCRATE_MICRO_SHA256` до вызова
@@ -212,14 +212,14 @@ transfer/tty, `routes` — отказ с типизированной причи
   обязан заявить контракт проекта — generation-bound spawn, project-flush и
   хелперы process_identity/disk_id/intent
   ([840-888](src/backends/micro.rs)); остановка по связке требует чека по
-  generation **и** attempt ([1204-1253](src/backends/micro.rs)).
+  generation **и** attempt ([1144-1193](src/backends/micro.rs)).
 - [src/isolated_network.rs](src/isolated_network.rs) — сеть «запрет по
   умолчанию»: единственное сетевое присоединение машины — гостевой конец
   датаграммной пары через `--net-fd`; хост-конец держит и осушает отдельный
   процесс-holder, у которого нет ни пересылок, ни NAT, ни DNS, ни fallback
   ([1-5](src/isolated_network.rs), [57-117](src/isolated_network.rs)).
   Явный `network: allow` едет на общем NAT Тарта
-  ([src/backends/tart.rs:692-711](src/backends/tart.rs)); у micro-профилей
+  ([src/backends/tart.rs:720-752](src/backends/tart.rs)); у micro-профилей
   сетевого устройства нет, и грант отказывается на допуске
   ([src/commands/project/lifecycle.rs:591-597](src/commands/project/lifecycle.rs)).
 - [src/guest_transport.rs](src/guest_transport.rs) — трейт ограниченного
@@ -270,11 +270,11 @@ closed), [src/platform.rs](src/platform.rs), [src/i18n.rs](src/i18n.rs)
 1. Вариант/поле в `ProjectAction` — [src/cli.rs](src/cli.rs); док-коммент
    станет текстом `--help`.
 2. Развилка в `commands::project::dispatch`
-   ([src/commands/project.rs:135-146](src/commands/project.rs)) и в
-   `lifecycle::run` ([src/commands/project/lifecycle.rs:1960](src/commands/project/lifecycle.rs)).
+   ([src/commands/project.rs:148-159](src/commands/project.rs)) и в
+   `lifecycle::run` ([src/commands/project/lifecycle.rs:1989](src/commands/project/lifecycle.rs)).
 3. Решить, участвует ли действие в `-o json` (`json_requested`,
    [src/commands/project.rs:82-95](src/commands/project.rs)); если да — один
-   версионированный документ и `bewray.dev/error/v1` при неудаче.
+   версионированный документ и `veltile.dev/error/v1` при неудаче.
 4. Золотые тесты и снапшоты — [tests/project_cli_ux.rs](tests/project_cli_ux.rs)
    и [tests/project_cli_ux_snapshots/](tests/project_cli_ux_snapshots).
 
@@ -283,10 +283,10 @@ closed), [src/platform.rs](src/platform.rs), [src/i18n.rs](src/i18n.rs)
 Документы собираются на месте через `serde_json::json!`: validate
 ([src/commands/project.rs:28-36](src/commands/project.rs),
 [62-67](src/commands/project.rs)), plan
-([src/commands/project/lifecycle.rs:1634-1646](src/commands/project/lifecycle.rs)),
+([src/commands/project/lifecycle.rs:1663-1675](src/commands/project/lifecycle.rs)),
 status ([src/commands/project/format.rs:70-101](src/commands/project/format.rs)),
-exec ([src/commands/project/lifecycle.rs:1858-1867](src/commands/project/lifecycle.rs)),
-stats ([1917-1922](src/commands/project/lifecycle.rs)), ошибка
+exec ([src/commands/project/lifecycle.rs:1887-1896](src/commands/project/lifecycle.rs)),
+stats ([1946-1951](src/commands/project/lifecycle.rs)), ошибка
 ([src/application/exit.rs:182-192](src/application/exit.rs)).
 Правила: поле не раскрывает хост-пути, значения секретов или «сырые»
 структуры; обнови золотой тест/снапшот; потребители документов описаны в
@@ -323,11 +323,11 @@ stats ([1917-1922](src/commands/project/lifecycle.rs)), ошибка
   `FAKE_MICRO_MUTATE_ON_STATUS`.
 - **Изоляция**: `Env::run` выставляет собственные `HOME`,
   `XDG_CONFIG_HOME`, `VMCRATE_STATE_DIR`, `VMCRATE_TART_BIN`,
-  `VMCRATE_FAKE_DIR` на каждый вызов ([365-399](tests/common/mod.rs)).
+  `VMCRATE_FAKE_DIR` на каждый вызов ([372-406](tests/common/mod.rs)).
   Корень кладётся под `$HOME`, а не в системный temp: macOS режет путь
   AF_UNIX-сокета на ~104 байта, а путь `rpc.sock` входит в этот лимит.
 - **Рецепт дайджеста бандла** — `canonical_bundle_digest`
-  ([505-515](tests/common/mod.rs)).
+  ([512-522](tests/common/mod.rs)).
 - Что где лежит: [tests/legacy_removed.rs](tests/legacy_removed.rs) (гвард
   удаления), [tests/cli.rs](tests/cli.rs) (поверхность через шимы),
   [tests/project_cli_ux.rs](tests/project_cli_ux.rs) (золотые случаи, коды
@@ -371,7 +371,7 @@ python3 -I scripts/check-docs.py
   `deny_unknown_fields` и отказывает незнакомые ключи: реестр проекта
   ([src/commands/project/lifecycle.rs:34-90](src/commands/project/lifecycle.rs)),
   запись идентичности процесса и конфиг holder'а
-  ([src/backends/tart.rs:372-377](src/backends/tart.rs),
+  ([src/backends/tart.rs:375-380](src/backends/tart.rs),
   [src/isolated_network.rs:199-209](src/isolated_network.rs)); манифест
   проверяет строгий рукописный декодер
   ([src/project.rs:153-192](src/project.rs)).
@@ -435,7 +435,7 @@ python3 -I scripts/check-docs.py
 5. **Ограниченные операции как идиома**: дедлайны передаются параметром и не
    продлеваются (`ProbeBudget`, `Deadline`, `wait_for_starting_guest` —
    «отложенный ответ не перезапускает бюджет»,
-   [src/commands/project/lifecycle.rs:912-972](src/commands/project/lifecycle.rs)).
+   [src/commands/project/lifecycle.rs:929-989](src/commands/project/lifecycle.rs)).
 
 Удачной прогулки. Почти у каждого файла есть `//!`-комментарий в первой
 строке — compiler и `cargo doc` покажут их разом.

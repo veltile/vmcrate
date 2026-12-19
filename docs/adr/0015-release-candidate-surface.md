@@ -27,7 +27,7 @@ native beta (ADR-0013) plus the full/tart profile.
 
 The rc ships exactly one product surface: `vmcrate project
 <validate|plan|apply|status|exec|stats|logs|tui|stop|destroy>` over a
-versioned manifest (`apiVersion: bewray.dev/v1alpha1`, `kind: Project`,
+versioned manifest (`apiVersion: veltile.dev/v1alpha1`, `kind: Project`,
 [ADR-0012](0012-project-config-schema.md)). Every other subcommand is refused
 by the argument parser before any state directory, log file or provider
 binary is touched; the refusal is pinned by the parser-level removal guard
@@ -68,12 +68,15 @@ management code. Failure kinds travel inside the error value and survive
 ### The JSON documents
 
 With `-o json`, stdout carries exactly one versioned document:
-`bewray.dev/validate/v1`, `bewray.dev/plan/v1`, `bewray.dev/status/v1`,
-`bewray.dev/exec/v1`, `bewray.dev/stats/v1` — and a failure that produces no
-data document is itself one document, `bewray.dev/error/v1`, carrying the exit
+`veltile.dev/validate/v1`, `veltile.dev/plan/v1`, `veltile.dev/status/v1`,
+`veltile.dev/exec/v1`, `veltile.dev/stats/v1` — and a failure that produces no
+data document is itself one document, `veltile.dev/error/v1`, carrying the exit
 code, the failure kind and the message. Documents carry no host paths, no
 secret values, no data-bearing arguments. In the default mode the same facts
-render as terminal rows; nothing else is printed on stdout.
+render as terminal rows; nothing else is printed on stdout. The pre-rename
+spelling of the group (`bewray.dev`, in the manifest and in every schema) is
+refused without any effect and has no alias — pinned by
+`tests/legacy_removed.rs::bewray_dev_api_version_is_refused_without_any_effect`.
 
 ### A static plan
 

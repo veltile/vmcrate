@@ -14,7 +14,7 @@ committed.
 
 - The product surface is exactly `vmcrate project
   <validate|plan|apply|status|exec|stats|logs|tui|stop|destroy>` over a
-  `bewray.dev/v1alpha1` / `kind: Project` manifest. Do not document or add any
+  `veltile.dev/v1alpha1` / `kind: Project` manifest. Do not document or add any
   other command; removed subcommands are refused at the parser level and are
   pinned there ([tests/legacy_removed.rs](tests/legacy_removed.rs)).
 - Fail closed: an unknown or unconfirmable state is a refusal, never a guess.
@@ -52,11 +52,21 @@ Run all of it before every commit and paste the real results in your change
 description:
 
 ```sh
+set -o pipefail
 cargo fmt --all -- --check
 cargo clippy --workspace --locked --all-targets --all-features -- -D warnings
-cargo test --workspace --locked --all-targets --no-fail-fast
+cargo test --workspace --locked --all-targets --no-fail-fast 2>&1 | tee test-log.txt
+python3 -I scripts/check-test-inventory.py tests/inventory.txt < test-log.txt
+cargo check --locked --all-targets --target x86_64-pc-windows-msvc
 python3 -I scripts/check-docs.py
 ```
+
+This is the CI gate, lane for lane. The test-inventory check
+([tests/inventory.txt](tests/inventory.txt)) fails on a missing suite, a suite
+that selected zero tests or a suite that is not registered — register a new
+test file there in the same change. The last `cargo check` cross-checks the
+whole tree for Windows (target from `rustup target add x86_64-pc-windows-msvc`)
+so Unix-only code cannot leak into a shared path. `test-log.txt` is ignored.
 
 A change is not accepted with a red gate — any red item blocks the commit.
 `cargo update` is not part of the flow; dependencies change only through an

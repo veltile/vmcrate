@@ -5,7 +5,7 @@
 vmcrate is a Rust CLI (with a TUI dashboard) that operates declarative VM
 projects: one product surface, `vmcrate project
 <validate|plan|apply|status|exec|stats|logs|tui|stop|destroy>`, over a
-`bewray.dev/v1alpha1` / `kind: Project` manifest. The claimed profiles and
+`veltile.dev/v1alpha1` / `kind: Project` manifest. The claimed profiles and
 their evidence are in `docs/support-matrix.md`; nothing is supported beyond
 what that matrix records. Its sibling repository `../vmicro` hosts the
 micro-VM runner; the `micro` driver shells out to a pinned `vmicro` binary,
@@ -43,11 +43,18 @@ as described in `docs/micro/contract.md`.
 ## Required gate before any commit
 
 ```sh
+set -o pipefail
 cargo fmt --all -- --check
 cargo clippy --workspace --locked --all-targets --all-features -- -D warnings
-cargo test --workspace --locked --all-targets --no-fail-fast
+cargo test --workspace --locked --all-targets --no-fail-fast 2>&1 | tee test-log.txt
+python3 -I scripts/check-test-inventory.py tests/inventory.txt < test-log.txt
+cargo check --locked --all-targets --target x86_64-pc-windows-msvc
 python3 -I scripts/check-docs.py
 ```
+
+The cross-check needs the `x86_64-pc-windows-msvc` target (`rustup target add
+x86_64-pc-windows-msvc`); it is what catches Unix-only code leaking into a
+shared path, so it is part of the gate and not optional.
 
 Never commit with a red gate. Executors report exactly what they ran.
 

@@ -5,6 +5,10 @@ Status: accepted; the loader and the declarative lifecycle have landed
 negative tests in `docs/project-schema.md`). The rc admits a narrower subset
 than the schema — `profile`, `ttl`, `disk_gb`, non-agent readiness, transfer/
 tty and `routes` are refused at admission (ADR-0015).
+Amendment (release candidate): the API group was renamed — the manifest is
+`apiVersion: veltile.dev/v1alpha1` and every output document is
+`veltile.dev/<kind>/v1`; `bewray.dev` is refused without an alias. The
+`bewray.dev` spelling below is historical.
 
 ## Context
 
