@@ -14,6 +14,7 @@ use std::fs;
 use std::io::Write as _;
 use std::path::PathBuf;
 use std::process::Command;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 /// A representative set of removed subcommands (the task's list): imperative
 /// lifecycle, run/attach, guest access, delegation, compose, inventory,
@@ -55,15 +56,18 @@ const REMOVED: &[&[&str]] = &[
 
 struct Fixture(PathBuf);
 
+/// The four tests here run concurrently and the wall clock is not unique
+/// enough for their names (macOS can hand out the same nanosecond twice),
+/// so a process-wide serial keeps every fixture of this process distinct;
+/// the pid keeps processes apart.
+static FIXTURE_SERIAL: AtomicU32 = AtomicU32::new(0);
+
 impl Fixture {
     fn new(with_existing_state: bool) -> Self {
         let path = std::env::temp_dir().join(format!(
             "bw-legacy-removed-{}-{}",
             std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos(),
+            FIXTURE_SERIAL.fetch_add(1, Ordering::Relaxed),
         ));
         fs::create_dir_all(path.join("home")).unwrap();
         if with_existing_state {
