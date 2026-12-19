@@ -16,7 +16,9 @@ import zipfile
 import zlib
 from pathlib import Path
 
-REPOSITORY = "bewray/vmicro"
+REPOSITORY = "veltile/vmicro"
+# The numeric GitHub repository ID does not change when the organisation is
+# renamed (bewray -> veltile): 1494298072 still identifies the same upstream.
 REPOSITORY_ID = 1494298072
 WORKFLOW = ".github/workflows/kernel.yml"
 ARTIFACT = "kernel-arm64"

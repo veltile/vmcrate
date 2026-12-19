@@ -39,7 +39,7 @@ def verify_checkout(root, repository, expected):
     require(root == root.resolve(strict=True) and root.is_dir(), f"{repository} must be a real path")
     require(git(root, "rev-parse", "--show-toplevel").rstrip(b"\n") == os.fsencode(root),
             f"{repository} is not the exact checkout root")
-    origin = f"https://github.com/bewray/{repository}.git".encode()
+    origin = f"https://github.com/veltile/{repository}.git".encode()
     require(git(root, "config", "--local", "--get-all", "remote.origin.url").splitlines() == [origin],
             f"{repository} does not name the expected upstream HTTPS origin")
     require(git(root, "rev-parse", "--verify", "HEAD^{commit}").strip() == expected.encode(),
@@ -102,7 +102,7 @@ def preflight(args):
     verified = json.loads(result.stdout)
     require(isinstance(verified, dict), "invalid kernel verifier receipt")
     expected = {
-        "schema_version": 1, "repository": "bewray/vmicro", "repository_id": 1494298072,
+        "schema_version": 1, "repository": "veltile/vmicro", "repository_id": 1494298072,
         "workflow": ".github/workflows/kernel.yml", "source": "authenticated-github-api",
         "run_id": int(args.kernel_run), "run_attempt": int(args.kernel_attempt),
         "head": args.kernel_head, "artifact_id": int(args.artifact_id),

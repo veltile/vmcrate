@@ -36,14 +36,14 @@ class KernelSource(unittest.TestCase):
             "import pathlib, sys\n"
             "if sys.argv[1:6] != ['api', '--hostname', 'github.com', '--method', 'GET']:\n"
             "    raise SystemExit(90)\n"
-            "names = {'repos/bewray/vmicro/actions/runs/1/attempts/1':'attempt',\n"
-            "         'repos/bewray/vmicro/actions/runs/1':'run',\n"
-            "         'repos/bewray/vmicro/actions/artifacts/2':'artifact'}\n"
+        "names = {'repos/veltile/vmicro/actions/runs/1/attempts/1':'attempt',\n"
+        "         'repos/veltile/vmicro/actions/runs/1':'run',\n"
+        "         'repos/veltile/vmicro/actions/artifacts/2':'artifact'}\n"
             "with (pathlib.Path(__file__).parent / names[sys.argv[6]]).open('rb') as stream:\n"
             "    sys.stdout.buffer.write(stream.read())\n"
         )
         fixture.chmod(0o700)
-        self.repository = {"full_name": "bewray/vmicro", "id": REPO_ID}
+        self.repository = {"full_name": "veltile/vmicro", "id": REPO_ID}
         self.run = {
             "id": 1, "run_attempt": 1, "path": ".github/workflows/kernel.yml",
             "head_sha": HEAD, "status": "completed", "conclusion": "success",
@@ -105,7 +105,7 @@ class KernelSource(unittest.TestCase):
         self.assertEqual(before, sorted(self.root.iterdir()))
         self.assertEqual({
             "schema_version": 1, "source": "authenticated-github-api",
-            "repository": "bewray/vmicro", "repository_id": REPO_ID,
+            "repository": "veltile/vmicro", "repository_id": REPO_ID,
             "workflow": ".github/workflows/kernel.yml", "run_id": 1,
             "run_attempt": 1, "head": HEAD, "artifact_id": 2,
             "artifact_name": "kernel-arm64", "archive_sha256": self.archive_hash,
