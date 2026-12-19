@@ -8,7 +8,9 @@ mod common;
 
 use common::{Env, assert_success, out_str, setup};
 use std::fs;
-use std::process::{Command, Output, Stdio};
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+use std::process::Stdio;
+use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU32, Ordering};
 
 fn manifest(env: &Env, body: &str) -> String {
@@ -85,6 +87,7 @@ fn one_machine(env: &Env) -> String {
 /// Run vmcrate in the test environment with a stdout nobody reads: the read
 /// end of the pipe is closed before the process starts, so every write
 /// fails with EPIPE.
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 fn run_with_closed_stdout(env: &Env, args: &[&str], vars: &[(&str, &str)]) -> Output {
     use std::os::fd::FromRawFd as _;
     let mut fds = [0; 2];
