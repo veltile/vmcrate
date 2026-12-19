@@ -47,8 +47,8 @@ machines:
   - name: dev
     mode: full
     driver: tart
-    image: ghcr.io/example/bewray-ubuntu@sha256:<64 hex>
-    imageDigest: sha256:<64 hex>
+    image: ghcr.io/cirruslabs/ubuntu
+    imageDigest: sha256:9e9d40768b0ebc54a2f63077bfd248c69c9f9bf0246539aa3d8668f5d0b35723
     resources:
       cpu: 2
       memory_mib: 2048
@@ -56,10 +56,12 @@ machines:
       exec: { mode: allow }
 ```
 
-Put the pinned image into the local Tart cache — `apply` never downloads:
+The repository name carries no tag; the `imageDigest` is the pin, and it must be the
+digest you actually admit. Put the pinned reference into the local Tart cache —
+`apply` never downloads:
 
 ```bash
-tart pull ghcr.io/example/bewray-ubuntu@sha256:<64 hex>
+tart pull ghcr.io/cirruslabs/ubuntu@sha256:9e9d40768b0ebc54a2f63077bfd248c69c9f9bf0246539aa3d8668f5d0b35723
 ```
 
 Run it:
