@@ -1,50 +1,91 @@
-# Install and first sandbox
+# Getting started
 
 ## Requirements
 
-- macOS 13+ on Apple Silicon with Tart 2.x, or a Linux host with vetu.
-- `ssh`, `scp` and `expect`; macOS provides these tools. Linux users install them through their distribution. `rsync` is required for sanitized mounts.
-- For vetu, follow its Linux host setup for `/dev/kvm` access and required capabilities. vmcrate does not change host permissions or capabilities.
-- A guest image compatible with the selected backend.
+One claimed profile per host — everything else is refused with exit 3
+([support matrix](../docs/support-matrix.md)):
 
-## Install from source
+- `macos/arm64 full/tart` — an Apple Silicon Mac with [Tart](https://tart.run) 2.42.x
+  installed.
+- `macos/arm64 micro/micro` — an Apple Silicon Mac with the pinned `vmicro` binary
+  (Apple Virtualization backend).
+- `linux/arm64 micro/micro` — an arm64 Linux host with the pinned `vmicro` binary
+  (Firecracker/KVM backend).
 
-```bash
-scripts/install.sh --user
-vmcrate init
-```
+Guests are Linux arm64 only. The `micro` driver shells out to a separate, pinned
+`vmicro` binary — see the [vmicro contract](../docs/micro/contract.md) for the
+`VMCRATE_MICRO_BIN` / `VMCRATE_MICRO_SHA256` verification model.
 
-The installer builds and places the executable in `~/.local/bin`. Ensure that directory is on `PATH`.
+## Install
 
-## First VM on macOS/Tart
-
-```bash
-vmcrate create dev --os macos --mount ~/Dev/myproject:work
-vmcrate start dev
-vmcrate keyinstall dev
-vmcrate exec dev uname -m
-vmcrate ssh dev
-vmcrate stop dev
-vmcrate rm dev -f
-```
-
-Set `allowed_mount_roots` in config to include the project directory. The default is `~/Dev`. For a Linux guest use `--os linux`; the configured Linux image is selected by default.
-
-## First VM on Linux/vetu
-
-Linux hosts default to vetu and Linux guests. The selected guest image must be supported by the host architecture and vetu. Vetu does not support host mounts, GUI or Rosetta through vmcrate.
+Install from a release artefact (`vmcrate-<version>-aarch64-apple-darwin.tar.gz`
+plus `SHA256SUMS` and `BUILD-MANIFEST.json`, produced by `scripts/rc-build.sh`):
 
 ```bash
-vmcrate create dev --os linux
-vmcrate start dev
-vmcrate keyinstall dev
-vmcrate exec dev uname -m
-vmcrate stop dev
-vmcrate rm dev -f
+shasum -a 256 -c SHA256SUMS
+tar -xzf vmcrate-<version>-aarch64-apple-darwin.tar.gz
+install -m 0755 "vmcrate" /usr/local/bin/vmcrate
+vmcrate --version
 ```
 
-## Lifecycle reminders
+Or build from a checkout:
 
-`start` waits for a DHCP IP. SSH startup can lag behind DHCP, so password SSH operations wait for port 22 before connecting. `keyinstall` is needed once per guest. `exec` and interactive `ssh` then use the sandbox key.
+```bash
+cargo build --workspace --locked --release
+# binary at target/release/vmcrate
+```
 
-Use `vmcrate ps`, `vmcrate info NAME`, and `vmcrate logs NAME` to inspect state. `rm` deletes a VM and vmcrate metadata; the reusable base image remains in the hypervisor cache.
+## Your first project
+
+Save a manifest. This one is for the Tart profile — a micro machine differs only in
+`mode`/`driver`/`image` (see [project manifest](project-manifest.md)):
+
+```yaml
+apiVersion: bewray.dev/v1alpha1
+kind: Project
+machines:
+  - name: dev
+    mode: full
+    driver: tart
+    image: ghcr.io/example/bewray-ubuntu@sha256:<64 hex>
+    imageDigest: sha256:<64 hex>
+    resources:
+      cpu: 2
+      memory_mib: 2048
+    policy:
+      exec: { mode: allow }
+```
+
+Put the pinned image into the local Tart cache — `apply` never downloads:
+
+```bash
+tart pull ghcr.io/example/bewray-ubuntu@sha256:<64 hex>
+```
+
+Run it:
+
+```bash
+vmcrate project validate bewray.yaml
+vmcrate project plan -f bewray.yaml
+vmcrate project apply -f bewray.yaml
+vmcrate project status -f bewray.yaml
+vmcrate project exec -f bewray.yaml dev -- uname -m
+vmcrate project stop -f bewray.yaml
+```
+
+`plan` is static: it contacts no provider and writes nothing. `apply` starts the
+machines in `dependsOn` order. `stop` keeps the disks;
+`vmcrate project destroy --confirm` removes the disks of stopped machines — use it
+only on a disposable lab.
+
+## Where state lives
+
+Project state is written under the vmcrate state directory (`VMCRATE_STATE_DIR`,
+default `~/.vmcrate`), in a scope keyed by the canonical manifest path. The Tart VMs
+of a project are named `bewray-p<project hash>-<machine>`; no command addresses any
+other VM, and VMs from a previous release are neither adopted nor touched. A project
+never spans manifests: two manifests are two isolated projects, each with its own
+lock and its own state.
+
+The whole surface is read-only-friendly: `validate` and `plan` write nothing at all,
+so you can point them at any manifest without side effects.
