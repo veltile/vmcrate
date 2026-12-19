@@ -180,11 +180,15 @@ impl RowsLane {
 }
 
 /// Run the interactive project dashboard until the user quits.
-pub(in crate::commands) fn run_dashboard(ctx: &Ctx, manifest: PathBuf) -> Result<i32> {
+pub(in crate::commands) fn run_dashboard(
+    ctx: &Ctx,
+    manifest: PathBuf,
+    refresh: Option<u64>,
+) -> Result<i32> {
     if !stdin().is_terminal() || !stdout().is_terminal() {
         anyhow::bail!("the interactive dashboard requires a terminal on stdin and stdout");
     }
-    let refresh = refresh_interval(None);
+    let refresh = refresh_interval(refresh);
     let mut view = View::new(manifest);
     let mut rows = RowsLane::default();
     let _guard = TerminalGuard::enter()?;

@@ -1,0 +1,11 @@
+exit: 1
+stdout:
+{
+  "error": {
+    "exit_code": 1,
+    "kind": "invalid",
+    "message": "invalid project YAML: while parsing a flow sequence, expected ',' or ']' at byte 11 line 2 column 1"
+  },
+  "schema": "bewray.dev/error/v1"
+}
+stderr:

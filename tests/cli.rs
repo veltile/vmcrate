@@ -13,9 +13,10 @@ use common::{assert_fail, assert_success, out_str, setup};
 use std::fs;
 
 /// `project validate` is the read-only admission surface: a valid
-/// document exits 0, schema violations exit 1 with redacted field paths
-/// and codes (the layer that bound them included), and a parse refusal
-/// exits 2 (review §15).
+/// document exits 0, schema violations and parse refusals exit 1 with
+/// redacted field paths and codes (the layer that bound them included);
+/// `-o json` carries the same facts in one `bewray.dev/validate/v1`
+/// document (review §15).
 #[test]
 fn project_validate_reports_redacted_diagnostics() {
     let env = setup("project-validate");
@@ -79,13 +80,25 @@ fn project_validate_reports_redacted_diagnostics() {
 
     // JSON mode carries the same facts, machine-readable, still redacted.
     let out = env.run(
-        &["project", "validate", bad.to_str().unwrap(), "--json"],
+        &["project", "validate", bad.to_str().unwrap(), "-o", "json"],
         &[],
     );
-    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(out.status.code(), Some(1));
+    let document: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(document["schema"], "bewray.dev/validate/v1");
+    assert_eq!(document["valid"], false);
+    let violations = document["violations"].as_array().unwrap();
     assert!(
-        stdout.contains("\"code\":\"driver_reserved\"") && stdout.contains("\"layer\":\"host\""),
-        "{stdout}"
+        violations
+            .iter()
+            .any(|v| v["code"] == "driver_reserved" && v["layer"] == "host"),
+        "{document}"
+    );
+    assert!(
+        violations
+            .iter()
+            .any(|v| v["field"] == "machines[1].name" && v["code"] == "duplicate_machine_name"),
+        "{document}"
     );
 
     let unknown = env.tmp.join("unknown-field.yaml");

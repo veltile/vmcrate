@@ -44,8 +44,29 @@ impl Drop for Fixture {
     }
 }
 
-fn fixture(tag: &str) -> Fixture {
+/// `retired`: the fake runtime answers `status` with the verified
+/// retirement of machine `b` by this very owner, so a retained receipt is
+/// proven history instead of a refusal.
+fn fixture(tag: &str, retired: bool) -> Fixture {
     let f = Fixture::new(tag);
+    let owner = format!(
+        "p{:x}",
+        Sha256::digest(f.0.join("bewray.yaml").as_os_str().as_encoded_bytes())
+    );
+    let status = if retired {
+        json!({
+            "schema_version": 2, "name": "b", "state": "absent", "pid": null, "image": null,
+            "retired": {
+                "schema_version": 1, "name": "b", "owner_run_id": owner,
+                "generation": "1234567890abcdef1234567890abcdef",
+                "attempt_id": "abcd1234567890efabcd1234567890ef",
+                "disk_id": "0123456789abcdef0123456789abcdef",
+            }
+        })
+        .to_string()
+    } else {
+        json!({"schema_version":2,"name":"b","state":"absent","pid":null,"image":null}).to_string()
+    };
     for child in ["home", "state", "image"] {
         fs::DirBuilder::new()
             .mode(0o700)
@@ -62,11 +83,12 @@ case "$1" in
   capabilities) printf '%s\n' '{"schema_version":1,"delegated_spawn":true,"project_flush":true,"helpers":{"process_identity":true,"disk_id":true,"intent":true}}';;
   status)
     [ "$*" = 'status --name b --read-only' ] || exit 66
-    printf '%s\n' '{"schema_version":2,"name":"b","state":"absent","pid":null,"image":null}'
+    printf '%s\n' '{status}'
     exit 129;;
   *) exit 66;;
 esac
-"#,
+"#
+        .replace("{status}", &status),
     )
     .unwrap();
     fs::set_permissions(&fake, fs::Permissions::from_mode(0o700)).unwrap();
@@ -78,11 +100,11 @@ const HEADER: &str = "apiVersion: bewray.dev/v1alpha1\nkind: Project\nmachines:\
 
 #[test]
 fn reserved_names_fail_before_project_state_creation() {
-    let f = fixture("n");
+    let f = fixture("n", false);
     let manifest = f.0.join("bewray.yaml");
     for name in ["terminals", "TERMINALS"] {
         fs::write(&manifest, format!("{HEADER}  - name: {name}\n")).unwrap();
-        let output = f.run(&["project", "validate", "bewray.yaml", "--json"]);
+        let output = f.run(&["project", "validate", "bewray.yaml", "-o", "json"]);
         assert_eq!(output.status.code(), Some(1), "{output:?}");
         let report: Value = serde_json::from_slice(&output.stdout).unwrap();
         assert_eq!(report["violations"][0]["code"], "reserved_machine_name");
@@ -96,7 +118,7 @@ fn reserved_names_fail_before_project_state_creation() {
 
 #[test]
 fn absent_unbound_starting_preflights_before_processing_an_earlier_machine() {
-    let f = fixture("s");
+    let f = fixture("s", false);
     let manifest = f.0.join("bewray.yaml");
     let mut hash = Sha256::new();
     hash.update(b"vmicro-image-v1");
@@ -135,23 +157,37 @@ fn absent_unbound_starting_preflights_before_processing_an_earlier_machine() {
     })).unwrap();
     fs::write(&ledger, &original).unwrap();
 
-    // Check plan and apply against the same inputs. Check each independently
-    // so a plan-only guard cannot hide an apply that mutates the first slot.
+    // The plan is static: it names what apply will have to observe, contacts
+    // no provider, and writes nothing. Apply then refuses the whole set
+    // before the first effect, so the earlier fresh machine is never created.
     let plan = f.run(&["project", "plan", "-f", "bewray.yaml"]);
+    assert_eq!(plan.status.code(), Some(0), "{plan:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&plan.stdout),
+        "a\tcreate\nb\tverify\n"
+    );
+    assert!(
+        String::from_utf8_lossy(&plan.stderr).contains("plan is static"),
+        "{plan:?}"
+    );
+    assert!(!f.0.join("calls").exists(), "plan contacted the provider");
+    assert!(
+        fs::read(&ledger).unwrap() == original,
+        "project ledger was mutated"
+    );
+
     let apply = f.run(&["project", "apply", "-f", "bewray.yaml"]);
+    assert_eq!(apply.status.code(), Some(1), "{apply:?}");
+    assert!(
+        String::from_utf8_lossy(&apply.stderr).contains("reconciliation_required"),
+        "{apply:?}"
+    );
     assert!(
         fs::read(&ledger).unwrap() == original,
         "project ledger was mutated"
     );
     assert!(!scope.join("micro/a").exists());
     assert!(!scope.join("micro/b").exists());
-    for output in [plan, apply] {
-        assert!(!output.status.success(), "{output:?}");
-        assert!(
-            String::from_utf8_lossy(&output.stderr).contains("reconciliation_required"),
-            "{output:?}"
-        );
-    }
     let calls = fs::read_to_string(f.0.join("calls")).unwrap();
     assert!(
         calls
@@ -165,13 +201,32 @@ fn absent_unbound_starting_preflights_before_processing_an_earlier_machine() {
 fn retained_runtime_artifacts_preflight_every_fresh_machine_without_mutation() {
     use std::os::unix::fs::{MetadataExt as _, symlink};
 
-    for (tag, artifact, diagnostic) in [
-        ("rs", "receipts/b", "retained_history"),
-        ("rf", "receipts/b.json", "retained_history"),
-        ("rr", "reservations/b.json", "retained_history"),
-        ("rl", "receipts", "evidence_unavailable"),
+    // (tag, artifact, what the static plan says, the apply diagnostic)
+    // Receipts are proven history: a static plan cannot judge them and says
+    // so (`verify`); apply asks the runtime and re-creates only on the
+    // verified retirement of this very owner. Anything else is refused.
+    for (tag, artifact, retired, plan_code, plan_row, diagnostic) in [
+        ("rs", "receipts/b", false, 0, "verify", "retained_history"),
+        (
+            "rf",
+            "receipts/b.json",
+            false,
+            0,
+            "verify",
+            "retained_history",
+        ),
+        ("rv", "receipts/b.json", true, 0, "verify", ""),
+        (
+            "rr",
+            "reservations/b.json",
+            false,
+            1,
+            "",
+            "retained_history",
+        ),
+        ("rl", "receipts", false, 1, "", "evidence_unavailable"),
     ] {
-        let f = fixture(tag);
+        let f = fixture(tag, retired);
         let manifest = f.0.join("bewray.yaml");
         let mut hash = Sha256::new();
         hash.update(b"vmicro-image-v1");
@@ -199,44 +254,83 @@ fn retained_runtime_artifacts_preflight_every_fresh_machine_without_mutation() {
             .unwrap();
         match tag {
             "rs" => fs::create_dir(&artifact).unwrap(),
-            "rf" => fs::write(&artifact, b"retained opaque bytes").unwrap(),
+            "rf" | "rv" => fs::write(&artifact, b"retained opaque bytes").unwrap(),
             "rr" | "rl" => symlink(f.0.join("unresolved"), &artifact).unwrap(),
             _ => unreachable!(),
         }
         let metadata = fs::symlink_metadata(&artifact).unwrap();
         let plan = f.run(&["project", "plan", "-f", "bewray.yaml"]);
-        let apply = f.run(&["project", "apply", "-f", "bewray.yaml"]);
-        assert!(
-            !scope.join("project.json").exists(),
-            "admission wrote the ledger"
-        );
-        assert!(
-            !micro.join("a").exists(),
-            "admission mutated earlier fresh slot a"
-        );
-        assert!(
-            !micro.join("b").exists(),
-            "admission mutated blocked slot b"
-        );
-        for output in [plan, apply] {
-            assert!(!output.status.success(), "{tag}: {output:?}");
+        assert_eq!(plan.status.code(), Some(plan_code), "{tag}: {plan:?}");
+        if plan_code == 0 {
+            let stdout = String::from_utf8_lossy(&plan.stdout);
+            assert!(stdout.contains("a\tcreate"), "{tag}: {plan:?}");
             assert!(
-                String::from_utf8_lossy(&output.stderr).contains(diagnostic),
-                "{tag}: {output:?}"
+                stdout.contains(&format!("b\t{plan_row}")),
+                "{tag}: {plan:?}"
+            );
+            assert!(
+                !f.0.join("calls").exists(),
+                "{tag}: plan contacted the provider"
+            );
+        } else {
+            assert!(
+                String::from_utf8_lossy(&plan.stderr).contains(diagnostic),
+                "{tag}: {plan:?}"
             );
         }
+        let apply = f.run(&["project", "apply", "-f", "bewray.yaml"]);
+        if !retired {
+            assert!(
+                !micro.join("a").exists(),
+                "{tag}: admission mutated earlier fresh slot a"
+            );
+        }
+        assert!(
+            !micro.join("b").exists(),
+            "{tag}: admission mutated blocked slot b"
+        );
         let after = fs::symlink_metadata(&artifact).unwrap();
         assert_eq!((metadata.dev(), metadata.ino()), (after.dev(), after.ino()));
-        if tag == "rf" {
+        let stderr = String::from_utf8_lossy(&apply.stderr);
+        if retired {
+            // Admission passed on the runtime's own retirement evidence; the
+            // fake runtime then refuses every other verb, which is a provider
+            // failure of the first create, not an admission refusal.
+            assert!(!apply.status.success(), "{tag}: {apply:?}");
+            assert!(!stderr.contains("retained_history"), "{tag}: {apply:?}");
+            let calls = fs::read_to_string(f.0.join("calls")).unwrap();
+            // The fake logs the verb only; it answers 66 to any status but
+            // `b`'s, so a passed admission for `b` is the first `status`.
+            assert!(
+                calls.lines().any(|call| call == "status"),
+                "{tag}: the runtime was not asked for its retirement evidence; calls={calls}; stdout={}; stderr={stderr}",
+                String::from_utf8_lossy(&apply.stdout)
+            );
             assert_eq!(fs::read(&artifact).unwrap(), b"retained opaque bytes");
+            continue;
+        }
+        assert_eq!(apply.status.code(), Some(1), "{tag}: {apply:?}");
+        assert!(stderr.contains(diagnostic), "{tag}: {apply:?}");
+        assert!(
+            !scope.join("project.json").exists(),
+            "{tag}: admission wrote the ledger"
+        );
+        if plan_code != 0 {
+            assert!(
+                String::from_utf8_lossy(&apply.stdout).is_empty(),
+                "{tag}: {apply:?}"
+            );
         }
         let calls = fs::read_to_string(f.0.join("calls")).unwrap();
         assert!(
             calls
                 .lines()
-                .all(|verb| matches!(verb, "--version" | "capabilities")),
-            "{calls}"
+                .all(|verb| matches!(verb, "--version" | "capabilities" | "status")),
+            "{tag}: {calls}"
         );
+        if tag == "rf" {
+            assert_eq!(fs::read(&artifact).unwrap(), b"retained opaque bytes");
+        }
     }
 }
 
@@ -251,7 +345,7 @@ fn purge_pending_preflights_fresh_and_resume_before_project_effects() {
         ("pl", false, "namespace-alias", "evidence_unavailable"),
         ("pu", false, "unrelated", ""),
     ] {
-        let f = fixture(tag);
+        let f = fixture(tag, false);
         let manifest = f.0.join("bewray.yaml");
         let mut hash = Sha256::new();
         hash.update(b"vmicro-image-v1");

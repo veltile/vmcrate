@@ -12,7 +12,7 @@ use anyhow::Result;
 use crossterm::event::KeyCode;
 use std::time::Duration;
 
-/// Default refresh cadence; `--refresh` overrides it within 1-60 seconds.
+/// Default refresh cadence; `project tui --refresh` overrides it within 1-60 seconds.
 mod model;
 mod shell;
 
@@ -320,8 +320,8 @@ fn refresh_interval(requested: Option<u64>) -> Duration {
 /// Open the project dashboard for one manifest path. The only supported
 /// entry point — `project tui -f <manifest>` routes here through
 /// `commands::project`.
-pub(super) fn run_project(ctx: &Ctx, path: &std::path::Path) -> Result<i32> {
-    shell::run_dashboard(ctx, path.to_owned())
+pub(super) fn run_project(ctx: &Ctx, path: &std::path::Path, refresh: Option<u64>) -> Result<i32> {
+    shell::run_dashboard(ctx, path.to_owned(), refresh)
 }
 
 #[cfg(test)]

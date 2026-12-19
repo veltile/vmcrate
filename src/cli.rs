@@ -29,6 +29,14 @@ pub struct Cli {
 #[derive(Subcommand)]
 /// Commands accepted by the vmcrate CLI.
 pub enum Cmd {
+    /// Internal: the detached holder of one isolated Tart machine's network
+    /// socket. Started only by `project apply`; never run by hand.
+    #[command(name = "__net-holder", hide = true)]
+    NetHolder {
+        /// Private 0600 JSON file written by the parent.
+        #[arg(long)]
+        config: std::path::PathBuf,
+    },
     /// Operate a native project defined in bewray.yaml.
     Project {
         /// Subcommand to run.
@@ -38,49 +46,48 @@ pub enum Cmd {
 }
 
 #[derive(Subcommand)]
-/// Actions for a native Bewray project.
+/// Actions for a native Bewray project. Read-only actions take no operation
+/// lock and write nothing; with `-o json` stdout carries exactly one versioned
+/// document and a failure is reported as `bewray.dev/error/v1`.
 pub enum ProjectAction {
-    /// validate `apiVersion: bewray.dev/v1alpha1` / `kind: Project`
+    /// Validate `apiVersion: bewray.dev/v1alpha1` / `kind: Project`; no provider is contacted.
     Validate {
-        /// path to the project document
+        /// Path to the project document.
         file: String,
-        /// machine-readable diagnostics (field, code, layer)
-        #[arg(long)]
-        json: bool,
+        /// `human` (default): one line per violation; `json`: one `bewray.dev/validate/v1` document.
+        #[arg(short = 'o', long, value_enum)]
+        output: Option<ProjectOutput>,
     },
-    /// Show the actions a local apply would take, without writing state.
+    /// Show the actions a local apply would take. Static: no provider is
+    /// contacted and nothing is written; apply repeats every check.
     Plan {
-        /// Path to the native project manifest.
+        /// Path to the project manifest.
         #[arg(short, long, default_value = "bewray.yaml")]
         file: String,
-        /// Emit the plan in the legacy JSON schema.
-        #[arg(long)]
-        json: bool,
-        /// Rich project report; conflicts with --json (legacy JSON remains unchanged).
-        #[arg(short = 'o', long = "output", value_enum, conflicts_with = "json")]
+        /// Default: `machine<TAB>action` rows; `human`: the same with a header; `json`: one `bewray.dev/plan/v1` document.
+        #[arg(short = 'o', long, value_enum)]
         output: Option<ProjectOutput>,
     },
-    /// Start the project's admitted machines; no implicit replacement.
+    /// Start the project's admitted machines in dependency order; no implicit replacement.
     Apply {
-        /// Path to the native project manifest.
+        /// Path to the project manifest.
         #[arg(short, long, default_value = "bewray.yaml")]
         file: String,
     },
-    /// Show observed guest readiness for the project's machines.
+    /// Show the observed state of the project's machines.
     Status {
-        /// Path to the native project manifest.
+        /// Path to the project manifest.
         #[arg(short, long, default_value = "bewray.yaml")]
         file: String,
-        /// Emit lifecycle observations in the legacy JSON schema.
-        #[arg(long)]
-        json: bool,
-        /// Rich project report; conflicts with --json (legacy JSON remains unchanged).
-        #[arg(short = 'o', long = "output", value_enum, conflicts_with = "json")]
+        /// Default: `machine<TAB>state<TAB>phase` rows; `human`: a table with conditions; `json`: one `bewray.dev/status/v1` document.
+        #[arg(short = 'o', long, value_enum)]
         output: Option<ProjectOutput>,
     },
-    /// Run argv inside an admitted guest (no shell interpolation).
+    /// Run argv inside an admitted guest (no shell interpolation). By default
+    /// the guest command's exit status is passed through; a management
+    /// failure exits 200 with the failure on stderr.
     Exec {
-        /// Path to the native project manifest.
+        /// Path to the project manifest.
         #[arg(short, long, default_value = "bewray.yaml")]
         file: String,
         /// Name of the admitted machine.
@@ -88,27 +95,36 @@ pub enum ProjectAction {
         /// Guest command time limit in seconds.
         #[arg(long, default_value_t = 30, value_parser = clap::value_parser!(u64).range(1..=300))]
         timeout: u64,
+        /// `json`: guest streams and status in one `bewray.dev/exec/v1` document; the exit status is then a management code.
+        #[arg(short = 'o', long, value_enum)]
+        output: Option<ProjectOutput>,
         /// Literal command arguments after --.
         #[arg(last = true, required = true)]
         command: Vec<String>,
     },
-    /// Read guest-agent metrics for one machine.
+    /// Read guest-agent metrics for one machine (one `bewray.dev/stats/v1` document).
     Stats {
-        /// Path to the native project manifest.
+        /// Path to the project manifest.
         #[arg(short, long, default_value = "bewray.yaml")]
         file: String,
         /// Name of the admitted machine.
         machine: String,
+        /// Default and `json`: one `bewray.dev/stats/v1` document; `human`: the same sample as text.
+        #[arg(short = 'o', long, value_enum)]
+        output: Option<ProjectOutput>,
     },
     /// Open the project's live status and guest metrics dashboard.
     Tui {
-        /// Path to the native project manifest.
+        /// Path to the project manifest.
         #[arg(short, long, default_value = "bewray.yaml")]
         file: String,
+        /// Seconds between two observations (1-60).
+        #[arg(long, default_value_t = 3, value_parser = clap::value_parser!(u64).range(1..=60))]
+        refresh: u64,
     },
     /// Show a bounded tail of one machine's boot log.
     Logs {
-        /// Path to the native project manifest.
+        /// Path to the project manifest.
         #[arg(short, long, default_value = "bewray.yaml")]
         file: String,
         /// Name of the admitted machine.
@@ -116,7 +132,7 @@ pub enum ProjectAction {
     },
     /// Stop this project's owned machines and retain their disks.
     Stop {
-        /// Path to the native project manifest.
+        /// Path to the project manifest.
         #[arg(short, long, default_value = "bewray.yaml")]
         file: String,
         /// Stop an unresponsive guest without flushing; buffered writes can be lost.
@@ -125,7 +141,7 @@ pub enum ProjectAction {
     },
     /// List the owned disks to remove; --confirm removes stopped disks.
     Destroy {
-        /// Path to the native project manifest.
+        /// Path to the project manifest.
         #[arg(short, long, default_value = "bewray.yaml")]
         file: String,
         /// Delete the listed stopped disks; otherwise only preview.
@@ -134,12 +150,12 @@ pub enum ProjectAction {
     },
 }
 
-/// Rich output formats for read-only project reports.
-#[derive(Clone, Copy, Debug, clap::ValueEnum)]
+/// Output formats of the project commands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
 pub enum ProjectOutput {
-    /// Render a compact terminal table.
+    /// Text for a terminal (the default rendering of every command).
     Human,
-    /// Serialize the application report as JSON.
+    /// One versioned JSON document on stdout.
     Json,
 }
 

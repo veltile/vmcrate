@@ -184,7 +184,7 @@ printf '{"schema_version":2,"name":"%s","pid":123,"image":"fixture","state":"%s"
             String::from_utf8_lossy(&output.stderr)
         );
         let report: Value = serde_json::from_slice(&output.stdout).unwrap();
-        assert_eq!(report["version"], 2);
+        assert_eq!(report["schema"], "bewray.dev/status/v1");
         report
     }
 
@@ -200,18 +200,17 @@ printf '{"schema_version":2,"name":"%s","pid":123,"image":"fixture","state":"%s"
                 "status --name unavailable --read-only"
             ]
         );
+        assert_eq!(report["steady"], false);
         let rows = report["machines"].as_array().unwrap();
         assert_eq!(rows.len(), 2);
-        assert_eq!(rows[0]["key"]["machine"], "running");
-        assert_eq!(rows[0]["binding"], json!({"unknown":"binding_unconfirmed"}));
-        assert_eq!(rows[0]["conditions"][0], json!({"runtime":"running"}));
-        assert_eq!(rows[1]["key"]["machine"], "unavailable");
+        assert_eq!(rows[0]["machine_id"], "running");
+        assert_eq!(rows[0]["runtime"], "running");
+        // Running, but the provider's attempt is not the recorded one.
+        assert_eq!(rows[0]["binding"], "unknown:binding_unconfirmed");
+        assert_eq!(rows[1]["machine_id"], "unavailable");
         assert_eq!(rows[1]["phase"], "ready");
-        assert_eq!(rows[1]["binding"], json!({"unknown":"agent_unreachable"}));
-        assert_eq!(
-            rows[1]["conditions"],
-            json!([{"binding":{"unknown":"agent_unreachable"}}])
-        );
+        assert_eq!(rows[1]["runtime"], "agent_unreachable");
+        assert_eq!(rows[1]["binding"], "unknown:agent_unreachable");
         assert_eq!(rows[1]["diagnostics"][0]["code"], "agent_unreachable");
         assert_eq!(state_contents(&fixture.state), before);
     }
@@ -222,16 +221,11 @@ printf '{"schema_version":2,"name":"%s","pid":123,"image":"fixture","state":"%s"
         let before = state_contents(&fixture.state);
         let report = report(fixture.status());
         let rows = report["machines"].as_array().unwrap();
-        assert_eq!(rows[0]["binding"]["verified"]["attempt"], ATTEMPT);
-        assert_eq!(rows[0]["binding"]["verified"]["generation"], GENERATION);
-        assert_eq!(
-            rows[0]["binding"]["verified"]["machine"]["machine"],
-            "exact"
-        );
-        assert_eq!(
-            rows[1]["binding"],
-            json!({"unknown":"runtime_observation_failed"})
-        );
+        assert_eq!(rows[0]["machine_id"], "exact");
+        assert_eq!(rows[0]["binding"], "verified");
+        assert_eq!(rows[0]["attempt_id"], ATTEMPT);
+        assert_eq!(rows[0]["generation"], GENERATION);
+        assert_eq!(rows[0]["runtime"], "running");
         assert!(
             rows[1]["diagnostics"][0]["message"]
                 .as_str()
@@ -263,18 +257,12 @@ printf '{"schema_version":2,"name":"%s","pid":123,"image":"fixture","state":"%s"
         );
         let rows = report["machines"].as_array().unwrap();
         assert_eq!(rows.len(), 3);
-        assert_eq!(rows[0]["conditions"][0], json!({"runtime":"running"}));
+        assert_eq!(rows[0]["runtime"], "running");
         assert_eq!(rows[2]["phase"], "stopped"); // recorded, not a runtime observation
         for (row, name) in rows[1..].iter().zip(["b-stalled", "c-skipped"]) {
-            assert_eq!(row["key"]["machine"], name);
-            assert_eq!(
-                row["binding"],
-                json!({"unknown":"runtime_observation_deadline"})
-            );
-            assert_eq!(
-                row["conditions"],
-                json!([{"binding":{"unknown":"runtime_observation_deadline"}}])
-            );
+            assert_eq!(row["machine_id"], name);
+            assert_eq!(row["runtime"], "unknown");
+            assert_eq!(row["binding"], "unknown:runtime_observation_deadline");
             assert_eq!(
                 row["diagnostics"][0]["code"],
                 "runtime_observation_deadline"

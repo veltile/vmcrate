@@ -23,10 +23,6 @@ use std::process::{Child, ExitStatus};
 #[cfg(unix)]
 use std::process::{Command, Stdio};
 #[cfg(unix)]
-use std::sync::Arc;
-#[cfg(unix)]
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-#[cfg(unix)]
 use std::thread;
 #[cfg(unix)]
 use std::thread::JoinHandle;
@@ -46,26 +42,9 @@ pub struct IsolatedNetworkConfig {
 }
 
 #[cfg(unix)]
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-pub struct DrainStats {
-    pub frames_dropped: u64,
-    pub bytes_dropped: u64,
-}
-
-#[cfg(unix)]
-#[derive(Default)]
-struct Counters {
-    frames: AtomicU64,
-    bytes: AtomicU64,
-    alive: AtomicBool,
-}
-
-#[cfg(unix)]
 pub struct IsolatedVm {
     child: Child,
     drainer: Option<JoinHandle<()>>,
-    counters: Arc<Counters>,
-    generation: String,
 }
 
 #[cfg(unix)]
@@ -118,13 +97,9 @@ impl IsolatedVm {
             .spawn()
             .context("isolated launch stage: spawn Tart with selected datagram FD")?;
         drop(peer_fd);
-        let generation = format!("{}:{}", std::process::id(), child.id());
-        let counters = Arc::new(Counters::default());
-        counters.alive.store(true, Ordering::Release);
-        let drain_counters = counters.clone();
         let drainer = thread::Builder::new()
             .name(format!("vmcrate-netdrain-{}", child.id()))
-            .spawn(move || drain_and_drop(host_fd, drain_counters))
+            .spawn(move || drain_and_drop(host_fd))
             .context("isolated launch stage: start discard-only network drainer")?;
         // A launch can fail immediately (invalid Tart options, absent VM).
         thread::sleep(Duration::from_millis(100));
@@ -138,8 +113,6 @@ impl IsolatedVm {
         Ok(Self {
             child,
             drainer: Some(drainer),
-            counters,
-            generation,
         })
     }
 
@@ -151,42 +124,6 @@ impl IsolatedVm {
             "isolated Tart network launches require Unix datagram socketpairs and \
              --net-fd descriptor passing; Windows hosts are not supported yet"
         )
-    }
-
-    pub fn generation(&self) -> &str {
-        &self.generation
-    }
-
-    pub fn stats(&self) -> DrainStats {
-        DrainStats {
-            frames_dropped: self.counters.frames.load(Ordering::Relaxed),
-            bytes_dropped: self.counters.bytes.load(Ordering::Relaxed),
-        }
-    }
-
-    pub fn drainer_alive(&self) -> bool {
-        self.counters.alive.load(Ordering::Acquire)
-    }
-
-    pub fn try_wait(&mut self) -> Result<Option<ExitStatus>> {
-        let status = self
-            .child
-            .try_wait()
-            .context("cannot inspect owned Tart process")?;
-        if status.is_some() {
-            self.join_drainer();
-        }
-        Ok(status)
-    }
-
-    #[allow(dead_code)] // used by the runtime shutdown path
-    pub fn wait(&mut self) -> Result<ExitStatus> {
-        let status = self
-            .child
-            .wait()
-            .context("cannot wait for owned Tart process")?;
-        self.join_drainer();
-        Ok(status)
     }
 
     /// Stop only the Tart child owned by this handle. It does not issue
@@ -215,11 +152,112 @@ impl IsolatedVm {
         }
     }
 
+    /// The PID of the owned Tart child and the kernel start time that makes
+    /// it unforgeable against PID reuse. `None` once the child has exited or
+    /// the kernel cannot report its start time.
+    pub fn held_identity(&self) -> Option<crate::backends::tart::ProcessIdentity> {
+        crate::backends::tart::process_identity(self.child.id())
+    }
+
+    /// Wait for the owned child to exit on its own (the guest powered off).
+    /// Never signals it: a managed stop is requested through the guest agent
+    /// by the caller, and this handle only observes the result. `Ok(None)`
+    /// means the deadline elapsed with the child still running — the outcome
+    /// is then unknown and nothing here releases or kills anything.
+    pub fn wait_exit_until(&mut self, deadline: std::time::Instant) -> Result<Option<ExitStatus>> {
+        loop {
+            if let Some(status) = self
+                .child
+                .try_wait()
+                .context("cannot inspect owned Tart process")?
+            {
+                self.join_drainer();
+                return Ok(Some(status));
+            }
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            if remaining.is_zero() {
+                return Ok(None);
+            }
+            thread::sleep(Duration::from_millis(50).min(remaining));
+        }
+    }
+
     fn join_drainer(&mut self) {
         if let Some(join) = self.drainer.take() {
             let _ = join.join();
         }
     }
+}
+
+/// A detached holder for one isolated Tart machine. The VM's only network
+/// attachment is the host end of a datagram socketpair, and this process is
+/// what keeps that end open and drained: while it lives the wire is dead by
+/// construction, and if it dies the socket closes and the guest still has no
+/// network. The holder owns nothing else — it publishes the child's identity
+/// once and then reports the exit status.
+#[cfg(unix)]
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct HolderConfig {
+    pub tart_bin: PathBuf,
+    pub vm_name: String,
+    pub log_path: PathBuf,
+    pub home: Option<PathBuf>,
+    /// Where the holder publishes `{pid, start_seconds}` of the Tart child
+    /// as soon as it is running (0600, atomic).
+    pub runtime_path: PathBuf,
+}
+
+/// Entry point of the hidden holder process. Returns the Tart child's exit
+/// status code; a launch failure is an error and publishes nothing.
+#[cfg(unix)]
+pub fn serve_holder(config: HolderConfig) -> Result<i32> {
+    let mut vm = IsolatedVm::launch(IsolatedNetworkConfig {
+        tart_bin: config.tart_bin.clone(),
+        vm_name: config.vm_name.clone(),
+        log_path: config.log_path.clone(),
+        run_args: Vec::new(),
+        home: config.home.clone(),
+    })?;
+    let Some(identity) = vm.held_identity() else {
+        // The child was reaped between launch and publication: report, never
+        // publish an identity that no longer exists.
+        let status = vm.stop()?;
+        bail!("Tart child exited before its identity could be published ({status})");
+    };
+    publish_identity(&config.runtime_path, &identity)?;
+    let status = vm
+        .wait_exit_until(std::time::Instant::now() + Duration::from_secs(86_400 * 366))?
+        .context("Tart child outlived the holder observation window")?;
+    // The holder never kills the VM on exit: Drop only acts while the child
+    // is running, and the child has just exited.
+    drop(vm);
+    Ok(status.code().unwrap_or(1))
+}
+
+/// Write the held identity so a later CLI process can verify it against the
+/// kernel's own record instead of trusting this file.
+#[cfg(unix)]
+pub(crate) fn publish_identity(
+    path: &std::path::Path,
+    identity: &crate::backends::tart::ProcessIdentity,
+) -> Result<()> {
+    let parent = path.parent().context("runtime path has no parent")?;
+    let meta = fs::symlink_metadata(parent)
+        .with_context(|| format!("cannot inspect {}", parent.display()))?;
+    if !meta.is_dir() || meta.file_type().is_symlink() || meta.permissions().mode() & 0o077 != 0 {
+        bail!("runtime directory must be a real directory with mode 0700");
+    }
+    crate::fsx::write_atomic(path, &serde_json::to_string(identity)?, 0o600)
+}
+
+/// Read a published identity; a missing or unreadable file is `None`.
+#[cfg(unix)]
+pub(crate) fn read_published_identity(
+    path: &std::path::Path,
+) -> Option<crate::backends::tart::ProcessIdentity> {
+    let bytes = fs::read(path).ok()?;
+    serde_json::from_slice(&bytes).ok()
 }
 
 #[cfg(unix)]
@@ -413,11 +451,10 @@ fn clear_cloexec(fd: libc::c_int) -> io::Result<()> {
 }
 
 #[cfg(unix)]
-fn drain_and_drop(fd: OwnedFd, counters: Arc<Counters>) {
+fn drain_and_drop(fd: OwnedFd) {
     let raw = fd.as_raw_fd();
     let flags = unsafe { libc::fcntl(raw, libc::F_GETFL) };
     if flags < 0 || unsafe { libc::fcntl(raw, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0 {
-        counters.alive.store(false, Ordering::Release);
         return;
     }
     let mut buffer = vec![0u8; 65535];
@@ -440,8 +477,6 @@ fn drain_and_drop(fd: OwnedFd, counters: Arc<Counters>) {
         loop {
             let n = unsafe { libc::recv(raw, buffer.as_mut_ptr().cast(), buffer.len(), 0) };
             if n > 0 {
-                counters.frames.fetch_add(1, Ordering::Relaxed);
-                counters.bytes.fetch_add(n as u64, Ordering::Relaxed);
                 // Intentionally discard data. No response or forwarding path.
                 continue;
             }
@@ -455,12 +490,10 @@ fn drain_and_drop(fd: OwnedFd, counters: Arc<Counters>) {
             if error.kind() == io::ErrorKind::Interrupted {
                 continue;
             }
-            counters.alive.store(false, Ordering::Release);
             return;
         }
         if pollfd.revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) != 0 {
             break;
         }
     }
-    counters.alive.store(false, Ordering::Release);
 }

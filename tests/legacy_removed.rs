@@ -246,7 +246,7 @@ fn help_lists_only_the_project_surface() {
         assert!(
             !commands
                 .lines()
-                .any(|line| line.trim().split_whitespace().next() == Some(name)),
+                .any(|line| line.split_whitespace().next() == Some(name)),
             "help must not advertise '{name}': {help}"
         );
     }

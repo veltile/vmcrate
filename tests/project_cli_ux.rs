@@ -1,19 +1,23 @@
-//! Golden coverage for stable project CLI output.
+//! Golden coverage for the project CLI contract: one `-o human|json` switch,
+//! one versioned JSON document per command, typed exit codes, and output
+//! that survives a closed reader.
 
 #![cfg(unix)]
 
 mod common;
 
-use common::{Env, out_str, setup};
-use std::process::{Command, Output};
+use common::{Env, assert_success, out_str, setup};
+use std::fs;
+use std::process::{Command, Output, Stdio};
+use std::sync::atomic::{AtomicU32, Ordering};
 
 fn manifest(env: &Env, body: &str) -> String {
-    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    static NEXT: AtomicU32 = AtomicU32::new(0);
     let path = env.tmp.join(format!(
         "bewray-{}.yaml",
-        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        NEXT.fetch_add(1, Ordering::Relaxed)
     ));
-    std::fs::write(&path, body).unwrap();
+    fs::write(&path, body).unwrap();
     path.to_string_lossy().into_owned()
 }
 
@@ -25,28 +29,82 @@ fn snapshot(name: &str, output: &Output, root: &std::path::Path) {
     let stderr = String::from_utf8_lossy(&output.stderr)
         .replace('\r', "")
         .replace(&root.to_string_lossy().to_string(), "<TMP>");
+    // What a golden must not depend on: the fixture's file name, the wall
+    // clock of an observation, and the content hash of the manifest.
+    fn normalize(mut text: String) -> String {
+        while let Some(start) = text.find("bewray-") {
+            let end = text[start..]
+                .find(".yaml")
+                .map_or(start, |offset| start + offset + ".yaml".len());
+            text.replace_range(start..end, "<MANIFEST>");
+        }
+        text = text.replace("\"fingerprint\": \"sha256:", "\"fingerprint\": \"");
+        let mut rest = text.as_str();
+        let mut out = String::new();
+        while let Some(at) = rest.find("20") {
+            let tail = &rest[at..];
+            let is_time = tail.len() > 10 && tail.as_bytes()[4] == b'-';
+            let end = if is_time {
+                tail.find('Z').map_or(rest.len(), |offset| at + offset + 1)
+            } else {
+                at + 2
+            };
+            out.push_str(&rest[..at]);
+            out.push_str(if is_time { "<TIMESTAMP>" } else { "20" });
+            rest = &rest[end..];
+        }
+        out.push_str(rest);
+        out
+    }
+    let stdout = normalize(stdout);
+    let stderr = normalize(stderr);
     let actual = format!("exit: {code}\nstdout:\n{stdout}stderr:\n{stderr}");
     assert!(!actual.contains('\u{1b}'), "ANSI in {name}");
     assert!(actual.ends_with('\n'), "snapshot must end in LF");
     let path = std::path::Path::new("tests/project_cli_ux_snapshots").join(name);
     if std::env::var_os("UPDATE_PROJECT_CLI_GOLDENS").is_some() {
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(&path, &actual).unwrap();
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, &actual).unwrap();
     }
-    let expected = std::fs::read_to_string(&path).unwrap_or_default();
+    let expected = fs::read_to_string(&path).unwrap_or_default();
     assert_eq!(actual, expected, "snapshot {name}");
 }
 
 const EMPTY: &str = "apiVersion: bewray.dev/v1alpha1\nkind: Project\nmachines: []\n";
 fn one_machine(env: &Env) -> String {
     let bundle = env.tmp.join("image");
-    std::fs::create_dir_all(&bundle).unwrap();
-    std::fs::write(bundle.join("vmlinux"), b"kernel").unwrap();
-    std::fs::write(bundle.join("rootfs.ext4"), b"disk").unwrap();
+    fs::create_dir_all(&bundle).unwrap();
+    fs::write(bundle.join("vmlinux"), b"kernel").unwrap();
+    fs::write(bundle.join("rootfs.ext4"), b"disk").unwrap();
     let digest = common::canonical_bundle_digest(&bundle);
     format!(
         "apiVersion: bewray.dev/v1alpha1\nkind: Project\nmachines:\n  - name: builder\n    mode: micro\n    driver: micro\n    image: ./image\n    imageDigest: {digest}\n"
     )
+}
+
+/// Run vmcrate in the test environment with a stdout nobody reads: the read
+/// end of the pipe is closed before the process starts, so every write
+/// fails with EPIPE.
+fn run_with_closed_stdout(env: &Env, args: &[&str], vars: &[(&str, &str)]) -> Output {
+    use std::os::fd::FromRawFd as _;
+    let mut fds = [0; 2];
+    assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
+    assert_eq!(unsafe { libc::close(fds[0]) }, 0);
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_vmcrate"));
+    cmd.args(args)
+        .env("HOME", env.tmp.join("home"))
+        .env("XDG_CONFIG_HOME", env.tmp.join("home/.config"))
+        .env("VMCRATE_STATE_DIR", env.state_dir())
+        .env("VMCRATE_BACKEND", "tart")
+        .env("VMCRATE_LOCALE", "en")
+        .env("VMCRATE_TART_BIN", &env.shim)
+        .env("VMCRATE_FAKE_DIR", env.tmp.join("fake"));
+    for (key, value) in vars {
+        cmd.env(key, value);
+    }
+    // SAFETY: the write end is a fresh pipe descriptor owned from here on.
+    cmd.stdout(unsafe { Stdio::from_raw_fd(fds[1]) });
+    cmd.output().expect("vmcrate invocation")
 }
 
 #[test]
@@ -57,23 +115,65 @@ fn golden_project_cases_and_exit_codes() {
     let valid = manifest(&env, &one_machine(&env));
     let micro = env.micro_shim.to_string_lossy().into_owned();
     let empty = manifest(&env, EMPTY);
+    let missing = env.tmp.join("missing.yaml").to_string_lossy().into_owned();
     let invalid = manifest(&env, "not: [valid");
+    let violations = manifest(
+        &env,
+        "apiVersion: bewray.dev/v1alpha1\nkind: Project\nmachines:\n  - name: terminals\n",
+    );
     let mut cases: Vec<(&str, Vec<String>)> = vec![
         (
             "plan-invalid.txt",
-            vec!["project".into(), "plan".into(), "-f".into(), invalid],
+            vec![
+                "project".into(),
+                "plan".into(),
+                "-f".into(),
+                invalid.clone(),
+            ],
+        ),
+        (
+            "plan-invalid-json.txt",
+            vec![
+                "project".into(),
+                "plan".into(),
+                "-f".into(),
+                invalid,
+                "-o".into(),
+                "json".into(),
+            ],
         ),
         (
             "status-empty.txt",
-            vec!["project".into(), "status".into(), "-f".into(), empty],
-        ),
-        (
-            "status-missing-project.txt",
             vec![
                 "project".into(),
                 "status".into(),
                 "-f".into(),
-                env.tmp.join("missing.yaml").to_string_lossy().into_owned(),
+                empty.clone(),
+            ],
+        ),
+        (
+            "status-empty-json.txt",
+            vec![
+                "project".into(),
+                "status".into(),
+                "-f".into(),
+                empty,
+                "-o".into(),
+                "json".into(),
+            ],
+        ),
+        (
+            "status-missing-project.txt",
+            vec!["project".into(), "status".into(), "-f".into(), missing],
+        ),
+        (
+            "validate-violations-json.txt",
+            vec![
+                "project".into(),
+                "validate".into(),
+                violations,
+                "-o".into(),
+                "json".into(),
             ],
         ),
         (
@@ -98,20 +198,27 @@ fn golden_project_cases_and_exit_codes() {
         ),
     ];
     if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
-        cases.push((
-            "plan-valid.txt",
-            vec!["project".into(), "plan".into(), "-f".into(), valid.clone()],
-        ));
+        for (name, format) in [
+            ("plan-valid.txt", None),
+            ("plan-valid-json.txt", Some("json")),
+        ] {
+            let mut args = vec!["project".into(), "plan".into(), "-f".into(), valid.clone()];
+            if let Some(format) = format {
+                args.extend(["-o".into(), format.into()]);
+            }
+            cases.push((name, args));
+        }
     }
     for (name, args) in cases {
         let argv: Vec<&str> = args.iter().map(String::as_str).collect();
         let output = env.run(&argv, &[("VMCRATE_MICRO_BIN", &micro)]);
         let code = output.status.code();
-        if name == "plan-valid.txt" {
+        if name.starts_with("plan-valid") || name.starts_with("status-empty") {
             assert_eq!(code, Some(0), "{}", out_str(&output));
         }
-        if name == "plan-invalid.txt" {
-            assert!(matches!(code, Some(1) | Some(2)));
+        // An unreadable spec is an invalid spec, in every output mode.
+        if name.starts_with("plan-invalid") || name.starts_with("validate-") {
+            assert_eq!(code, Some(1), "{}", out_str(&output));
         }
         snapshot(name, &output, &env.tmp);
     }
@@ -120,95 +227,227 @@ fn golden_project_cases_and_exit_codes() {
     snapshot("usage-unknown-flag.txt", &usage, &env.tmp);
 }
 
+/// A tuple that is not a claimed profile is refused before any provider is
+/// contacted, with the typed `unsupported` status and its document in JSON.
 #[test]
-fn apple_only_plan_is_refused_on_other_hosts() {
-    if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
-        return;
-    }
+fn unsupported_profile_is_exit_3_without_a_provider_call() {
     let env = setup("uxu");
-    let file = manifest(&env, &one_machine(&env));
+    let bundle = env.tmp.join("image");
+    fs::create_dir_all(&bundle).unwrap();
+    fs::write(bundle.join("vmlinux"), b"kernel").unwrap();
+    fs::write(bundle.join("rootfs.ext4"), b"disk").unwrap();
+    let digest = common::canonical_bundle_digest(&bundle);
     let micro = env.micro_shim.to_string_lossy().into_owned();
-    let output = env.run(
-        &["project", "plan", "-f", &file],
-        &[("VMCRATE_MICRO_BIN", &micro)],
-    );
-    assert_ne!(output.status.code(), Some(0), "Apple-only plan succeeded");
-    assert!(out_str(&output).contains("requires Apple Silicon macOS"));
-}
-
-#[test]
-fn rich_json_contains_legacy_top_level_fields_and_uses_binding_name() {
-    let env = setup("uxr");
-    let file = manifest(&env, &one_machine(&env));
-    let micro = env.micro_shim.to_string_lossy().into_owned();
-    for verb in ["plan", "status"] {
-        let legacy = env.run(
-            &["project", verb, "-f", &file, "--json"],
-            &[("VMCRATE_MICRO_BIN", &micro)],
+    let apple = cfg!(all(target_os = "macos", target_arch = "aarch64"));
+    for (mode, driver, tail, refused) in [
+        // An explicit target outside the claimed set, on any host.
+        (
+            "micro",
+            "micro",
+            "    target: {os: windows, arch: arm64}\n",
+            true,
+        ),
+        (
+            "micro",
+            "micro",
+            "    target: {os: linux, arch: x86_64}\n",
+            true,
+        ),
+        // The Tart profile exists on macOS/arm64 only.
+        ("full", "tart", "", !apple),
+    ] {
+        let file = manifest(
+            &env,
+            &format!(
+                "apiVersion: bewray.dev/v1alpha1\nkind: Project\nmachines:\n  - name: builder\n    mode: {mode}\n    driver: {driver}\n    image: ./image\n    imageDigest: {digest}\n{tail}"
+            ),
         );
-        let rich = env.run(
-            &["project", verb, "-f", &file, "-o", "json"],
-            &[("VMCRATE_MICRO_BIN", &micro)],
-        );
-        assert_eq!(legacy.status.code(), Some(0), "{}", out_str(&legacy));
-        assert_eq!(rich.status.code(), Some(0), "{}", out_str(&rich));
-        let legacy_json: serde_json::Value = serde_json::from_slice(&legacy.stdout).unwrap();
-        let rich_json: serde_json::Value = serde_json::from_slice(&rich.stdout).unwrap();
-        // Rich JSON is a new schema generation; its version is independent of legacy v1.
-        if verb == "status" {
-            assert_eq!(legacy_json.get("version"), Some(&serde_json::json!(1)));
-        } else {
-            assert!(legacy_json.get("version").is_none());
+        if !refused {
+            continue;
         }
-        assert_eq!(rich_json.get("version"), Some(&serde_json::json!(2)));
-        for key in legacy_json.as_object().unwrap().keys() {
-            if key == "version" {
-                continue;
-            }
-            assert!(
-                rich_json.get(key).is_some(),
-                "{verb} rich JSON missing legacy field {key}; legacy={legacy_json}; rich={rich_json}"
-            );
-        }
-        let legacy_machines = legacy_json["machines"].as_array().unwrap();
-        let rich_machines = rich_json["machines"].as_array().unwrap();
-        for legacy_machine in legacy_machines {
-            let machine_id = &legacy_machine["machine_id"];
-            let rich_machine = rich_machines
-                .iter()
-                .find(|machine| machine.get("machine_id") == Some(machine_id))
-                .unwrap_or_else(|| panic!("{verb} rich JSON missing machine {machine_id}"));
-            for (key, value) in legacy_machine.as_object().unwrap() {
-                assert_eq!(
-                    rich_machine.get(key),
-                    Some(value),
-                    "{verb} rich machine data differs for {key}; legacy={legacy_machine}; rich={rich_machine}"
+        for format in [None, Some("json")] {
+            let mut args = vec!["project", "plan", "-f", &file];
+            args.extend(format.into_iter().flat_map(|f| ["-o", f]));
+            let output = env.run(&args, &[("VMCRATE_MICRO_BIN", &micro)]);
+            assert_eq!(output.status.code(), Some(3), "{}", out_str(&output));
+            if format.is_some() {
+                let document: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+                assert_eq!(document["schema"], "bewray.dev/error/v1");
+                assert_eq!(document["error"]["kind"], "unsupported");
+                assert_eq!(document["error"]["exit_code"], 3);
+            } else {
+                assert!(output.stdout.is_empty(), "{}", out_str(&output));
+                assert!(
+                    String::from_utf8_lossy(&output.stderr).contains("unsupported target"),
+                    "{}",
+                    out_str(&output)
                 );
             }
         }
+        assert!(env.micro_calls_log().is_empty(), "provider was contacted");
+        assert!(env.calls_log().is_empty(), "provider was contacted");
+        assert!(!env.state_dir().join("p").exists(), "state was written");
     }
 }
 
+/// There is one JSON surface: `-o json` prints one versioned document, the
+/// legacy `--json` switches are gone, and a document names a machine without
+/// any host path or debug rendering.
 #[test]
-fn project_help_documents_conflict_and_legacy_empty_status_is_unchanged() {
+fn json_documents_are_versioned_and_legacy_json_is_gone() {
+    let env = setup("uxr");
+    let file = manifest(&env, &one_machine(&env));
+    let micro = env.micro_shim.to_string_lossy().into_owned();
+    for verb in ["plan", "status", "validate"] {
+        let legacy = env.run(&["project", verb, "-f", &file, "--json"], &[]);
+        assert_eq!(
+            legacy.status.code(),
+            Some(2),
+            "{verb}: {}",
+            out_str(&legacy)
+        );
+        assert!(legacy.stdout.is_empty(), "{verb}: {}", out_str(&legacy));
+    }
+    if !cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        return;
+    }
+    let plan = env.run(
+        &["project", "plan", "-f", &file, "-o", "json"],
+        &[("VMCRATE_MICRO_BIN", &micro)],
+    );
+    assert_success(&plan, "JSON plan");
+    let plan: serde_json::Value = serde_json::from_slice(&plan.stdout).unwrap();
+    assert_eq!(plan["schema"], "bewray.dev/plan/v1");
+    assert_eq!(plan["static"], true);
+    assert_eq!(
+        plan["project"].as_str().unwrap(),
+        std::path::Path::new(&file)
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+    );
+    assert_eq!(plan["machines"][0]["machine_id"], "builder");
+    assert_eq!(plan["machines"][0]["action"], "create");
+    assert_eq!(plan["machines"][0]["runtime_evidence"], false);
+    let text = plan.to_string();
+    assert!(
+        !text.contains(&env.tmp.to_string_lossy().to_string()),
+        "{text}"
+    );
+}
+
+#[test]
+fn project_help_documents_the_output_switch() {
     let help = Command::new(env!("CARGO_BIN_EXE_vmcrate"))
         .args(["project", "status", "--help"])
         .output()
         .unwrap();
     assert!(help.status.success());
     let text = String::from_utf8_lossy(&help.stdout);
-    assert!(text.contains("--output") && text.contains("--json") && text.contains("conflicts"));
+    assert!(text.contains("--output") && text.contains("json"));
+    assert!(!text.contains("--json"), "{text}");
     let env = setup("uxe");
     let file = manifest(&env, EMPTY);
-    let legacy = env.run(&["project", "status", "-f", &file, "--json"], &[]);
-    assert_eq!(legacy.status.code(), Some(0));
+    let status = env.run(&["project", "status", "-f", &file], &[]);
+    assert_eq!(status.status.code(), Some(0));
     assert_eq!(
-        serde_json::from_slice::<serde_json::Value>(&legacy.stdout).unwrap(),
-        serde_json::json!({"version":1,"machines":[]})
+        String::from_utf8_lossy(&status.stdout),
+        "no machines applied\n"
     );
-    let conflict = env.run(&["project", "status", "--json", "-o", "human"], &[]);
-    assert_eq!(conflict.status.code(), Some(2));
-    assert!(conflict.stdout.is_empty());
+}
+
+/// A closed reader is the reader's decision: a read-only command ends
+/// quietly instead of panicking inside `println!`.
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
+fn broken_pipe_is_not_a_failure_for_a_read_only_command() {
+    let env = setup("uxb");
+    let file = manifest(&env, &one_machine(&env));
+    let micro = env.micro_shim.to_string_lossy().into_owned();
+    for args in [
+        vec!["project", "plan", "-f", &file],
+        vec!["project", "plan", "-f", &file, "-o", "json"],
+    ] {
+        let output = run_with_closed_stdout(&env, &args, &[("VMCRATE_MICRO_BIN", &micro)]);
+        assert_eq!(output.status.code(), Some(0), "{args:?}: {output:?}");
+        assert!(
+            output.stderr.is_empty(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
+
+/// A mutating command is never interrupted by a closed reader: the effect
+/// finishes and the outcome is reported on stderr instead of being lost.
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
+fn closed_reader_does_not_interrupt_apply_and_reports_on_stderr() {
+    let env = setup("uxm");
+    let file = manifest(&env, &one_machine(&env));
+    let micro = env.micro_shim.to_string_lossy().into_owned();
+    let output = run_with_closed_stdout(
+        &env,
+        &["project", "apply", "-f", &file],
+        &[("VMCRATE_MICRO_BIN", &micro)],
+    );
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("apply: 1 machine(s) completed"), "{stderr}");
+    assert!(!stderr.contains("panicked"), "{stderr}");
+    let status = env.run(
+        &["project", "status", "-f", &file],
+        &[("VMCRATE_MICRO_BIN", &micro)],
+    );
+    assert_success(&status, "the machine was applied");
+    assert!(out_str(&status).contains("builder\trunning\tready"));
+}
+
+/// `project exec` separates the guest status from a management failure: an
+/// unknown machine is `200` by default and a typed document with `-o json`.
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
+fn exec_management_failure_is_200_or_a_typed_document() {
+    let env = setup("uxx");
+    let file = manifest(&env, &one_machine(&env));
+    let micro = env.micro_shim.to_string_lossy().into_owned();
+    let plain = env.run(
+        &[
+            "project",
+            "exec",
+            "-f",
+            &file,
+            "ghost",
+            "--",
+            "/usr/bin/true",
+        ],
+        &[("VMCRATE_MICRO_BIN", &micro)],
+    );
+    assert_eq!(plain.status.code(), Some(200), "{}", out_str(&plain));
+    assert!(
+        String::from_utf8_lossy(&plain.stderr).contains("ghost: machine is not admitted"),
+        "{}",
+        out_str(&plain)
+    );
+    let json = env.run(
+        &[
+            "project",
+            "exec",
+            "-f",
+            &file,
+            "ghost",
+            "-o",
+            "json",
+            "--",
+            "/usr/bin/true",
+        ],
+        &[("VMCRATE_MICRO_BIN", &micro)],
+    );
+    assert_eq!(json.status.code(), Some(1), "{}", out_str(&json));
+    let document: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
+    assert_eq!(document["schema"], "bewray.dev/error/v1");
+    assert_eq!(document["error"]["kind"], "invalid");
+    assert_eq!(document["error"]["exit_code"], 1);
 }
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
@@ -231,15 +470,24 @@ fn explicit_human_plan_shows_ordered_proposed_actions_without_writes() {
     };
 
     let human = plan(&["--output", "human"]);
-    common::assert_success(&human, "explicit human plan");
+    assert_success(&human, "explicit human plan");
     assert!(human.stderr.is_empty());
     assert_eq!(
         String::from_utf8_lossy(&human.stdout),
         "MACHINE\tACTION\nalpha\tcreate\nzeta\tcreate\n"
     );
 
+    // The default is the same without the header, for `read`.
+    let rows = plan(&[]);
+    assert_success(&rows, "default plan");
+    assert!(rows.stderr.is_empty(), "{}", out_str(&rows));
+    assert_eq!(
+        String::from_utf8_lossy(&rows.stdout),
+        "alpha\tcreate\nzeta\tcreate\n"
+    );
+
     let json = plan(&["-o", "json"]);
-    common::assert_success(&json, "explicit JSON plan");
+    assert_success(&json, "explicit JSON plan");
     let json: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
     let actions = json["machines"].as_array().unwrap();
     assert_eq!(actions.len(), 2);

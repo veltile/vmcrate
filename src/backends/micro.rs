@@ -344,14 +344,20 @@ pub(crate) fn require_project_purge_marker_absent(cfg: &Config, name: &str) -> R
     }
 }
 
-/// Refuse a fresh project create if the runtime's history namespace
-/// already contains an artifact for the name. This is a read-only snapshot,
-/// never authority to replace the runtime's own create checks.
-pub(crate) fn require_project_create_history_absent(
-    cfg: &Config,
-    name: &str,
-    owner: &str,
-) -> Result<()> {
+/// What the runtime's local history says about a fresh create for a name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CreateHistory {
+    /// No artifact for this name exists in the history namespaces.
+    Clear,
+    /// The runtime kept a receipt for this name. Only a read-only runtime
+    /// observation can tell a verified retirement by this owner from foreign
+    /// history, so a static reader must stop here and say so.
+    NeedsRuntimeEvidence,
+}
+
+/// Inspect the runtime's history namespace for a name. Read-only snapshot;
+/// an unusable namespace is an error, never an empty history.
+pub(crate) fn inspect_project_create_history(cfg: &Config, name: &str) -> Result<CreateHistory> {
     crate::security::check_vm_name(name)?;
     let root = instance_root(cfg);
     let flat = format!("{name}.json");
@@ -386,39 +392,55 @@ pub(crate) fn require_project_create_history_absent(
             }
         }
     }
-    if retained_receipts {
-        let observed =
-            read_delegated_status(cfg, name, || Ok(QUERY_TIMEOUT)).with_context(|| {
-                format!("'{name}': retained_history: cannot inspect retirement evidence")
-            })?;
-        let retired = observed.json.get("retired");
-        let valid_hex = |key: &str, width: usize| {
-            retired
-                .and_then(|value| value.get(key))
-                .and_then(serde_json::Value::as_str)
-                .is_some_and(|value| {
-                    value.len() == width
-                        && value
-                            .bytes()
-                            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
-                })
-        };
-        if observed.exit_code != Some(EXIT_UNKNOWN_INSTANCE)
-            || observed.state.as_deref() != Some("absent")
-            || observed.json.get("pending_spawn").is_some()
-            || !retired.is_some_and(|record| {
-                record["schema_version"].as_u64() == Some(1)
-                    && record["name"].as_str() == Some(name)
-                    && record["owner_run_id"].as_str() == Some(owner)
+    Ok(if retained_receipts {
+        CreateHistory::NeedsRuntimeEvidence
+    } else {
+        CreateHistory::Clear
+    })
+}
+
+/// Refuse a fresh project create if the runtime's history namespace already
+/// contains an artifact for the name that is not the verified retirement of
+/// this very owner. Read-only; never authority to replace the runtime's own
+/// create checks.
+pub(crate) fn require_project_create_history_absent(
+    cfg: &Config,
+    name: &str,
+    owner: &str,
+) -> Result<()> {
+    if inspect_project_create_history(cfg, name)? == CreateHistory::Clear {
+        return Ok(());
+    }
+    let observed = read_delegated_status(cfg, name, || Ok(QUERY_TIMEOUT)).with_context(|| {
+        format!("'{name}': retained_history: cannot inspect retirement evidence")
+    })?;
+    let retired = observed.json.get("retired");
+    let valid_hex = |key: &str, width: usize| {
+        retired
+            .and_then(|value| value.get(key))
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|value| {
+                value.len() == width
+                    && value
+                        .bytes()
+                        .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
             })
-            || !valid_hex("generation", 32)
-            || !valid_hex("attempt_id", 32)
-            || !valid_hex("disk_id", 32)
-        {
-            bail!(
-                "'{name}': retained_history: runtime receipts artifacts must be preserved; refusing fresh create"
-            );
-        }
+    };
+    if observed.exit_code != Some(EXIT_UNKNOWN_INSTANCE)
+        || observed.state.as_deref() != Some("absent")
+        || observed.json.get("pending_spawn").is_some()
+        || !retired.is_some_and(|record| {
+            record["schema_version"].as_u64() == Some(1)
+                && record["name"].as_str() == Some(name)
+                && record["owner_run_id"].as_str() == Some(owner)
+        })
+        || !valid_hex("generation", 32)
+        || !valid_hex("attempt_id", 32)
+        || !valid_hex("disk_id", 32)
+    {
+        bail!(
+            "'{name}': retained_history: runtime receipts artifacts must be preserved; refusing fresh create"
+        );
     }
     Ok(())
 }
@@ -472,47 +494,6 @@ pub(crate) fn set_expected_disk_id(cfg: &Config, name: &str, disk_id: &str) -> R
     inst.insert("EXPECTED_DISK_ID".into(), disk_id.into());
     let path = instance_dir(cfg, name).join(INSTANCE_FILE);
     crate::fsx::write_atomic(&path, &conf_text(&inst), 0o600)?;
-    Ok(())
-}
-
-pub(crate) fn prepare_standalone_start(cfg: &Config, name: &str) -> Result<()> {
-    let dir = instance_dir(cfg, name);
-    let disk_path = dir.join("disk.json");
-    let mut inst = read_instance(cfg, name)?;
-    let disk_id = match fs::read(&disk_path) {
-        Ok(bytes) => {
-            let disk: serde_json::Value = serde_json::from_slice(&bytes)
-                .context("existing micro disk.json is unreadable; refusing resume")?;
-            Some(
-                disk.get("disk_id")
-                    .and_then(serde_json::Value::as_str)
-                    .filter(|id| !id.is_empty())
-                    .context("existing micro disk.json has no disk_id; refusing resume")?
-                    .to_owned(),
-            )
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-        Err(error) => return Err(error).context("cannot read micro disk.json; refusing start"),
-    };
-    let mut bytes = [0u8; 16];
-    fs::File::open("/dev/urandom")?.read_exact(&mut bytes)?;
-    let attempt = bytes.iter().map(|b| format!("{b:02x}")).collect::<String>();
-    inst.insert(
-        "PROJECT_INTENT".into(),
-        if disk_id.is_some() {
-            "resume"
-        } else {
-            "create"
-        }
-        .into(),
-    );
-    inst.insert("ATTEMPT_ID".into(), attempt);
-    if let Some(id) = disk_id {
-        inst.insert("EXPECTED_DISK_ID".into(), id);
-    } else {
-        inst.remove("EXPECTED_DISK_ID");
-    }
-    crate::fsx::write_atomic(&dir.join(INSTANCE_FILE), &conf_text(&inst), 0o600)?;
     Ok(())
 }
 
@@ -578,122 +559,6 @@ pub(crate) fn require_project_disk(
         bail!("DiskMissing: overlay.img is not a non-empty regular file for '{name}'");
     }
     Ok(())
-}
-
-/// Carry the checked runtime identity alongside its state, without a second
-/// observation that might refer to a different process.
-pub(crate) struct PlanStatus {
-    pub(crate) state: &'static str,
-    pub(crate) incarnation: Option<(u32, u64)>,
-}
-
-/// Inspect only ordinary, non-delegated vmcrate instances. Validate the
-/// binding before allowing the runtime to probe the local guest socket.
-pub(crate) fn plan_status(
-    cfg: &Config,
-    name: &str,
-    conf: &BTreeMap<String, String>,
-    timeout: Duration,
-) -> Result<PlanStatus> {
-    if cfg.backend != BackendKind::Micro || registry_slot_vacant(cfg, name)? {
-        bail!("microVM registry changed during inspection");
-    }
-    let dir = instance_dir(cfg, name);
-    let marker = dir.join(INSTANCE_FILE);
-    let source = crate::state::read_vm_metadata(&marker)
-        .context("invalid microVM marker")?
-        .context("invalid microVM marker")?;
-    let inst = crate::state::parse_conf(&source);
-    if inst.len() != source.lines().count()
-        || inst
-            .keys()
-            .any(|k| !matches!(k.as_str(), "CPU" | "MEMORY_MB" | "IMAGE" | "BINARY" | "PID"))
-        || inst.get("BINARY") != Some(&cfg.micro_bin)
-        || inst.get("IMAGE") != conf.get("BASE_IMAGE")
-        || inst.get("CPU") != conf.get("CPU")
-        || inst.get("MEMORY_MB") != conf.get("MEMORY_MB")
-        || inst
-            .get("PID")
-            .is_some_and(|p| !matches!(p.parse::<i32>(), Ok(2..)))
-    {
-        bail!("microVM marker does not match VM metadata");
-    }
-    let image = inst.get("IMAGE").context("missing microVM image")?;
-    let runtime = plan_record(cfg, name, &dir, Path::new(image))?;
-    let out = super::run_bounded(
-        vmicro_command(cfg)?.args(["status", "--name", name, "--read-only"]),
-        timeout,
-        "read-only vmicro status",
-    )?;
-    let json = std::str::from_utf8(&out.stdout)?;
-    let status = parse_status(json, name)?;
-    let value: serde_json::Value = serde_json::from_str(json)?;
-    if value["schema_version"].as_u64() != Some(2) {
-        bail!("read-only status requires schema v2");
-    }
-    match (out.status.code(), status.as_deref(), runtime) {
-        // A matching local marker without a runtime record is a stopped VM,
-        // not a vacant name. Never interpret an unqualified exit 129 this way.
-        (Some(EXIT_UNKNOWN_INSTANCE), Some("absent"), None) => Ok(PlanStatus {
-            state: "stopped",
-            incarnation: None,
-        }),
-        (Some(0), Some(state @ ("running" | "stopped")), Some(record))
-            if value["pid"].as_u64() == Some(u64::from(record.pid))
-                && value["image"].as_str() == record.image.to_str() =>
-        {
-            Ok(PlanStatus {
-                state: if state == "running" {
-                    "running"
-                } else {
-                    "stopped"
-                },
-                incarnation: Some((record.pid, record.created_unix)),
-            })
-        }
-        _ => bail!("read-only status could not confirm microVM identity and state"),
-    }
-}
-
-#[derive(serde::Deserialize)]
-struct PlanRecord {
-    pid: u32,
-    image: PathBuf,
-    socket_path: PathBuf,
-    created_unix: u64,
-    owner_run_id: Option<String>,
-    #[serde(default)]
-    forwards: Vec<serde_json::Value>,
-}
-
-fn plan_record(cfg: &Config, name: &str, dir: &Path, image: &Path) -> Result<Option<PlanRecord>> {
-    let path = dir.join("instance.json");
-    let Some(source) =
-        crate::state::read_vm_metadata(&path).context("invalid microVM runtime record")?
-    else {
-        return Ok(None);
-    };
-    let record: PlanRecord = serde_json::from_str(&source)?;
-    // VZ records the writable boot overlay. Firecracker records the base
-    // bundle directory and has its own per-instance socket at the state root.
-    let vz = record.socket_path == dir.join("rpc.sock") && record.image == dir.join("overlay.img");
-    let fc = record.socket_path == instance_root(cfg).join(format!("fc-vsock-{name}"))
-        && record.image == image;
-    if !(vz || fc)
-        || record.owner_run_id.is_some()
-        || !record.forwards.is_empty()
-        || record.created_unix == 0
-        || !(2..=i32::MAX as u32).contains(&record.pid)
-    {
-        bail!("unverified microVM runtime record");
-    }
-    match fs::symlink_metadata(&record.socket_path) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => return Err(e.into()),
-        Ok(meta) if meta.is_symlink() => bail!("unverified microVM socket"),
-        Ok(_) => {}
-    }
-    Ok(Some(record))
 }
 
 /// Read the instance metadata (0600 `instance.conf`, written by `clone` /
@@ -839,30 +704,6 @@ fn parse_generation(out: &str, name: &str) -> Result<Option<String>> {
     Ok(generation.map(str::to_string))
 }
 
-/// A restart would destroy the v1 evidence that the guest was running:
-/// after stop, a legacy 129 cannot distinguish absence from degraded state.
-pub(crate) fn require_restart_compatible(cfg: &Config, name: &str) -> Result<()> {
-    let out = super::run_bounded(
-        vmicro_command(cfg)?.args(["status", "--name", name]),
-        QUERY_TIMEOUT,
-        "vmicro status",
-    )?;
-    let value = serde_json::from_slice::<serde_json::Value>(&out.stdout).ok();
-    let version = value
-        .as_ref()
-        .and_then(|v| v.get("schema_version"))
-        .and_then(serde_json::Value::as_u64);
-    if version == Some(2)
-        && out.status.success()
-        && parse_status(&String::from_utf8_lossy(&out.stdout), name)?.as_deref() == Some("running")
-    {
-        return Ok(());
-    }
-    bail!(
-        "cannot restart microVM '{name}': a ready runtime with vmicro status schema v2 is required"
-    );
-}
-
 /// Positive vCPU count for the spawn spec.
 fn cpu_count(cpu: &str) -> Result<u32> {
     let parsed: u32 = cpu
@@ -994,11 +835,6 @@ pub(crate) fn set_delegation(
     let path = instance_dir(cfg, name).join(INSTANCE_FILE);
     crate::fsx::write_atomic(&path, &conf_text(&inst), 0o600)
         .with_context(|| format!("cannot update {}", path.display()))
-}
-
-/// A legacy pair may accept spawn while silently dropping its pin or owner.
-pub(crate) fn require_delegation_capabilities(cfg: &Config) -> Result<()> {
-    require_bound_spawn(cfg, false)
 }
 
 pub(crate) fn require_project_capabilities(cfg: &Config) -> Result<()> {
@@ -1363,17 +1199,6 @@ impl std::ops::Deref for DelegatedObservation {
     fn deref(&self) -> &Self::Target {
         &self.state
     }
-}
-
-/// Stop only the generation admitted for this lease and confirm absence.
-/// The generation is taken from the lease, never from a fresh name lookup.
-pub(crate) fn stop_delegated(
-    cfg: &Config,
-    name: &str,
-    owner: &str,
-    generation: &str,
-) -> Result<()> {
-    stop_bound(cfg, name, owner, generation, generation, false)
 }
 
 pub(crate) fn stop_bound(

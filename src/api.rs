@@ -152,20 +152,6 @@ pub(crate) fn micro_bundle_digest(dir: &Path) -> Result<String> {
     Ok(format!("sha256:{:x}", hasher.finalize()))
 }
 
-/// Host + adapter admission for `project apply`. Temporarily uncalled: the
-/// lead's in-flight lifecycle rewrite (rc WS1) re-wires the apply path; the
-/// fn stays so the api surface of the apply route is preserved.
-#[allow(dead_code)]
-pub(crate) fn verify_project_runtime(cfg: &Config) -> Result<()> {
-    // Only VZ is admitted in this beta. Its helper has no network NIC,
-    // exposes the agent over vsock, and supports generation-bound stop.
-    if !cfg!(all(target_os = "macos", target_arch = "aarch64")) {
-        bail!("native project apply beta currently requires Apple Silicon macOS");
-    }
-    require_backend(cfg)?;
-    backends::micro::require_project_capabilities(cfg)
-}
-
 pub(crate) fn project_slot_vacant(cfg: &Config, name: &str) -> Result<bool> {
     backends::micro::registry_slot_vacant(cfg, name)
 }

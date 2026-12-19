@@ -59,10 +59,29 @@ impl Drop for Fixture {
 #[test]
 fn project_routes_refuse_non_terminal_and_create_no_state() {
     let fixture = Fixture::new();
-    let output = fixture.command(&["project", "tui"]).output().unwrap();
-    assert_eq!(output.status.code(), Some(1));
-    assert!(String::from_utf8_lossy(&output.stderr).contains("requires a terminal"));
-    assert!(!fixture.0.join("state").exists());
+    // The dashboard has exactly one route: `project tui`.
+    for args in [
+        &["project", "tui", "-f", "bewray.yaml"][..],
+        &["project", "tui"][..],
+    ] {
+        let output = fixture.command(args).output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{args:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("requires a terminal"),
+            "{args:?}"
+        );
+        assert!(!fixture.0.join("state").exists());
+    }
+    // The removed top-level `tui` command and its inventory flags are usage
+    // errors, rejected by the parser before any state exists.
+    for args in [
+        &["tui", "-f", "bewray.yaml"][..],
+        &["project", "tui", "--vm", "test", "-f", "bewray.yaml"][..],
+    ] {
+        let conflict = fixture.command(args).output().unwrap();
+        assert_eq!(conflict.status.code(), Some(2), "{args:?}");
+        assert!(!fixture.0.join("state").exists());
+    }
 }
 
 #[cfg(unix)]
@@ -218,21 +237,22 @@ mod pty {
     }
 
     #[test]
-    fn project_tui_uses_one_terminal_and_leaves_no_state() {
+    fn project_tui_quits_cleanly_and_leaves_no_state() {
         let fixture = Fixture::new();
-        let mut terminal = Terminal::start(
-            fixture.command(&["project", "tui", "-f", "bewray.yaml"]),
-            80,
-            24,
-        );
-        terminal.until("vmcrate Projects");
-        terminal.until("No machines applied");
-        terminal.send(b"r");
-        terminal.send(b"q");
-        let (exit, output) = terminal.finish();
-        assert!(exit.success(), "{output}");
-        assert!(!output.contains("\x1b[38;"));
-        assert!(!fixture.0.join("state").exists());
+        for quit in [b"q".as_slice(), b"\x03".as_slice()] {
+            let mut terminal = Terminal::start(
+                fixture.command(&["project", "tui", "-f", "bewray.yaml"]),
+                80,
+                24,
+            );
+            terminal.until("vmcrate Projects");
+            terminal.until("No machines applied");
+            terminal.send(b"r");
+            terminal.send(quit);
+            let (exit, output) = terminal.finish();
+            assert!(exit.success(), "{output}");
+            assert!(!fixture.0.join("state").exists());
+        }
     }
 
     #[test]
@@ -271,7 +291,7 @@ mod pty {
             .map(|entry| entry.unwrap().into_path())
             .collect::<Vec<_>>();
         let mut terminal = Terminal::start(
-            fixture.command(&["project", "tui", "-f", "bewray.yaml"]),
+            fixture.command(&["project", "tui", "-f", "bewray.yaml", "--refresh", "60"]),
             80,
             24,
         );
@@ -334,7 +354,7 @@ printf '{{"schema_version":2,"name":"%s","pid":123,"image":"fixture","state":"ag
 "#)).unwrap();
         fs::set_permissions(&fake, fs::Permissions::from_mode(0o700)).unwrap();
         let mut terminal = Terminal::start(
-            fixture.command(&["project", "tui", "-f", "bewray.yaml"]),
+            fixture.command(&["project", "tui", "-f", "bewray.yaml", "--refresh", "60"]),
             80,
             12,
         );

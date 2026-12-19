@@ -1,9 +1,20 @@
-//! Local Apple Virtualization project beta. State is private to the manifest
-//! path, so ordinary single-VM commands cannot accidentally address its disks.
+//! Declarative project lifecycle for the claimed release profiles. State is
+//! private to the manifest path, so nothing outside a project can address its
+//! machines. Every command admits the whole mutable set before the first
+//! effect, journals each phase before its provider step, and reports every
+//! object — a partial application is shown, never masked.
+
+mod tart;
 
 use crate::{
     api::{self, BackendKind},
+    application::exec::{ExecResult, GuestExit},
+    application::exit::{self, Failure, FailureContext as _},
+    application::out,
+    application::profile::{self, Profile},
+    backends::tart as tart_backend,
     cli::{ProjectAction, ProjectOutput},
+    commands::project::format,
     ctx::Ctx,
     operation_lock::{AdmissionMode, OperationLocks},
     project::{MachineSpec, ProjectDocument},
@@ -15,7 +26,7 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
     fs,
-    io::{ErrorKind, Read},
+    io::{ErrorKind, Read, Write as _},
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
@@ -28,6 +39,18 @@ struct DesiredMachine {
     cpu: u32,
     memory: u32,
     exec: bool,
+    /// An explicit `network: allow` grant. Only the Tart profile has a
+    /// network device to grant; every other profile refuses it.
+    #[serde(default)]
+    network: bool,
+    /// The driver that implements the machine (`micro` or `tart`). Records
+    /// written before this field existed were all micro.
+    #[serde(default = "micro_backend")]
+    backend: String,
+}
+
+fn micro_backend() -> String {
+    "micro".to_owned()
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -145,10 +168,7 @@ impl crate::application::project::ProjectQueries for ProjectScope {
                 scope: scope_key.clone(),
                 machine: name.clone(),
             };
-            let observation = budget.require_remaining().and_then(|()| {
-                self.observation
-                    .observe(scope_key, &key, &run.generation, &run.attempt_id, budget)
-            });
+            let observation = self.observe_run_until(scope_key, &key, &run, budget);
             machines.push(project_machine_report(
                 key,
                 &run,
@@ -441,6 +461,53 @@ impl ProjectScope {
             &run.attempt_id,
         )
     }
+
+    /// Observe a machine through its own profile: the pinned vmicro binary
+    /// for a microVM, the kernel identity and Tart registry for the full
+    /// profile. `None` means "no runtime record", never "stopped".
+    fn observe_run(&self, name: &str, run: &MachineRun) -> Result<Option<String>> {
+        if tart::is_tart(run) {
+            Ok(tart::observe(self, name, run)?.map(str::to_owned))
+        } else {
+            self.observe(name, run)
+        }
+    }
+
+    /// The same observation under the caller's shared budget, in the shape
+    /// the report model expects.
+    fn observe_run_until(
+        &self,
+        scope_key: &crate::application::project::ProjectScopeKey,
+        key: &crate::application::project::MachineKey,
+        run: &MachineRun,
+        budget: crate::application::project::ProbeBudget,
+    ) -> std::result::Result<
+        Option<crate::application::project::RuntimeObservation>,
+        crate::application::project::Diagnostic,
+    > {
+        use crate::application::project::{Diagnostic, RuntimeObservation};
+        if !tart::is_tart(run) {
+            return self.observation.observe(
+                scope_key,
+                key,
+                &run.generation,
+                &run.attempt_id,
+                budget,
+            );
+        }
+        budget.require_remaining()?;
+        tart::observe(self, &key.machine, run)
+            .map(|state| {
+                state.map(|state| RuntimeObservation {
+                    state: state.to_owned(),
+                    attempt_id: (state == "running").then(|| run.attempt_id.clone()),
+                })
+            })
+            .map_err(|error| Diagnostic {
+                code: "runtime_observation_failed",
+                message: format!("{error:#}"),
+            })
+    }
 }
 
 fn check_name(name: &str) -> Result<()> {
@@ -478,17 +545,19 @@ fn event_time_ms() -> Option<u64> {
         .and_then(|duration| u64::try_from(duration.as_millis()).ok())
 }
 
+/// Read-only admission of one machine: resolve its release profile, check the
+/// policy against what that profile can enforce, and resolve the image. No
+/// provider is contacted; the image is only read (micro) or parsed (tart).
 fn decide_machine(root: &Path, spec: MachineSpec) -> Result<(String, DesiredMachine)> {
     check_name(&spec.name)?;
-    if spec.mode.as_deref() != Some("micro") || spec.driver.as_deref() != Some("micro") {
-        bail!(
-            "{}: the project beta requires mode: micro and driver: micro",
-            spec.name
-        );
-    }
+    let profile = profile::resolve(
+        spec.mode.as_deref(),
+        spec.driver.as_deref(),
+        spec.target.as_ref(),
+    )?;
     if spec.profile.is_some() || spec.ttl.is_some() || spec.disk_gb.is_some() {
         bail!(
-            "{}: profile, ttl and disk_gb are not enforced by this beta",
+            "{}: profile, ttl and disk_gb are not enforced by this release",
             spec.name
         );
     }
@@ -499,7 +568,7 @@ fn decide_machine(root: &Path, spec: MachineSpec) -> Result<(String, DesiredMach
     {
         bail!("{}: only guest-agent readiness is supported", spec.name);
     }
-    let rule = |value: Option<Option<String>>, label: &str, default| -> Result<bool> {
+    let rule = |value: Option<Option<String>>, label: &str, default: bool| -> Result<bool> {
         match value {
             None => Ok(default),
             Some(Some(mode)) if mode == "allow" => Ok(true),
@@ -510,30 +579,48 @@ fn decide_machine(root: &Path, spec: MachineSpec) -> Result<(String, DesiredMach
             ),
         }
     };
-    if rule(spec.policy_network, "network", false)?
-        || rule(spec.policy_transfer, "transfer", false)?
-        || rule(spec.policy_tty, "tty", false)?
-    {
+    let network = rule(spec.policy_network, "network", false)?;
+    let transfer = rule(spec.policy_transfer, "transfer", false)?;
+    let tty = rule(spec.policy_tty, "tty", false)?;
+    if transfer || tty {
         bail!(
-            "{}: this beta does not grant network, transfer or TTY access",
+            "{}: this release grants no host transfer or TTY access",
             spec.name
         );
     }
-    let exec = rule(spec.policy_exec, "exec", false)?;
-    let image = root
-        .join(spec.image.context("local image bundle required")?)
-        .canonicalize()?;
-    let image = image
-        .to_str()
-        .filter(|path| !path.contains(['\r', '\n']))
-        .context("unsupported local image path")?
-        .to_owned();
-    for file in ["vmlinux", "rootfs.ext4"] {
-        if !fs::metadata(Path::new(&image).join(file))?.is_file() {
-            bail!("image requires regular files vmlinux and rootfs.ext4");
-        }
+    if network && profile != Profile::TartFull {
+        bail!(
+            "{}: the {} profile has no network device, so `network: allow` cannot be enforced and is refused",
+            spec.name,
+            profile.label()
+        );
     }
+    let exec = rule(spec.policy_exec, "exec", false)?;
+    let requested = spec.image.context("image is required")?;
     let digest = spec.image_digest.context("imageDigest is required")?;
+    let (image, digest) = match profile {
+        Profile::TartFull => (
+            tart_backend::pinned_image_reference(&requested, &digest)?,
+            digest,
+        ),
+        _ => {
+            let image = root
+                .join(&requested)
+                .canonicalize()
+                .with_context(|| format!("{}: local image bundle required", spec.name))?;
+            let image = image
+                .to_str()
+                .filter(|path| !path.contains(['\r', '\n']))
+                .context("unsupported local image path")?
+                .to_owned();
+            for file in ["vmlinux", "rootfs.ext4"] {
+                if !fs::metadata(Path::new(&image).join(file))?.is_file() {
+                    bail!("image requires regular files vmlinux and rootfs.ext4");
+                }
+            }
+            (image, digest)
+        }
+    };
     let cpu = spec.cpu.unwrap_or(1);
     let memory = spec.memory_mib.unwrap_or(512);
     if cpu > 8 || !(256..=8192).contains(&memory) {
@@ -542,6 +629,10 @@ fn decide_machine(root: &Path, spec: MachineSpec) -> Result<(String, DesiredMach
             spec.name
         );
     }
+    let backend = match profile {
+        Profile::TartFull => "tart",
+        Profile::VzMicro | Profile::FirecrackerMicro => "micro",
+    };
     Ok((
         spec.name,
         DesiredMachine {
@@ -550,26 +641,51 @@ fn decide_machine(root: &Path, spec: MachineSpec) -> Result<(String, DesiredMach
             cpu,
             memory,
             exec,
+            network,
+            backend: backend.to_owned(),
         },
     ))
 }
 
+/// An invalid-spec failure with its typed kind attached.
+fn invalid(message: String) -> anyhow::Error {
+    exit::CommandError {
+        failure: Failure::Invalid,
+        message,
+    }
+    .into()
+}
+
+fn load_document(scope: &ProjectScope) -> Result<ProjectDocument> {
+    crate::project::load(&scope.manifest).map_err(|error| match error {
+        crate::project::LoadError::Invalid(violations) => {
+            let issues = violations
+                .into_iter()
+                .map(|issue| format!("{}: {}", issue.field_path, issue.code))
+                .collect::<Vec<_>>()
+                .join("; ");
+            invalid(format!("invalid project: {issues}"))
+        }
+        crate::project::LoadError::Parse(message) => {
+            invalid(format!("invalid project YAML: {message}"))
+        }
+        crate::project::LoadError::Io(error) => error.into(),
+    })
+}
+
 fn desired(scope: &ProjectScope) -> Result<BTreeMap<String, DesiredMachine>> {
-    let ProjectDocument { machines } =
-        crate::project::load(&scope.manifest).map_err(|error| match error {
-            crate::project::LoadError::Invalid(violations) => {
-                let issues = violations
-                    .into_iter()
-                    .map(|issue| format!("{}: {}", issue.field_path, issue.code))
-                    .collect::<Vec<_>>()
-                    .join("; ");
-                anyhow::anyhow!("invalid project: {issues}")
-            }
-            crate::project::LoadError::Parse(message) => {
-                anyhow::anyhow!("invalid project YAML: {message}")
-            }
-            crate::project::LoadError::Io(error) => error.into(),
-        })?;
+    let ProjectDocument {
+        machines, routes, ..
+    } = load_document(scope)?;
+    if !routes.is_empty() {
+        return exit::fail(
+            Failure::Unsupported,
+            format!(
+                "the project declares {} guest-to-guest route(s); no runtime in this release serves routes, so nothing is applied",
+                routes.len()
+            ),
+        );
+    }
     let root = scope.manifest.parent().context("manifest has no parent")?;
     let desired: BTreeMap<_, _> = machines
         .into_iter()
@@ -581,6 +697,37 @@ fn desired(scope: &ProjectScope) -> Result<BTreeMap<String, DesiredMachine>> {
         bail!("combined project limit is 8 vCPUs and 8192 MiB");
     }
     Ok(desired)
+}
+
+/// The manifest's machines in start order: every machine follows all of its
+/// `dependsOn` entries; independent machines keep document order.
+fn dependency_order(scope: &ProjectScope) -> Result<Vec<String>> {
+    let document = load_document(scope)?;
+    let order = crate::project::start_order(&document.machines)
+        .context("the project has a dependency cycle")?;
+    Ok(order
+        .into_iter()
+        .map(|index| document.machines[index].name.clone())
+        .collect())
+}
+
+/// Verify every runtime the project needs, before the first effect. Each
+/// profile checks only what its own driver requires; a mixed project checks
+/// both, and neither is contacted when no machine uses it.
+fn verify_runtimes(scope: &ProjectScope, desired: &BTreeMap<String, DesiredMachine>) -> Result<()> {
+    if desired.values().any(|machine| machine.backend != "tart") {
+        // The host is already a claimed profile (checked in `decide_machine`);
+        // the pinned vmicro binary must advertise the project contract.
+        crate::backends::Backend::require(&crate::backends::micro::MICRO, &scope.ctx.cfg)
+            .kind_with(Failure::Unsupported, || "vmicro runtime".to_owned())?;
+        crate::backends::micro::require_project_capabilities(&scope.ctx.cfg)
+            .kind_with(Failure::Unsupported, || "vmicro runtime".to_owned())?;
+    }
+    if desired.values().any(|machine| machine.backend == "tart") {
+        tart_backend::verified_tart(&scope.ctx.cfg)
+            .kind_with(Failure::Unsupported, || "Tart".to_owned())?;
+    }
+    Ok(())
 }
 
 #[derive(Clone, Copy)]
@@ -608,8 +755,10 @@ fn preflight_purge_markers(
     scope: &ProjectScope,
     desired: &BTreeMap<String, DesiredMachine>,
 ) -> Result<()> {
-    for name in desired.keys() {
-        api::require_project_purge_marker_absent(&scope.ctx.cfg, name)?;
+    for (name, machine) in desired {
+        if !tart::is_tart_backend(machine) {
+            api::require_project_purge_marker_absent(&scope.ctx.cfg, name)?;
+        }
     }
     Ok(())
 }
@@ -628,24 +777,61 @@ fn plan(
         }
     }
     let mut actions = Vec::new();
-    for (name, spec) in desired {
+    for name in dependency_order(scope)? {
+        let spec = &desired[&name];
         let socket = scope
             .ctx
             .state
             .dir
             .join("micro")
-            .join(name)
+            .join(&name)
             .join("rpc.sock");
-        if socket.as_os_str().as_encoded_bytes().len() >= 104 {
+        if !tart::is_tart_backend(spec) && socket.as_os_str().as_encoded_bytes().len() >= 104 {
             bail!("'{name}': project socket path is too long; choose a shorter VMCRATE_STATE_DIR");
         }
-        let action = match current.machines.get(name) {
+        let action = match current.machines.get(&name) {
+            None if tart::is_tart_backend(spec) => {
+                tart::admit_create(scope, &name, spec)?;
+                Action::Create
+            }
             None => {
-                if !api::project_slot_vacant(&scope.ctx.cfg, name)? {
+                if !api::project_slot_vacant(&scope.ctx.cfg, &name)? {
                     bail!("'{name}' has unowned runtime state; refusing adoption");
                 }
-                api::require_project_create_history_absent(&scope.ctx.cfg, name, &scope.owner)?;
+                api::require_project_create_history_absent(&scope.ctx.cfg, &name, &scope.owner)?;
                 Action::Create
+            }
+            Some(run) if tart::is_tart(run) => {
+                let mut previous = run.desired.clone();
+                previous.exec = spec.exec;
+                if &previous != spec {
+                    bail!(
+                        "'{name}' has a changed machine specification; stop and destroy before replacing it"
+                    );
+                }
+                let observed = tart::observe(scope, &name, run)?;
+                match (run.phase, observed) {
+                    (Phase::Ready, Some("running")) if run.desired.exec != spec.exec => {
+                        Action::UpdatePolicy
+                    }
+                    (Phase::Ready, Some("running")) => Action::Keep,
+                    (Phase::Starting, Some("running")) => Action::Recover,
+                    (Phase::Prepared | Phase::CreatePending, None) => {
+                        tart::admit_create(scope, &name, spec)?;
+                        Action::Create
+                    }
+                    (Phase::Prepared | Phase::CreatePending | Phase::Stopped, Some("stopped")) => {
+                        Action::Start
+                    }
+                    (Phase::Starting | Phase::Stopping, Some("stopped")) => bail!(
+                        "'{name}': reconciliation_required: an interrupted {:?} left the VM stopped without a recorded receipt; run `project stop` to record it",
+                        run.phase
+                    ),
+                    _ => bail!(
+                        "'{name}' has unconfirmed state ({:?}); inspect project status",
+                        run.phase
+                    ),
+                }
             }
             Some(run) => {
                 let mut previous = run.desired.clone();
@@ -655,7 +841,7 @@ fn plan(
                         "'{name}' has a changed machine specification; stop and destroy before replacing it"
                     );
                 }
-                let observed = scope.observe(name, run)?;
+                let observed = scope.observe(&name, run)?;
                 match (run.phase, observed.as_deref()) {
                     (Phase::Stopping, None) => {
                         bail!("'{name}' has no matching stop receipt; refusing resume")
@@ -693,7 +879,7 @@ fn plan(
 
 fn verify_images(desired: &BTreeMap<String, DesiredMachine>) -> Result<()> {
     let mut hashes = BTreeMap::new();
-    for spec in desired.values() {
+    for spec in desired.values().filter(|spec| !tart::is_tart_backend(spec)) {
         let actual = match hashes.entry(spec.image.as_str()) {
             std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
             std::collections::btree_map::Entry::Vacant(entry) => {
@@ -819,271 +1005,463 @@ fn read_created_disk_id(disk_path: &Path, name: &str) -> Result<String> {
 fn apply(scope: &ProjectScope) -> Result<i32> {
     let desired = desired(scope)?;
     preflight_purge_markers(scope, &desired)?;
-    api::verify_project_runtime(&scope.ctx.cfg)?;
+    verify_runtimes(scope, &desired)?;
     verify_images(&desired)?;
     let _guard = scope.lock()?;
     let mut current = scope.read()?;
     let actions = plan(scope, &current, &desired)?;
-    for (name, action) in actions {
+    apply_actions(scope, &mut current, &desired, actions)
+}
+
+/// Apply the planned actions in start order, one object at a time, and stop
+/// at the first failure. Every object is reported on stdout (`<machine>
+/// <outcome>`), so a partial application is visible instead of masked;
+/// machines after the failing one are never touched.
+fn apply_actions(
+    scope: &ProjectScope,
+    current: &mut ProjectState,
+    desired: &BTreeMap<String, DesiredMachine>,
+    actions: Vec<(String, Action)>,
+) -> Result<i32> {
+    let total = actions.len();
+    let mut completed = 0usize;
+    for (index, (name, action)) in actions.into_iter().enumerate() {
         let spec = &desired[&name];
-        if matches!(action, Action::Keep | Action::UpdatePolicy) {
-            let run_snapshot = &current.machines[&name];
-            let observation = api::observe_project_run_detail(
-                &scope.ctx.cfg,
-                &name,
-                &scope.owner,
-                &run_snapshot.generation,
-                &run_snapshot.attempt_id,
-            )?;
-            if !observation.as_ref().is_some_and(|o| o.state == "running") {
-                bail!(
-                    "{name}: guest is not running; state remains {:?}",
-                    run_snapshot.phase
-                );
+        match apply_one(scope, current, &name, action, spec) {
+            Ok(label) => {
+                out::line(format!("{name}\t{label}"))?;
+                completed += 1;
             }
-            guest_ready(observation.unwrap().capabilities, spec.exec)
-                .map_err(|reason| anyhow::anyhow!("{name}: {reason}; state remains Ready"))?;
-            let run = current.machines.get_mut(&name).unwrap();
-            run.phase = Phase::Ready;
-            run.desired.exec = spec.exec;
-            scope.save(&current)?;
-            println!("{name}\t{}", action.label());
-            continue;
+            Err(error) => {
+                let code = exit::exit_code(&error);
+                out::line(format!("{name}\tfailed\t{code}"))?;
+                let pending = total - index - 1;
+                out::rescue(format!(
+                    "apply stopped at '{name}' (exit {code}); {completed} machine(s) completed, {pending} not changed"
+                ));
+                return Err(error.context(format!(
+                    "apply stopped at '{name}' (exit {code}); {completed} machine(s) completed, {pending} not changed"
+                )));
+            }
+        }
+    }
+    out::rescue(format!("apply: {completed} machine(s) completed"));
+    Ok(0)
+}
+
+fn apply_one(
+    scope: &ProjectScope,
+    current: &mut ProjectState,
+    name: &str,
+    action: Action,
+    spec: &DesiredMachine,
+) -> Result<&'static str> {
+    if tart::is_tart_backend(spec) {
+        apply_tart_one(scope, current, name, action, spec)
+    } else {
+        apply_micro_one(scope, current, name, action, spec)
+    }
+}
+
+/// The Tart branch of one apply action. Each phase is saved before the
+/// provider step it precedes, so an interrupted run leaves a state the next
+/// `plan` refuses to guess about.
+fn apply_tart_one(
+    scope: &ProjectScope,
+    current: &mut ProjectState,
+    name: &str,
+    action: Action,
+    spec: &DesiredMachine,
+) -> Result<&'static str> {
+    let requires_running = matches!(
+        action,
+        Action::Keep | Action::UpdatePolicy | Action::Recover
+    );
+    if requires_running {
+        let run = &current.machines[name];
+        if tart::observe(scope, name, run)? != Some("running") {
+            bail!(
+                "{name}: the recorded Tart process is not running; state remains {:?}",
+                run.phase
+            );
         }
         if matches!(action, Action::Recover) {
-            let run = &current.machines[&name];
-            let observed = api::observe_project_run_detail(
-                &scope.ctx.cfg,
-                &name,
-                &scope.owner,
-                &run.generation,
-                &run.attempt_id,
-            )?;
-            let observation = observed
-                .as_ref()
-                .filter(|o| o.state == "running")
-                .context("recovery guest is not running; state remains Starting")?;
-            guest_ready(observation.capabilities, spec.exec)
-                .map_err(|reason| anyhow::anyhow!("{name}: {reason}; state remains Starting"))?;
-            api::require_project_disk(&scope.ctx.cfg, &name, &scope.owner, &spec.digest)
-                .with_context(|| {
-                    format!("{name}: recovery disk proof failed; state remains Starting")
-                })?;
-            let disk_path = scope
-                .ctx
-                .state
-                .dir
-                .join("micro")
-                .join(&name)
-                .join("disk.json");
-            let disk: serde_json::Value =
-                serde_json::from_slice(&fs::read(&disk_path).with_context(|| {
-                    format!("{name}: recovery disk.json missing; state remains Starting")
-                })?)?;
-            let disk_id = disk
-                .get("disk_id")
-                .and_then(serde_json::Value::as_str)
-                .context("recovery disk.json missing disk_id; state remains Starting")?
-                .to_owned();
-            if current.machines[&name]
-                .disk_id
-                .as_deref()
-                .is_some_and(|old| old != disk_id)
-            {
-                bail!("{name}: recovery disk identity mismatch; state remains Starting");
-            }
-            let run = current.machines.get_mut(&name).unwrap();
-            run.disk_id = Some(disk_id);
-            run.phase = Phase::Ready;
-            run.launch_events
-                .disk_attached_ms
-                .get_or_insert_with(|| event_time_ms().unwrap_or(0));
-            run.launch_events.ready_ms = event_time_ms();
-            run.desired.exec = spec.exec;
-            scope.save(&current)?;
-            println!("{name}\t{}", action.label());
-            continue;
+            let run = &current.machines[name];
+            tart::wait_ready(scope, name, run)?;
         }
-        if let Action::Create = action {
-            current.machines.insert(
-                name.clone(),
-                MachineRun {
-                    desired: spec.clone(),
-                    generation: generation()?,
-                    attempt_id: attempt_id()?,
-                    disk_id: None,
-                    operation: Some("create".into()),
-                    phase: Phase::CreatePending,
-                    launch_events: crate::metrics::LaunchEvents::default(),
-                },
-            );
-            scope.save(&current)?;
-        }
-        let prior_phase = current.machines[&name].phase;
-        let create_intent = prior_phase == Phase::CreatePending
-            || prior_phase == Phase::Prepared && current.machines[&name].disk_id.is_none();
-        let resuming = matches!(prior_phase, Phase::Stopped | Phase::ResumePending)
-            || (prior_phase == Phase::Prepared && current.machines[&name].disk_id.is_some());
-        if resuming {
-            api::require_project_disk(&scope.ctx.cfg, &name, &scope.owner, &spec.digest)
-                .with_context(|| format!("{name}: disk proof failed; state preserved"))?;
-            let disk_path = scope
-                .ctx
-                .state
-                .dir
-                .join("micro")
-                .join(&name)
-                .join("disk.json");
-            let disk: serde_json::Value = serde_json::from_slice(
-                &fs::read(&disk_path)
-                    .with_context(|| format!("{name}: disk.json missing; state preserved"))?,
-            )?;
-            let expected_disk_id = current.machines[&name].disk_id.clone();
-            if disk.get("disk_id").and_then(serde_json::Value::as_str)
-                != expected_disk_id.as_deref()
-            {
-                bail!("{name}: disk identity mismatch; state preserved");
-            }
-        }
-        let run = current.machines.get_mut(&name).unwrap();
+        let run = current.machines.get_mut(name).unwrap();
+        run.phase = Phase::Ready;
         run.desired.exec = spec.exec;
-        if !matches!(action, Action::Create) {
-            run.attempt_id = attempt_id()?;
-        }
-        if create_intent {
-            run.phase = Phase::CreatePending;
-            run.operation = Some("create".into());
-        }
-        run.launch_events = crate::metrics::LaunchEvents {
-            admitted_ms: event_time_ms(),
-            image_verified_ms: event_time_ms(),
-            disk_attached_ms: run.disk_id.as_ref().and_then(|_| event_time_ms()),
-            ..Default::default()
-        };
-        if resuming {
-            run.phase = Phase::ResumePending;
-            run.operation = Some("resume".into());
-        }
-        scope.save(&current)?;
-        let cfg = &scope.ctx.cfg;
-        if create_intent && api::project_slot_vacant(cfg, &name)? {
-            api::clone_with_digest(
-                cfg,
-                &name,
-                &spec.image,
-                &spec.cpu.to_string(),
-                &spec.memory.to_string(),
-                Some(&spec.digest),
-            )?;
-        }
-        api::set_project_spawn_intent(cfg, &name, if resuming { "resume" } else { "create" })?;
-        api::set_project_attempt(cfg, &name, &current.machines[&name].attempt_id)?;
-        if resuming {
-            api::set_expected_disk_id(
-                cfg,
-                &name,
-                current.machines[&name]
-                    .disk_id
-                    .as_deref()
-                    .context("resume has no recorded disk_id")?,
-            )?;
-        }
-        api::set_resources(cfg, &name, &spec.cpu.to_string(), &spec.memory.to_string())?;
-        api::bind_project_run(
-            cfg,
+        run.launch_events.agent_negotiated_ms = event_time_ms();
+        run.launch_events.ready_ms = event_time_ms();
+        scope.save(current)?;
+        return Ok(action.label());
+    }
+    let creating = matches!(action, Action::Create);
+    if creating {
+        current.machines.insert(
+            name.to_owned(),
+            MachineRun {
+                desired: spec.clone(),
+                generation: generation()?,
+                attempt_id: attempt_id()?,
+                disk_id: None,
+                operation: Some("create".into()),
+                phase: Phase::CreatePending,
+                launch_events: crate::metrics::LaunchEvents::default(),
+            },
+        );
+        scope.save(current)?;
+        let run = &current.machines[name];
+        tart::create(scope, name, run)?;
+    }
+    let run = current.machines.get_mut(name).unwrap();
+    if !creating {
+        run.attempt_id = attempt_id()?;
+    }
+    run.desired.exec = spec.exec;
+    run.operation = Some(if creating { "create" } else { "start" }.into());
+    run.launch_events = crate::metrics::LaunchEvents {
+        admitted_ms: event_time_ms(),
+        image_verified_ms: event_time_ms(),
+        disk_attached_ms: event_time_ms(),
+        ..Default::default()
+    };
+    // Durable intent before the effect: a crash from here on leaves Starting.
+    run.phase = Phase::Starting;
+    scope.save(current)?;
+    let run = &current.machines[name];
+    tart::launch(scope, name, run)?;
+    current
+        .machines
+        .get_mut(name)
+        .unwrap()
+        .launch_events
+        .provider_started_ms = event_time_ms();
+    scope.save(current)?;
+    let run = &current.machines[name];
+    tart::wait_ready(scope, name, run)?;
+    let run = current.machines.get_mut(name).unwrap();
+    run.launch_events.agent_negotiated_ms = event_time_ms();
+    run.launch_events.ready_ms = event_time_ms();
+    run.phase = Phase::Ready;
+    scope.save(current)?;
+    Ok("running")
+}
+
+/// The microVM branch of one apply action (Apple Virtualization and
+/// Firecracker through the pinned vmicro binary).
+fn apply_micro_one(
+    scope: &ProjectScope,
+    current: &mut ProjectState,
+    name: &str,
+    action: Action,
+    spec: &DesiredMachine,
+) -> Result<&'static str> {
+    let name = name.to_owned();
+    if matches!(action, Action::Keep | Action::UpdatePolicy) {
+        let run_snapshot = &current.machines[&name];
+        let observation = api::observe_project_run_detail(
+            &scope.ctx.cfg,
             &name,
             &scope.owner,
-            &current.machines[&name].generation,
+            &run_snapshot.generation,
+            &run_snapshot.attempt_id,
         )?;
-        let mut args = api::build_run_args(cfg, false, "linux", "no", &[], &scope.ctx.state.dir)?;
-        args.push(name.clone());
-        current.machines.get_mut(&name).unwrap().phase = Phase::Starting;
-        scope.save(&current)?;
-        api::run_detached(cfg, &args, &scope.ctx.state.log_file(&name)).with_context(|| {
-            format!("{name}: start not confirmed; inspect project status and its log")
-        })?;
-        current
-            .machines
-            .get_mut(&name)
-            .unwrap()
-            .launch_events
-            .provider_started_ms = event_time_ms();
-        scope.save(&current)?;
-        let run = &current.machines[&name];
-        if run.phase != Phase::Starting {
-            bail!("{name}: startup observation requires a recorded Starting attempt");
+        if !observation.as_ref().is_some_and(|o| o.state == "running") {
+            bail!(
+                "{name}: guest is not running; state remains {:?}",
+                run_snapshot.phase
+            );
         }
-        let expected = api::StartingProjectRun {
-            name: &name,
-            owner: &scope.owner,
-            generation: &run.generation,
-            attempt_id: &run.attempt_id,
-            disk_id: run.disk_id.as_deref(),
-        };
-        wait_for_starting_guest(
-            &name,
-            spec.exec,
-            Instant::now() + Duration::from_secs(35),
-            |deadline| api::observe_starting_project_run(&scope.ctx.cfg, &expected, deadline),
-            Instant::now,
-            std::thread::sleep,
-        )?;
-        complete_start_after_agent(
-            current.machines.get_mut(&name).unwrap(),
-            || {
-                if resuming {
-                    return Ok(None);
-                }
-                let disk_path = scope
-                    .ctx
-                    .state
-                    .dir
-                    .join("micro")
-                    .join(&name)
-                    .join("disk.json");
-                read_created_disk_id(&disk_path, &name).map(Some)
-            },
-            event_time_ms,
-        )?;
-        scope.save(&current)?;
-        println!("{name}\trunning");
+        guest_ready(observation.unwrap().capabilities, spec.exec)
+            .map_err(|reason| anyhow::anyhow!("{name}: {reason}; state remains Ready"))?;
+        let run = current.machines.get_mut(&name).unwrap();
+        run.phase = Phase::Ready;
+        run.desired.exec = spec.exec;
+        scope.save(current)?;
+        return Ok(action.label());
     }
-    Ok(0)
+    if matches!(action, Action::Recover) {
+        let run = &current.machines[&name];
+        let observed = api::observe_project_run_detail(
+            &scope.ctx.cfg,
+            &name,
+            &scope.owner,
+            &run.generation,
+            &run.attempt_id,
+        )?;
+        let observation = observed
+            .as_ref()
+            .filter(|o| o.state == "running")
+            .context("recovery guest is not running; state remains Starting")?;
+        guest_ready(observation.capabilities, spec.exec)
+            .map_err(|reason| anyhow::anyhow!("{name}: {reason}; state remains Starting"))?;
+        api::require_project_disk(&scope.ctx.cfg, &name, &scope.owner, &spec.digest).with_context(
+            || format!("{name}: recovery disk proof failed; state remains Starting"),
+        )?;
+        let disk_path = scope
+            .ctx
+            .state
+            .dir
+            .join("micro")
+            .join(&name)
+            .join("disk.json");
+        let disk: serde_json::Value =
+            serde_json::from_slice(&fs::read(&disk_path).with_context(|| {
+                format!("{name}: recovery disk.json missing; state remains Starting")
+            })?)?;
+        let disk_id = disk
+            .get("disk_id")
+            .and_then(serde_json::Value::as_str)
+            .context("recovery disk.json missing disk_id; state remains Starting")?
+            .to_owned();
+        if current.machines[&name]
+            .disk_id
+            .as_deref()
+            .is_some_and(|old| old != disk_id)
+        {
+            bail!("{name}: recovery disk identity mismatch; state remains Starting");
+        }
+        let run = current.machines.get_mut(&name).unwrap();
+        run.disk_id = Some(disk_id);
+        run.phase = Phase::Ready;
+        run.launch_events
+            .disk_attached_ms
+            .get_or_insert_with(|| event_time_ms().unwrap_or(0));
+        run.launch_events.ready_ms = event_time_ms();
+        run.desired.exec = spec.exec;
+        scope.save(current)?;
+        return Ok(action.label());
+    }
+    if let Action::Create = action {
+        current.machines.insert(
+            name.to_owned(),
+            MachineRun {
+                desired: spec.clone(),
+                generation: generation()?,
+                attempt_id: attempt_id()?,
+                disk_id: None,
+                operation: Some("create".into()),
+                phase: Phase::CreatePending,
+                launch_events: crate::metrics::LaunchEvents::default(),
+            },
+        );
+        scope.save(current)?;
+    }
+    let prior_phase = current.machines[&name].phase;
+    let create_intent = prior_phase == Phase::CreatePending
+        || prior_phase == Phase::Prepared && current.machines[&name].disk_id.is_none();
+    let resuming = matches!(prior_phase, Phase::Stopped | Phase::ResumePending)
+        || (prior_phase == Phase::Prepared && current.machines[&name].disk_id.is_some());
+    if resuming {
+        api::require_project_disk(&scope.ctx.cfg, &name, &scope.owner, &spec.digest)
+            .with_context(|| format!("{name}: disk proof failed; state preserved"))?;
+        let disk_path = scope
+            .ctx
+            .state
+            .dir
+            .join("micro")
+            .join(&name)
+            .join("disk.json");
+        let disk: serde_json::Value = serde_json::from_slice(
+            &fs::read(&disk_path)
+                .with_context(|| format!("{name}: disk.json missing; state preserved"))?,
+        )?;
+        let expected_disk_id = current.machines[&name].disk_id.clone();
+        if disk.get("disk_id").and_then(serde_json::Value::as_str) != expected_disk_id.as_deref() {
+            bail!("{name}: disk identity mismatch; state preserved");
+        }
+    }
+    let run = current.machines.get_mut(&name).unwrap();
+    run.desired.exec = spec.exec;
+    if !matches!(action, Action::Create) {
+        run.attempt_id = attempt_id()?;
+    }
+    if create_intent {
+        run.phase = Phase::CreatePending;
+        run.operation = Some("create".into());
+    }
+    run.launch_events = crate::metrics::LaunchEvents {
+        admitted_ms: event_time_ms(),
+        image_verified_ms: event_time_ms(),
+        disk_attached_ms: run.disk_id.as_ref().and_then(|_| event_time_ms()),
+        ..Default::default()
+    };
+    if resuming {
+        run.phase = Phase::ResumePending;
+        run.operation = Some("resume".into());
+    }
+    scope.save(current)?;
+    let cfg = &scope.ctx.cfg;
+    if create_intent && api::project_slot_vacant(cfg, &name)? {
+        api::clone_with_digest(
+            cfg,
+            &name,
+            &spec.image,
+            &spec.cpu.to_string(),
+            &spec.memory.to_string(),
+            Some(&spec.digest),
+        )?;
+    }
+    api::set_project_spawn_intent(cfg, &name, if resuming { "resume" } else { "create" })?;
+    api::set_project_attempt(cfg, &name, &current.machines[&name].attempt_id)?;
+    if resuming {
+        api::set_expected_disk_id(
+            cfg,
+            &name,
+            current.machines[&name]
+                .disk_id
+                .as_deref()
+                .context("resume has no recorded disk_id")?,
+        )?;
+    }
+    api::set_resources(cfg, &name, &spec.cpu.to_string(), &spec.memory.to_string())?;
+    api::bind_project_run(
+        cfg,
+        &name,
+        &scope.owner,
+        &current.machines[&name].generation,
+    )?;
+    let mut args = api::build_run_args(cfg, false, "linux", "no", &[], &scope.ctx.state.dir)?;
+    args.push(name.to_owned());
+    current.machines.get_mut(&name).unwrap().phase = Phase::Starting;
+    scope.save(current)?;
+    api::run_detached(cfg, &args, &scope.ctx.state.log_file(&name)).with_context(|| {
+        format!("{name}: start not confirmed; inspect project status and its log")
+    })?;
+    current
+        .machines
+        .get_mut(&name)
+        .unwrap()
+        .launch_events
+        .provider_started_ms = event_time_ms();
+    scope.save(current)?;
+    let run = &current.machines[&name];
+    if run.phase != Phase::Starting {
+        bail!("{name}: startup observation requires a recorded Starting attempt");
+    }
+    let expected = api::StartingProjectRun {
+        name: &name,
+        owner: &scope.owner,
+        generation: &run.generation,
+        attempt_id: &run.attempt_id,
+        disk_id: run.disk_id.as_deref(),
+    };
+    wait_for_starting_guest(
+        &name,
+        spec.exec,
+        Instant::now() + Duration::from_secs(35),
+        |deadline| api::observe_starting_project_run(&scope.ctx.cfg, &expected, deadline),
+        Instant::now,
+        std::thread::sleep,
+    )?;
+    complete_start_after_agent(
+        current.machines.get_mut(&name).unwrap(),
+        || {
+            if resuming {
+                return Ok(None);
+            }
+            let disk_path = scope
+                .ctx
+                .state
+                .dir
+                .join("micro")
+                .join(&name)
+                .join("disk.json");
+            read_created_disk_id(&disk_path, &name).map(Some)
+        },
+        event_time_ms,
+    )?;
+    scope.save(current)?;
+    Ok("running")
 }
 
 fn stop(scope: &ProjectScope, force: bool) -> Result<i32> {
     let _guard = scope.lock()?;
     let mut current = scope.read()?;
+    // Every machine is admitted before the first effect: one that cannot be
+    // confirmed stops the whole command with nothing changed.
     let mut targets = Vec::new();
     for (name, run) in &current.machines {
-        let observed = scope.observe(name, run)?;
-        let stop_runtime = match (run.phase, observed.as_deref()) {
-            (Phase::Stopped, None) => false,
-            (Phase::Stopping, None) => true,
-            (Phase::Starting, None) if run.disk_id.as_deref().is_some_and(|id| !id.is_empty()) => {
-                true
+        let observed = scope.observe_run(name, run)?;
+        let stop_runtime = if tart::is_tart(run) {
+            match (run.phase, observed.as_deref()) {
+                (Phase::Stopped, Some("stopped")) => false,
+                (Phase::Ready | Phase::Starting | Phase::Stopping, Some("running" | "stopped")) => {
+                    true
+                }
+                _ => {
+                    bail!(
+                        "{name}: cannot safely confirm the runtime binding; retained VM and state"
+                    )
+                }
             }
-            (Phase::Prepared | Phase::CreatePending, None) => false,
-            (
-                Phase::Ready | Phase::Starting | Phase::Stopping,
-                Some("running" | "stopped" | "agent_unreachable"),
-            ) => true,
-            _ => {
-                bail!("{name}: cannot safely confirm the runtime binding; retained disk and state")
+        } else {
+            match (run.phase, observed.as_deref()) {
+                (Phase::Stopped, None) => false,
+                (Phase::Stopping, None) => true,
+                (Phase::Starting, None)
+                    if run.disk_id.as_deref().is_some_and(|id| !id.is_empty()) =>
+                {
+                    true
+                }
+                (Phase::Prepared | Phase::CreatePending, None) => false,
+                (
+                    Phase::Ready | Phase::Starting | Phase::Stopping,
+                    Some("running" | "stopped" | "agent_unreachable"),
+                ) => true,
+                _ => {
+                    bail!(
+                        "{name}: cannot safely confirm the runtime binding; retained disk and state"
+                    )
+                }
             }
         };
         targets.push((name.clone(), stop_runtime));
     }
-    for (name, stop_runtime) in targets {
-        if stop_runtime {
-            if current.machines[&name].phase != Phase::Stopping {
-                current.machines.get_mut(&name).unwrap().phase = Phase::Stopping;
-                scope.save(&current)?;
-            }
-            let run = &current.machines[&name];
+    let total = targets.len();
+    let mut stopped = 0usize;
+    for (index, (name, stop_runtime)) in targets.into_iter().enumerate() {
+        if let Err(error) = stop_one(scope, &mut current, &name, stop_runtime, force) {
+            let code = exit::exit_code(&error);
+            out::line(format!("{name}\tfailed\t{code}"))?;
+            let pending = total - index - 1;
+            out::rescue(format!(
+                "stop stopped at '{name}' (exit {code}); {stopped} machine(s) stopped, {pending} not changed"
+            ));
+            return Err(error.context(format!(
+                "stop stopped at '{name}' (exit {code}); {stopped} machine(s) stopped, {pending} not changed"
+            )));
+        }
+        out::line(format!("{name}\tstopped"))?;
+        stopped += 1;
+    }
+    out::rescue(format!("stop: {stopped} machine(s) stopped"));
+    Ok(0)
+}
+
+/// Stop one admitted machine and record `Stopped` only once the runtime and
+/// the kernel agree that nothing runs.
+fn stop_one(
+    scope: &ProjectScope,
+    current: &mut ProjectState,
+    name: &str,
+    stop_runtime: bool,
+    force: bool,
+) -> Result<()> {
+    if stop_runtime {
+        if current.machines[name].phase != Phase::Stopping {
+            current.machines.get_mut(name).unwrap().phase = Phase::Stopping;
+            scope.save(current)?;
+        }
+        let run = &current.machines[name];
+        if tart::is_tart(run) {
+            tart::stop(scope, name, run, force)?;
+        } else {
             let outcome = classify_provider_result(api::stop_project_run(
                 &scope.ctx.cfg,
-                &name,
+                name,
                 &scope.owner,
                 &run.generation,
                 &run.attempt_id,
@@ -1094,86 +1472,488 @@ fn stop(scope: &ProjectScope, force: bool) -> Result<i32> {
                 &format!(
                     "{name}: stop not confirmed; --force skips guest flush and may lose writes"
                 ),
-            )?;
+            )
+            .kind_with(Failure::Uncertain, String::new)?;
         }
-        current.machines.get_mut(&name).unwrap().phase = Phase::Stopped;
-        scope.save(&current)?;
-        println!("{name}\tstopped");
     }
-    Ok(0)
+    current.machines.get_mut(name).unwrap().phase = Phase::Stopped;
+    scope.save(current)
+}
+
+/// Whether the runtime positively reports "not running" for this machine:
+/// no runtime record for a microVM, a VM listed stopped by Tart for the full
+/// profile. Unknown is never stopped.
+fn confirmed_stopped(scope: &ProjectScope, name: &str, run: &MachineRun) -> Result<bool> {
+    if tart::is_tart(run) {
+        Ok(scope.observe_run(name, run)?.as_deref() == Some("stopped"))
+    } else {
+        Ok(scope.observe(name, run)?.is_none())
+    }
 }
 
 fn destroy(scope: &ProjectScope, confirmed: bool) -> Result<i32> {
     let _guard = scope.lock()?;
     let mut current = scope.read()?;
+    // The whole set is admitted before the first effect.
     for (name, run) in &current.machines {
         if !matches!(run.phase, Phase::Stopped | Phase::Destroying)
-            || scope.observe(name, run)?.is_some()
+            || !confirmed_stopped(scope, name, run)?
         {
-            bail!("{name}: stop and confirm the project is stopped before destroy");
+            return Err(invalid(format!(
+                "{name}: stop and confirm the project is stopped before destroy"
+            )));
         }
-        require_valid(
-            classify_ownership_result(Some(api::validate_project_disk(
-                &scope.ctx.cfg,
-                name,
-                &scope.owner,
-                &run.desired.digest,
-            ))),
-            &format!("{name}: disk ownership proof"),
-        )?;
+        require_disk_ownership(scope, name, run, "disk ownership proof")?;
     }
-    for name in current.machines.keys().cloned().collect::<Vec<_>>() {
+    let total = current.machines.len();
+    let mut destroyed = 0usize;
+    let names: Vec<String> = current.machines.keys().cloned().collect();
+    for (index, name) in names.into_iter().enumerate() {
         if !confirmed {
-            println!("{name}\twould delete its virtual disk");
+            out::line(format!("{name}\twould delete its virtual disk"))?;
             continue;
         }
-        let generation = current.machines[&name].generation.clone();
-        let run = &current.machines[&name];
-        if !matches!(run.phase, Phase::Stopped | Phase::Destroying)
-            || scope.observe(&name, run)?.is_some()
-        {
-            bail!(
-                "{name}: destroy changed during operation; completed machines are removed, pending machines remain"
-            );
-        }
-        require_valid(
-            classify_ownership_result(Some(api::validate_project_disk(
-                &scope.ctx.cfg,
-                &name,
-                &scope.owner,
-                &run.desired.digest,
-            ))),
-            &format!(
-                "{name}: destroy binding changed; completed machines are removed, pending machines remain"
-            ),
-        )?;
-        if current.machines[&name].phase != Phase::Destroying {
-            current.machines.get_mut(&name).unwrap().phase = Phase::Destroying;
-            scope.save(&current)?;
-        }
-        let attempt = current.machines[&name].attempt_id.clone();
-        let disk_id = current.machines[&name]
+        let Some((code, error)) = destroy_one(scope, &mut current, &name)
+            .err()
+            .map(|error| (exit::exit_code(&error), error))
+        else {
+            out::line(format!("{name}\tdestroyed"))?;
+            destroyed += 1;
+            continue;
+        };
+        out::line(format!("{name}\tfailed\t{code}"))?;
+        let pending = total - index - 1;
+        out::rescue(format!(
+            "destroy stopped at '{name}' (exit {code}); {destroyed} machine(s) destroyed, {pending} not changed"
+        ));
+        return Err(error.context(format!(
+            "destroy stopped at '{name}' (exit {code}); {destroyed} machine(s) destroyed, {pending} not changed"
+        )));
+    }
+    out::rescue(format!("destroy: {destroyed} machine(s) destroyed"));
+    Ok(0)
+}
+
+fn require_disk_ownership(
+    scope: &ProjectScope,
+    name: &str,
+    run: &MachineRun,
+    context: &str,
+) -> Result<()> {
+    if tart::is_tart(run) {
+        return Ok(());
+    }
+    require_valid(
+        classify_ownership_result(Some(api::validate_project_disk(
+            &scope.ctx.cfg,
+            name,
+            &scope.owner,
+            &run.desired.digest,
+        ))),
+        &format!("{name}: {context}"),
+    )
+}
+
+/// Destroy one stopped machine and drop it from the registry. A refusal
+/// leaves the machine registered in its `Destroying` phase.
+fn destroy_one(scope: &ProjectScope, current: &mut ProjectState, name: &str) -> Result<()> {
+    let run = &current.machines[name];
+    if !matches!(run.phase, Phase::Stopped | Phase::Destroying)
+        || !confirmed_stopped(scope, name, run)?
+    {
+        bail!("{name}: destroy changed during operation");
+    }
+    require_disk_ownership(scope, name, run, "destroy binding changed")?;
+    if current.machines[name].phase != Phase::Destroying {
+        current.machines.get_mut(name).unwrap().phase = Phase::Destroying;
+        scope.save(current)?;
+    }
+    let run = &current.machines[name];
+    if tart::is_tart(run) {
+        tart::destroy(scope, name, run)?;
+    } else {
+        let attempt = run.attempt_id.clone();
+        let disk_id = run
             .disk_id
             .clone()
             .context("missing recorded disk identity")?;
         let purge = api::purge_project_run(
             &scope.ctx.cfg,
-            &name,
+            name,
             &scope.owner,
-            &generation,
+            &run.generation,
             &attempt,
             &disk_id,
         );
-        require_valid(
-            classify_provider_result(purge),
-            &format!(
-                "{name}: purge refused; completed machines are removed, pending machines remain"
-            ),
-        )?;
-        current.machines.remove(&name);
-        scope.save(&current)?;
-        println!("{name}\tdestroyed");
+        match classify_provider_result(purge) {
+            ProofVerdict::Valid => {}
+            // The runtime answered and refused: its failure, typed as such.
+            ProofVerdict::Unknown(reason) => {
+                return Err(exit::error(
+                    Failure::Provider,
+                    format!("{name}: purge refused: {reason}"),
+                ));
+            }
+            verdict => require_valid(verdict, &format!("{name}: purge refused"))?,
+        }
     }
+    current.machines.remove(name);
+    scope.save(current)
+}
+
+/// Print one JSON document, pretty, followed by a newline.
+fn emit_json(document: &serde_json::Value) -> Result<()> {
+    out::text(serde_json::to_string_pretty(document)?)?;
+    out::line("")
+}
+
+/// The manifest's file name: what the JSON documents call the project. No
+/// host path leaves the process.
+fn project_name(scope: &ProjectScope) -> Result<&str> {
+    scope
+        .manifest
+        .file_name()
+        .and_then(|name| name.to_str())
+        .context("project manifest has no file name")
+}
+
+/// `project plan`: static by contract. The schema, the profiles, the policy,
+/// the dependencies, the local images and the filesystem-visible history are
+/// checked; no provider is contacted and no runtime state is promised.
+/// `apply` repeats the admission under the project lock before the first
+/// effect.
+fn plan_command(scope: &ProjectScope, output: Option<ProjectOutput>) -> Result<i32> {
+    let plan = static_plan(scope)?;
+    let rows = || {
+        plan.rows
+            .iter()
+            .map(|row| (row.machine.as_str(), row.action))
+    };
+    match output {
+        Some(ProjectOutput::Human) => format::plan_human(rows())?,
+        Some(ProjectOutput::Json) => emit_json(&serde_json::json!({
+            "schema": "bewray.dev/plan/v1",
+            "project": project_name(scope)?,
+            "fingerprint": plan.fingerprint,
+            "static": true,
+            "profiles": plan.profile_labels,
+            "machines": plan.rows.iter().map(|row| serde_json::json!({
+                "machine_id": row.machine,
+                "action": row.action,
+                "profile": plan.profiles[&row.machine].label(),
+                "runtime_evidence": row.runtime_evidence,
+            })).collect::<Vec<_>>(),
+        }))?,
+        None => {
+            for (name, action) in rows() {
+                out::line(format!("{name}\t{action}"))?;
+            }
+        }
+    }
+    if plan.needs_runtime && !matches!(output, Some(ProjectOutput::Json)) {
+        eprintln!(
+            "vmcrate: plan is static: `verify` means apply decides from an observation of the machine (`project status` shows it now); `create` and `start` are re-admitted under the project lock before the first effect"
+        );
+    }
+    Ok(0)
+}
+
+/// The observed facts of one registered machine.
+fn status_facts(
+    observed: &crate::application::project::MachineReport,
+    run: Option<&MachineRun>,
+) -> format::StatusFacts {
+    use crate::application::project::{Binding, Condition, RecordedPhase, RuntimePhase};
+    let phase = match observed.phase {
+        RecordedPhase::Prepared => "prepared",
+        RecordedPhase::CreatePending => "create_pending",
+        RecordedPhase::ResumePending => "resume_pending",
+        RecordedPhase::Starting => "starting",
+        RecordedPhase::Ready => "ready",
+        RecordedPhase::Stopping => "stopping",
+        RecordedPhase::Stopped => "stopped",
+        RecordedPhase::Destroying => "destroying",
+    };
+    let has = |condition: &Condition| observed.conditions.contains(condition);
+    let diagnostic = |code: &str| observed.diagnostics.iter().any(|d| d.code == code);
+    let runtime = if has(&Condition::Runtime(RuntimePhase::Running)) {
+        "running"
+    } else if has(&Condition::Runtime(RuntimePhase::Stopped)) {
+        "stopped"
+    } else if diagnostic("agent_unreachable") {
+        "agent_unreachable"
+    } else if diagnostic("runtime_observation_absent") {
+        "unknown (no runtime record)"
+    } else {
+        "unknown"
+    };
+    let binding = match &observed.binding {
+        Binding::Verified(_) => "verified".to_owned(),
+        Binding::Missing => "missing".to_owned(),
+        Binding::Unknown(reason) => format!("unknown:{reason}"),
+        Binding::Invalid(reason) => format!("invalid:{reason}"),
+    };
+    let profile = run
+        .and_then(|run| {
+            profile::resolve(
+                Some(if tart::is_tart(run) { "full" } else { "micro" }),
+                Some(run.desired.backend.as_str()),
+                None,
+            )
+            .ok()
+        })
+        .map_or("", Profile::label);
+    format::StatusFacts {
+        machine: observed.key.machine.clone(),
+        profile,
+        phase,
+        runtime,
+        binding,
+        attempt_id: run.map_or(String::new(), |run| run.attempt_id.clone()),
+        generation: run.map_or(String::new(), |run| run.generation.clone()),
+        exec: run.is_some_and(|run| run.desired.exec),
+        launch: run.map_or(serde_json::Value::Null, |run| {
+            let progress =
+                crate::metrics::launch_progress(&run.launch_events, event_time_ms().unwrap_or(0));
+            serde_json::json!({
+                "age_ms": progress.age_ms,
+                "last_stage": progress.last_successful_stage,
+            })
+        }),
+        diagnostics: observed
+            .diagnostics
+            .iter()
+            .map(|d| (d.code.to_owned(), d.message.clone()))
+            .collect(),
+    }
+}
+
+/// `project status` in its three renderings, from one observation pass.
+/// Exit 0 only when every admitted machine is in a confirmed steady state.
+fn status(scope: &ProjectScope, output: Option<ProjectOutput>) -> Result<i32> {
+    let report = query_project_report(scope)?;
+    let current = scope.read()?;
+    let machines: Vec<format::StatusFacts> = report
+        .machines
+        .iter()
+        .map(|observed| status_facts(observed, current.machines.get(&observed.key.machine)))
+        .collect();
+    let steady = machines.iter().all(format::StatusFacts::is_steady);
+    match output {
+        Some(ProjectOutput::Human) => format::status_human(&machines)?,
+        Some(ProjectOutput::Json) => emit_json(&format::status_json(
+            project_name(scope)?,
+            &machines,
+            report.freshness.observed_at,
+            report.freshness.source,
+        ))?,
+        None if machines.is_empty() => out::line("no machines applied")?,
+        None => {
+            for facts in &machines {
+                out::line(format!(
+                    "{}\t{}\t{}",
+                    facts.machine, facts.runtime, facts.phase
+                ))?;
+            }
+        }
+    }
+    Ok(i32::from(!steady))
+}
+
+/// Admit and run one guest command on an admitted machine.
+fn exec_admitted(
+    scope: &ProjectScope,
+    machine: &str,
+    timeout: Duration,
+    capture: bool,
+    command: Vec<String>,
+) -> Result<ExecResult> {
+    let _guard = scope.lock()?;
+    let current = scope.read()?;
+    let run = ready_machine(scope, &current, machine)?;
+    // The last admitted rules are authoritative until the manifest is
+    // applied; changed/un-applied documents cannot grant rights.
+    if !run.desired.exec || !desired(scope)?.get(machine).is_some_and(|s| s.exec) {
+        return exit::fail(
+            Failure::Denied,
+            format!("exec denied by project policy for '{machine}'"),
+        );
+    }
+    if tart::is_tart(run) {
+        return tart::exec(scope, machine, run, command, timeout);
+    }
+    let observed = api::observe_project_run_detail(
+        &scope.ctx.cfg,
+        machine,
+        &scope.owner,
+        &run.generation,
+        &run.attempt_id,
+    )?
+    .with_context(|| format!("{machine}: project runtime binding is missing"))?;
+    let permission = api::admit_guest_operation(
+        u128::from_str_radix(&run.attempt_id, 16).unwrap_or_default(),
+        Some(u128::from_str_radix(&run.attempt_id, 16).unwrap_or_default()),
+        api::NegotiatedAgent {
+            protocol: if observed.capabilities.peer_v2 { 2 } else { 1 },
+            can_flush: observed.capabilities.flush,
+            can_exec2: observed.capabilities.exec2,
+            can_stats: true,
+        },
+        api::GuestOperation::Exec,
+        run.desired.exec,
+    );
+    if observed.state != "running" {
+        return exit::fail(
+            Failure::Invalid,
+            format!("{machine}: the machine is not running"),
+        );
+    }
+    let refusal = match permission {
+        api::GuestPermission::Unsupported => Some((
+            Failure::Unsupported,
+            "requires a running v2 exec2 peer".to_owned(),
+        )),
+        api::GuestPermission::UnverifiedAttempt => Some((
+            Failure::Invalid,
+            "attempt binding is unconfirmed".to_owned(),
+        )),
+        api::GuestPermission::PolicyDenied => {
+            Some((Failure::Denied, "exec denied by project policy".to_owned()))
+        }
+        api::GuestPermission::Allowed => None,
+    };
+    if let Some((failure, message)) = refusal {
+        return exit::fail(failure, format!("{machine}: {message}"));
+    }
+    // The runtime re-reads both bindings at its own authorization boundary
+    // (`--owner`, `--attempt`): name-based status alone does not prove that
+    // this attempt still owns the slot.
+    crate::commands::remote::exec_project_named(
+        &scope.ctx,
+        machine,
+        timeout.as_secs(),
+        command,
+        &scope.owner,
+        &run.attempt_id,
+        capture,
+    )
+}
+
+/// `project exec`. By default the guest streams are passed through and the
+/// guest's own exit status is the process status; a management failure is
+/// reported by the dispatcher as `EXIT_MANAGEMENT`. With `-o json` the
+/// streams and the status travel in one document.
+fn exec_command(
+    scope: &ProjectScope,
+    machine: &str,
+    timeout: u64,
+    output: Option<ProjectOutput>,
+    command: Vec<String>,
+) -> Result<i32> {
+    check_name(machine)?;
+    let json = matches!(output, Some(ProjectOutput::Json));
+    let result = exec_admitted(scope, machine, Duration::from_secs(timeout), json, command)?;
+    let code = result.exit.pass_through();
+    if json {
+        emit_json(&serde_json::json!({
+            "schema": "bewray.dev/exec/v1",
+            "machine_id": machine,
+            "exit": match result.exit {
+                GuestExit::Code(code) => serde_json::json!({"code": code, "signal": null}),
+                GuestExit::Signal(signal) => serde_json::json!({"code": null, "signal": signal}),
+            },
+            "stdout": String::from_utf8_lossy(&result.stdout),
+            "stderr": String::from_utf8_lossy(&result.stderr),
+        }))?;
+        return Ok(code);
+    }
+    out::bytes(&result.stdout)?;
+    std::io::stderr()
+        .write_all(&result.stderr)
+        .kind_with(Failure::Uncertain, || {
+            "cannot write guest stderr".to_owned()
+        })?;
+    Ok(code)
+}
+
+/// `project stats`: one `bewray.dev/stats/v1` document by default and with
+/// `-o json`; `-o human` renders the same sample as text.
+fn stats(scope: &ProjectScope, machine: &str, output: Option<ProjectOutput>) -> Result<i32> {
+    check_name(machine)?;
+    let current = scope.read()?;
+    let sampled_at = event_time_ms();
+    let run = current.machines.get(machine).ok_or_else(|| {
+        invalid(format!(
+            "{machine}: machine is not admitted in this project"
+        ))
+    })?;
+    let (guest, guest_status) = if run.phase != Phase::Ready
+        || scope.observe_run(machine, run)?.as_deref() != Some("running")
+    {
+        (
+            serde_json::json!({"status":"not_ready","sample":null}),
+            "not_ready",
+        )
+    } else {
+        match guest_stats(scope, machine, run) {
+            Ok(value) => {
+                let status = format!("{:?}", value.status).to_ascii_lowercase();
+                let guest = serde_json::json!({"status":status,"sample":value.sample});
+                (
+                    guest,
+                    if value.status == crate::metrics::GuestStatsStatus::Ok {
+                        "ok"
+                    } else {
+                        "unavailable"
+                    },
+                )
+            }
+            Err(_) => (
+                serde_json::json!({"status":"unreachable","sample":null}),
+                "unreachable",
+            ),
+        }
+    };
+    let document = serde_json::json!({
+        "schema": "bewray.dev/stats/v1",
+        "machine_id": machine,
+        "guest": {"sampled_at_ms":sampled_at,"age_ms":sampled_at.map(|_| 0_u64),"status":guest_status,"observation":guest},
+        "host": {"sampled_at_ms":null,"age_ms":null,"status":"unsupported","sample":null}
+    });
+    match output {
+        Some(ProjectOutput::Human) => format::stats_human(&document)?,
+        _ => emit_json(&document)?,
+    }
+    Ok(i32::from(guest_status != "ok"))
+}
+
+/// `project logs`: the provider stream only, redacted and bounded. Boot
+/// console and guest-agent logs are not exported by the contract; the
+/// streams are listed explicitly so a missing source cannot be mistaken for
+/// an empty successful log.
+fn logs(scope: &ProjectScope, machine: &str) -> Result<i32> {
+    check_name(machine)?;
+    let current = scope.read()?;
+    let run = current.machines.get(machine).ok_or_else(|| {
+        invalid(format!(
+            "{machine}: machine is not admitted in this project"
+        ))
+    })?;
+    let log = if tart::is_tart(run) {
+        tart::log_tail(scope, machine, run).unwrap_or_default()
+    } else {
+        crate::logging::read_tail(&scope.ctx.state.log_file(machine), 32 * 1024).unwrap_or_default()
+    };
+    let safe = crate::secrets::redact(&log);
+    out::line("[provider]")?;
+    out::text(
+        safe.chars()
+            .filter(|ch| !ch.is_control() || matches!(ch, '\n' | '\t'))
+            .collect::<String>(),
+    )?;
+    out::line("")?;
+    out::line("[boot] unavailable")?;
+    out::line("[agent] unavailable")?;
     Ok(0)
 }
 
@@ -1187,298 +1967,45 @@ pub(super) fn run(parent: &Ctx, action: ProjectAction) -> Result<i32> {
         | ProjectAction::Logs { file, .. }
         | ProjectAction::Stop { file, .. }
         | ProjectAction::Destroy { file, .. } => file,
-        ProjectAction::Tui { file } => {
-            return crate::commands::tui::run_project(parent, Path::new(file));
+        ProjectAction::Tui { file, refresh } => {
+            return crate::commands::tui::run_project(parent, Path::new(file), Some(*refresh));
         }
         ProjectAction::Validate { .. } => unreachable!("handled by the project command"),
     };
     let scope = ProjectScope::open(parent, file)?;
     match action {
-        ProjectAction::Plan { json, output, .. } => {
-            let desired = desired(&scope)?;
-            preflight_purge_markers(&scope, &desired)?;
-            api::verify_project_runtime(&scope.ctx.cfg)?;
-            verify_images(&desired)?;
-            let actions = plan(&scope, &scope.read()?, &desired)?;
-            if let Some(output) = output {
-                match output {
-                    ProjectOutput::Human => crate::commands::project::format::plan_human(
-                        actions
-                            .iter()
-                            .map(|(name, action)| (name.as_str(), action.label())),
-                    ),
-                    ProjectOutput::Json => {
-                        let report = query_project_report(&scope)?;
-                        let legacy = legacy_plan_json(&scope, &actions)?;
-                        let mut value = legacy;
-                        value["version"] = serde_json::json!(2);
-                        value["report"] = serde_json::to_value(&report)?;
-                        println!("{}", serde_json::to_string_pretty(&value)?);
-                    }
-                }
-            } else if json {
-                let rows: Vec<_> = actions.iter().map(|(name, action)| serde_json::json!({"machine_id":name,"action":action.label(),"blockers":[]})).collect();
-                let fingerprint =
-                    format!("sha256:{:x}", Sha256::digest(fs::read(&scope.manifest)?));
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(
-                        &serde_json::json!({"project":scope.manifest,"machines":rows,"fingerprint":fingerprint})
-                    )?
-                );
-            } else {
-                for (name, action) in actions {
-                    println!("{name}\t{}", action.label());
-                }
-            }
-            Ok(0)
-        }
+        ProjectAction::Plan { output, .. } => plan_command(&scope, output),
         ProjectAction::Apply { .. } => apply(&scope),
         ProjectAction::Stop { force, .. } => stop(&scope, force),
         ProjectAction::Destroy { confirm, .. } => destroy(&scope, confirm),
-        ProjectAction::Status { json, output, .. } => {
-            if let Some(output) = output {
-                let report = query_project_report(&scope)?;
-                match output {
-                    ProjectOutput::Human => crate::commands::project::format::report_human(&report),
-                    ProjectOutput::Json => println!(
-                        "{}",
-                        crate::commands::project::format::report_json(&report)?
-                    ),
-                }
-                return Ok(i32::from(report.machines.iter().any(|m| {
-                    !matches!(m.phase, crate::application::project::RecordedPhase::Ready | crate::application::project::RecordedPhase::Stopped)
-                        || !m.diagnostics.is_empty()
-                        || m.conditions.iter().any(|c| matches!(c,
-                            crate::application::project::Condition::Binding(crate::application::project::Binding::Unknown(_) | crate::application::project::Binding::Invalid(_))
-                            | crate::application::project::Condition::Runtime(crate::application::project::RuntimePhase::Stopped) if m.phase == crate::application::project::RecordedPhase::Ready
-                        ))
-                })));
-            }
-            let current = scope.read()?;
-            if current.machines.is_empty() && !json {
-                println!("no machines applied");
-            }
-            let mut code = 0;
-            let mut rows = Vec::new();
-            for (name, run) in &current.machines {
-                let mut provider_state = String::from("unknown");
-                match scope.observe(name, run) {
-                    Ok(Some(state)) => {
-                        provider_state = state.clone();
-                        if !json {
-                            println!("{name}\t{provider_state}\t{:?}", run.phase);
-                        }
-                        if run.phase != Phase::Ready || state != "running" {
-                            code = 1;
-                        }
-                    }
-                    Ok(None)
-                        if matches!(
-                            run.phase,
-                            Phase::Prepared | Phase::Stopped | Phase::Destroying
-                        ) =>
-                    {
-                        provider_state = "stopped".into();
-                        if !json {
-                            println!("{name}\tstopped\t{:?}", run.phase);
-                        }
-                    }
-                    Ok(None) => {
-                        if !json {
-                            println!("{name}\tunknown (no runtime record)\t{:?}", run.phase);
-                        }
-                        code = 1;
-                    }
-                    Err(error) => {
-                        if !json {
-                            println!("{name}\tunknown\t{error:#}");
-                        }
-                        code = 1;
-                    }
-                }
-                if run.phase != Phase::Ready && run.phase != Phase::Stopped {
-                    code = 1;
-                }
-                let progress = crate::metrics::launch_progress(
-                    &run.launch_events,
-                    event_time_ms().unwrap_or(0),
-                );
-                rows.push(serde_json::json!({"machine_id":name,"lifecycle_phase":run.phase,"provider_state":provider_state,"agent_readiness":if run.phase == Phase::Ready {"ready"} else {"not_ready"},"age_ms":progress.age_ms,"last_stage":progress.last_successful_stage,"launch":progress,"binding_verified":provider_state == "running"}));
-            }
-            if json {
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(
-                        &serde_json::json!({"version":1,"machines":rows})
-                    )?
-                );
-            }
-            Ok(code)
-        }
+        ProjectAction::Status { output, .. } => status(&scope, output),
         ProjectAction::Exec {
             machine,
             timeout,
+            output,
             command,
             ..
-        } => {
-            check_name(&machine)?;
-            let _guard = scope.lock()?;
-            let current = scope.read()?;
-            let run = ready_machine(&scope, &current, &machine)?;
-            // The last admitted rules are authoritative until the manifest
-            // is applied; changed/un-applied documents cannot grant rights.
-            if !run.desired.exec || !desired(&scope)?.get(&machine).is_some_and(|s| s.exec) {
-                bail!("exec denied by project policy for '{machine}'");
-            }
-            let observed = api::observe_project_run_detail(
-                &scope.ctx.cfg,
-                &machine,
-                &scope.owner,
-                &run.generation,
-                &run.attempt_id,
-            )?;
-            let Some(observed) = observed else {
-                bail!("{machine}: project runtime binding is missing");
-            };
-            let permission = api::admit_guest_operation(
-                u128::from_str_radix(&run.attempt_id, 16).unwrap_or_default(),
-                Some(u128::from_str_radix(&run.attempt_id, 16).unwrap_or_default()),
-                api::NegotiatedAgent {
-                    protocol: if observed.capabilities.peer_v2 { 2 } else { 1 },
-                    can_flush: observed.capabilities.flush,
-                    can_exec2: observed.capabilities.exec2,
-                    can_stats: true,
-                },
-                api::GuestOperation::Exec,
-                run.desired.exec,
-            );
-            if observed.state != "running" {
-                bail!("{machine}: project exec requires a running machine");
-            }
-            match permission {
-                api::GuestPermission::Unsupported => {
-                    bail!("{machine}: requires a running v2 exec2 peer");
-                }
-                api::GuestPermission::UnverifiedAttempt => {
-                    bail!("{machine}: attempt binding is unconfirmed");
-                }
-                api::GuestPermission::PolicyDenied => {
-                    bail!("{machine}: exec denied by project policy");
-                }
-                api::GuestPermission::Allowed => {}
-            }
-            // Re-read both the project registry and vmcrate's instance marker
-            // at the authorization boundary. Name-based status alone does not
-            // prove that this attempt still owns the slot.
-            let latest = scope.read()?;
-            let latest_run = latest
-                .machines
-                .get(&machine)
-                .context("project machine disappeared before exec")?;
-            if latest.owner != scope.owner
-                || latest_run.attempt_id != run.attempt_id
-                || latest_run.generation != run.generation
-                || latest_run.phase != Phase::Ready
-            {
-                bail!("{machine}: project owner/attempt binding changed before exec");
-            }
-            let instance = fs::read_to_string(
-                scope
-                    .ctx
-                    .state
-                    .dir
-                    .join("micro")
-                    .join(&machine)
-                    .join("instance.conf"),
-            )
-            .with_context(|| format!("{machine}: cannot re-read runtime binding before exec"))?;
-            let fields: BTreeMap<_, _> = instance
-                .lines()
-                .filter_map(|line| line.split_once('='))
-                .collect();
-            if fields.get("OWNER_RUN_ID") != Some(&scope.owner.as_str())
-                || fields.get("ATTEMPT_ID") != Some(&run.attempt_id.as_str())
-            {
-                bail!("{machine}: runtime owner/attempt binding changed before exec");
-            }
-            crate::commands::remote::exec_project_named(
-                &scope.ctx,
-                &machine,
-                Some(timeout),
-                command,
-                &scope.owner,
-                &run.attempt_id,
-            )
+        } => exec_command(&scope, &machine, timeout, output, command),
+        ProjectAction::Stats {
+            machine, output, ..
+        } => stats(&scope, &machine, output),
+        ProjectAction::Logs { machine, .. } => logs(&scope, &machine),
+        ProjectAction::Tui { .. } | ProjectAction::Validate { .. } => {
+            unreachable!("routed before opening the project")
         }
-        ProjectAction::Stats { machine, .. } => {
-            check_name(&machine)?;
-            let current = scope.read()?;
-            let sampled_at = event_time_ms();
-            let run = current
-                .machines
-                .get(&machine)
-                .context("machine is not admitted in this project")?;
-            let (guest, guest_status) = if run.phase != Phase::Ready
-                || scope.observe(&machine, run)?.as_deref() != Some("running")
-            {
-                (
-                    serde_json::json!({"status":"not_ready","sample":null}),
-                    "not_ready",
-                )
-            } else {
-                match api::vm_project_guest_stats(
-                    &scope.ctx.cfg,
-                    &machine,
-                    &scope.owner,
-                    &run.attempt_id,
-                ) {
-                    Ok(value) => {
-                        let status = format!("{:?}", value.status).to_ascii_lowercase();
-                        let guest = serde_json::json!({"status":status,"sample":value.sample});
-                        (
-                            guest,
-                            if value.status == crate::metrics::GuestStatsStatus::Ok {
-                                "ok"
-                            } else {
-                                "unavailable"
-                            },
-                        )
-                    }
-                    Err(_) => (
-                        serde_json::json!({"status":"unreachable","sample":null}),
-                        "unreachable",
-                    ),
-                }
-            };
-            let output = serde_json::json!({"version":1,"machine_id":machine,"guest":{"sampled_at_ms":sampled_at,"age_ms":sampled_at.map(|_| 0_u64),"status":guest_status,"observation":guest},"host":{"sampled_at_ms":null,"age_ms":null,"status":"unsupported","sample":null}});
-            println!("{}", serde_json::to_string_pretty(&output)?);
-            Ok(i32::from(guest_status != "ok"))
-        }
-        ProjectAction::Tui { .. } => unreachable!("routed before opening the project"),
-        ProjectAction::Logs { machine, .. } => {
-            check_name(&machine)?;
-            if !scope.read()?.machines.contains_key(&machine) {
-                bail!("machine is not admitted in this project");
-            }
-            // vmcrate currently owns only this provider/launcher stream. Boot
-            // console and guest-agent logs are not exported by the contract.
-            // Keep the streams explicit so missing sources cannot be mistaken
-            // for an empty successful guest log.
-            println!("[provider]");
-            let log = crate::logging::read_tail(&scope.ctx.state.log_file(&machine), 32 * 1024)
-                .unwrap_or_default();
-            let safe = crate::secrets::redact(&log);
-            print!(
-                "{}",
-                safe.chars()
-                    .filter(|ch| !ch.is_control() || matches!(ch, '\n' | '\t'))
-                    .collect::<String>()
-            );
-            println!("\n[boot] unavailable\n[agent] unavailable");
-            Ok(0)
-        }
-        ProjectAction::Validate { .. } => unreachable!("handled by the project command"),
+    }
+}
+
+/// Guest metrics through the profile's own held channel.
+fn guest_stats(
+    scope: &ProjectScope,
+    machine: &str,
+    run: &MachineRun,
+) -> Result<crate::metrics::GuestStats> {
+    if tart::is_tart(run) {
+        tart::stats(scope, machine, run)
+    } else {
+        api::vm_project_guest_stats(&scope.ctx.cfg, machine, &scope.owner, &run.attempt_id)
     }
 }
 
@@ -1487,6 +2014,8 @@ fn query_project_report(
 ) -> Result<crate::application::project::ProjectReport> {
     use crate::application::project::{ProbeBudget, ProjectQueries, ProjectScopeKey};
     let key = ProjectScopeKey(scope.manifest.clone());
+    // One deadline for the whole report: a slow provider spends the budget
+    // of the rows after it, which are then reported as skipped, never hung.
     let budget = ProbeBudget {
         deadline: Instant::now() + Duration::from_secs(2),
     };
@@ -1495,13 +2024,129 @@ fn query_project_report(
         .map_err(|diagnostic| anyhow::anyhow!("{}: {}", diagnostic.code, diagnostic.message))
 }
 
-fn legacy_plan_json(
-    scope: &ProjectScope,
-    actions: &[(String, Action)],
-) -> Result<serde_json::Value> {
-    let rows: Vec<_> = actions.iter().map(|(name, action)| serde_json::json!({"machine_id":name,"action":action.label(),"blockers":[]})).collect();
-    let fingerprint = format!("sha256:{:x}", Sha256::digest(fs::read(&scope.manifest)?));
-    Ok(serde_json::json!({"project":scope.manifest,"machines":rows,"fingerprint":fingerprint}))
+/// One row of a static plan.
+struct StaticRow {
+    machine: String,
+    action: &'static str,
+    /// Apply decides the final action from an observation of the machine.
+    runtime_evidence: bool,
+}
+
+/// What a static plan can honestly say: the intended first action per
+/// machine, derived from the manifest, the project registry and the
+/// filesystem-visible runtime history only.
+struct StaticPlan {
+    fingerprint: String,
+    rows: Vec<StaticRow>,
+    profiles: BTreeMap<String, Profile>,
+    profile_labels: Vec<&'static str>,
+    /// Some machine needs a runtime observation before apply can act on it.
+    needs_runtime: bool,
+}
+
+/// The actions a static plan names. `verify`: the registry phase or the
+/// retained history cannot be read without observing the machine, so apply
+/// decides (keep, recover, start, or refuse with `reconciliation_required`).
+/// `finish-destroy`: an interrupted destroy is completed by `project
+/// destroy`; apply refuses until then.
+fn static_plan(scope: &ProjectScope) -> Result<StaticPlan> {
+    let desired = desired(scope)?;
+    verify_images(&desired)?;
+    let current = scope.read()?;
+    for name in current.machines.keys() {
+        if !desired.contains_key(name) {
+            return Err(invalid(format!(
+                "removing '{name}' requires explicit project stop and destroy"
+            )));
+        }
+    }
+    let profiles: BTreeMap<String, Profile> = desired
+        .iter()
+        .map(|(name, machine)| {
+            let profile = profile::resolve(
+                Some(if tart::is_tart_backend(machine) {
+                    "full"
+                } else {
+                    "micro"
+                }),
+                Some(machine.backend.as_str()),
+                None,
+            )
+            .unwrap_or(Profile::VzMicro);
+            (name.clone(), profile)
+        })
+        .collect();
+    let mut profile_labels: Vec<&'static str> =
+        profiles.values().map(|profile| profile.label()).collect();
+    profile_labels.sort_unstable();
+    profile_labels.dedup();
+    // Everything below is decided by the filesystem alone. A static plan
+    // fails exactly where apply would fail before its first effect.
+    preflight_purge_markers(scope, &desired)?;
+    let mut rows = Vec::new();
+    let mut needs_runtime = false;
+    for name in dependency_order(scope)? {
+        let machine = &desired[&name];
+        let run = current.machines.get(&name);
+        if let Some(run) = run {
+            let mut previous = run.desired.clone();
+            previous.exec = machine.exec;
+            if &previous != machine {
+                return Err(invalid(format!(
+                    "'{name}' has a changed machine specification; stop and destroy before replacing it"
+                )));
+            }
+        }
+        let (action, runtime_evidence) = match run.map(|run| run.phase) {
+            // Whether the VM name is free and the pinned image is cached are
+            // provider observations; apply never downloads.
+            None if tart::is_tart_backend(machine) => ("create", true),
+            None => {
+                let socket = scope
+                    .ctx
+                    .state
+                    .dir
+                    .join("micro")
+                    .join(&name)
+                    .join("rpc.sock");
+                if socket.as_os_str().as_encoded_bytes().len() >= 104 {
+                    return Err(invalid(format!(
+                        "'{name}': project socket path is too long; choose a shorter VMCRATE_STATE_DIR"
+                    )));
+                }
+                if !api::project_slot_vacant(&scope.ctx.cfg, &name)? {
+                    return Err(invalid(format!(
+                        "'{name}' has unowned runtime state; refusing adoption"
+                    )));
+                }
+                match crate::backends::micro::inspect_project_create_history(&scope.ctx.cfg, &name)?
+                {
+                    crate::backends::micro::CreateHistory::Clear => ("create", false),
+                    // Only the runtime can tell a verified retirement by
+                    // this owner from history that must be preserved.
+                    crate::backends::micro::CreateHistory::NeedsRuntimeEvidence => ("verify", true),
+                }
+            }
+            Some(
+                Phase::Prepared | Phase::CreatePending | Phase::ResumePending | Phase::Stopped,
+            ) => ("start", true),
+            Some(Phase::Ready | Phase::Starting | Phase::Stopping) => ("verify", true),
+            Some(Phase::Destroying) => ("finish-destroy", true),
+        };
+        needs_runtime |= runtime_evidence;
+        rows.push(StaticRow {
+            machine: name.clone(),
+            action,
+            runtime_evidence,
+        });
+    }
+    Ok(StaticPlan {
+        fingerprint: format!("sha256:{:x}", Sha256::digest(fs::read(&scope.manifest)?)),
+        profiles,
+        profile_labels,
+        rows,
+        needs_runtime,
+    })
 }
 
 fn ready_machine<'a>(
@@ -1512,9 +2157,9 @@ fn ready_machine<'a>(
     let run = current
         .machines
         .get(name)
-        .context("machine is not admitted in this project")?;
-    if run.phase != Phase::Ready || scope.observe(name, run)?.as_deref() != Some("running") {
-        bail!("{name}: admitted guest is not ready");
+        .ok_or_else(|| invalid(format!("{name}: machine is not admitted in this project")))?;
+    if run.phase != Phase::Ready || scope.observe_run(name, run)?.as_deref() != Some("running") {
+        return Err(invalid(format!("{name}: admitted guest is not ready")));
     }
     Ok(run)
 }
@@ -1643,10 +2288,7 @@ pub(in crate::commands) fn tui_report(
             scope: scope_key.clone(),
             machine: name.clone(),
         };
-        let observation =
-            scope
-                .observation
-                .observe(&scope_key, &key, &run.generation, &run.attempt_id, budget);
+        let observation = scope.observe_run_until(&scope_key, &key, run, budget);
         let observed_at = std::time::SystemTime::now();
         report.machines[index] = project_machine_report(
             key,
@@ -1676,6 +2318,8 @@ mod readiness_deadline_tests {
                 cpu: 1,
                 memory: 512,
                 exec: false,
+                network: false,
+                backend: "micro".to_owned(),
             },
             generation: "a".repeat(32),
             attempt_id: "b".repeat(32),

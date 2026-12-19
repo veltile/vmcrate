@@ -1,0 +1,20 @@
+exit: 0
+stdout:
+{
+  "fingerprint": "0a6cbf31a6723cf67e87af45e05984814c007eab2c88345cb16384e6ab09aa16",
+  "machines": [
+    {
+      "action": "create",
+      "machine_id": "builder",
+      "profile": "macos/arm64 micro/micro",
+      "runtime_evidence": false
+    }
+  ],
+  "profiles": [
+    "macos/arm64 micro/micro"
+  ],
+  "project": "<MANIFEST>",
+  "schema": "bewray.dev/plan/v1",
+  "static": true
+}
+stderr:

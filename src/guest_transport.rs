@@ -825,6 +825,20 @@ fn drain_stderr(
     }
 }
 
+/// The host stopped waiting for a guest process. Nothing here says what
+/// became of it: the guest process may still be running, so callers report
+/// this as an uncertain outcome and never retry the command.
+#[derive(Debug)]
+pub(crate) struct DeadlineExceeded;
+
+impl std::fmt::Display for DeadlineExceeded {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        out.write_str("Tart guest command deadline exceeded")
+    }
+}
+
+impl std::error::Error for DeadlineExceeded {}
+
 fn wait_until(child: &mut Child, deadline: Instant) -> Result<ExitStatus> {
     loop {
         if let Some(status) = child.try_wait().context("cannot poll Tart guest process")? {
@@ -833,7 +847,7 @@ fn wait_until(child: &mut Child, deadline: Instant) -> Result<ExitStatus> {
         if Instant::now() >= deadline {
             let _ = child.kill();
             let _ = child.wait();
-            bail!("Tart guest command deadline exceeded");
+            return Err(DeadlineExceeded.into());
         }
         std::thread::sleep(Duration::from_millis(10));
     }

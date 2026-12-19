@@ -28,6 +28,28 @@ pub enum AdmissionMode {
     Exclusive,
 }
 
+/// Another cooperating vmcrate process held a required lock for the whole
+/// acquisition budget. The operation had no effect; it is safe to retry once
+/// that process finishes. Typed so the exit-code contract can name it
+/// instead of matching the message.
+#[derive(Debug)]
+pub struct Busy {
+    pub description: String,
+    pub waited_ms: u128,
+}
+
+impl std::fmt::Display for Busy {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            out,
+            "{} is busy (operation lock timed out after {} ms)",
+            self.description, self.waited_ms
+        )
+    }
+}
+
+impl std::error::Error for Busy {}
+
 /// RAII guard for the global admission lock and zero or more VM operation locks.
 ///
 /// Names are validated, sorted, and deduplicated before any lock is acquired.
@@ -148,10 +170,11 @@ fn acquire_file(
                 return Err(error).with_context(|| format!("cannot acquire {description}"));
             }
             Err(TryLockError::WouldBlock) if Instant::now() >= deadline => {
-                bail!(
-                    "{description} is busy (operation lock timed out after {} ms)",
-                    timeout.as_millis()
-                );
+                return Err(Busy {
+                    description: description.to_owned(),
+                    waited_ms: timeout.as_millis(),
+                }
+                .into());
             }
             Err(TryLockError::WouldBlock) => {
                 let remaining = deadline.saturating_duration_since(Instant::now());

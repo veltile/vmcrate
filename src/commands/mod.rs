@@ -12,6 +12,13 @@ use crate::cli::ProjectAction;
 use crate::ctx::Ctx;
 use anyhow::Result;
 
+/// The process exit status for a failed command: the typed project
+/// exit-code contract (`application::exit`), for the binary's single
+/// error printer.
+pub fn exit_code(error: &anyhow::Error) -> i32 {
+    crate::application::exit::exit_code(error)
+}
+
 /// Dispatch a project action. Every subcommand of the single product surface
 /// is already parsed and validated by clap before this runs.
 pub fn dispatch(ctx: &Ctx, action: ProjectAction) -> Result<i32> {

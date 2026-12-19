@@ -131,13 +131,21 @@ fn native_project_binds_runtime_previews_destroy_and_enforces_exec() {
         env.run(&argv, &vars)
     };
     let before_plan = snapshot_tree(&env.state_dir());
-    let planned = invoke("plan", &["--json"]);
+    let planned = invoke("plan", &["-o", "json"]);
     assert_success(&planned, "read-only native plan");
-    assert!(out_str(&planned).contains("builder"));
+    let planned_json: serde_json::Value = serde_json::from_slice(&planned.stdout).unwrap();
+    assert_eq!(planned_json["schema"], "bewray.dev/plan/v1");
+    assert_eq!(planned_json["static"], true);
+    assert_eq!(planned_json["machines"][0]["machine_id"], "builder");
+    assert_eq!(planned_json["machines"][0]["action"], "create");
+    assert_eq!(
+        planned_json["machines"][0]["profile"],
+        "macos/arm64 micro/micro"
+    );
     assert_eq!(
         snapshot_tree(&env.state_dir()),
         before_plan,
-        "plan --json wrote state"
+        "plan -o json wrote state"
     );
     assert!(!env.state_dir().join("p").exists());
     fs::write(
@@ -155,16 +163,21 @@ fn native_project_binds_runtime_previews_destroy_and_enforces_exec() {
     let generation = spec["generation"].as_str().unwrap();
     assert!(out_str(&invoke("apply", &[])).contains("unchanged"));
     let before_status = snapshot_tree(&env.state_dir());
-    let status = invoke("status", &["--json"]);
+    let status = invoke("status", &["-o", "json"]);
     assert_success(&status, "read-only project status");
     let status_output = String::from_utf8_lossy(&status.stdout).to_string();
     let status_json: serde_json::Value = serde_json::from_str(&status_output).unwrap();
-    assert_eq!(status_json["machines"][0]["last_stage"], "ready");
-    assert_eq!(status_json["machines"][0]["agent_readiness"], "ready");
+    assert_eq!(status_json["schema"], "bewray.dev/status/v1");
+    assert_eq!(status_json["steady"], true);
+    assert_eq!(status_json["machines"][0]["machine_id"], "builder");
+    assert_eq!(status_json["machines"][0]["phase"], "ready");
+    assert_eq!(status_json["machines"][0]["runtime"], "running");
+    assert_eq!(status_json["machines"][0]["binding"], "verified");
+    assert_eq!(status_json["machines"][0]["launch"]["last_stage"], "ready");
     assert_eq!(
         snapshot_tree(&env.state_dir()),
         before_status,
-        "status --json wrote state"
+        "status -o json wrote state"
     );
     assert_success(
         &invoke("stats", &["builder"]),

@@ -14,24 +14,33 @@ fn main() {
 }
 
 /// Returns the process exit code; errors are printed in exactly one place.
+/// Rust ignores `SIGPIPE`, so a closed pipe is a write error the project
+/// commands handle themselves (`application::out`); nothing resets it.
 fn run() -> i32 {
     let cli = cli::Cli::parse();
     match execute_command(cli.cmd) {
         Ok(code) => code,
         Err(e) => {
             eprintln!("ERROR: {e:#}");
-            1
+            commands::exit_code(&e)
         }
     }
 }
 
-/// The read-only project surface: inspect the manifest, probe the admitted
-/// runtimes, and drive the declarative lifecycle. Like the previous
-/// read-only dispatch, this path never initializes operator file logging.
 fn execute_command(cmd: cli::Cmd) -> anyhow::Result<i32> {
-    let cli::Cmd::Project { action } = cmd;
-    let ctx = ctx::Ctx::from_env_read_only()?;
-    // the interface locale is fixed once — every later message looks it up
-    i18n::init(ctx.cfg.locale);
-    commands::dispatch(&ctx, action)
+    match cmd {
+        // Served before any context exists: the holder of an isolated
+        // machine's network socket must not touch the state directory, the
+        // logs or the configuration.
+        cli::Cmd::NetHolder { config } => commands::project::run_net_holder(&config),
+        // The read-only project surface: inspect the manifest, observe the
+        // admitted runtimes, drive the declarative lifecycle. This path
+        // never initializes operator file logging.
+        cli::Cmd::Project { action } => {
+            let ctx = ctx::Ctx::from_env_read_only()?;
+            // the interface locale is fixed once — every later message looks it up
+            i18n::init(ctx.cfg.locale);
+            commands::dispatch(&ctx, action)
+        }
+    }
 }

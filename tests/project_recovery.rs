@@ -856,10 +856,22 @@ fn destroy_refuses_missing_slot_and_stops_on_mid_destroy_binding_change() {
         &out,
         "mid-destroy binding mutation must stop pending deletion",
     );
-    assert!(String::from_utf8_lossy(&out.stdout).contains("a\tdestroyed"));
+    // Every object is reported; the failure carries the split itself.
+    assert!(
+        String::from_utf8_lossy(&out.stdout).contains("a\tdestroyed"),
+        "stdout={}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    assert!(
+        String::from_utf8_lossy(&out.stdout).contains("b\tfailed\t"),
+        "stdout={}",
+        String::from_utf8_lossy(&out.stdout)
+    );
     assert!(
         String::from_utf8_lossy(&out.stderr)
-            .contains("completed machines are removed, pending machines remain")
+            .contains("destroy stopped at 'b' (exit 1); 1 machine(s) destroyed, 0 not changed"),
+        "stderr={}",
+        String::from_utf8_lossy(&out.stderr)
     );
     assert!(!f.slot.exists());
     assert_eq!(
@@ -896,9 +908,17 @@ fn purge_refusal_preserves_provider_files_and_partial_destroy_reports_split() {
         &[("FAKE_MICRO_PURGE_EXIT", "1")],
     );
     assert_fail(&out, "purge refusal must retain state");
+    assert_eq!(out.status.code(), Some(7), "a provider refusal is typed");
+    assert!(
+        String::from_utf8_lossy(&out.stdout).contains("w\tfailed\t7"),
+        "stdout={}",
+        String::from_utf8_lossy(&out.stdout)
+    );
     assert!(
         String::from_utf8_lossy(&out.stderr)
-            .contains("completed machines are removed, pending machines remain")
+            .contains("destroy stopped at 'w' (exit 7); 0 machine(s) destroyed, 0 not changed"),
+        "stderr={}",
+        String::from_utf8_lossy(&out.stderr)
     );
     assert_eq!(
         byte_snapshot(&[&project, &f.conf, &f.overlay, &f.slot.join("disk.json")]),
@@ -933,10 +953,14 @@ fn purge_refusal_preserves_provider_files_and_partial_destroy_reports_split() {
         &[("FAKE_MICRO_PURGE_FAIL_NAME", "b")],
     );
     assert_fail(&out, "second purge failure must retain pending machine");
-    assert!(String::from_utf8_lossy(&out.stdout).contains("a\tdestroyed"));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stdout.contains("a\tdestroyed"), "stdout={stdout}");
+    assert!(stdout.contains("b\tfailed\t"), "stdout={stdout}");
     assert!(
-        String::from_utf8_lossy(&out.stderr)
-            .contains("completed machines are removed, pending machines remain")
+        stderr.contains("destroy stopped at 'b' (exit ")
+            && stderr.contains("1 machine(s) destroyed, 0 not changed"),
+        "stderr={stderr}"
     );
     assert_eq!(byte_snapshot(&[&b_conf, &b_overlay, &b_disk]), b_before);
     assert!(!f.project_dir.join("micro/a").exists());
