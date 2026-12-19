@@ -95,7 +95,7 @@ pub enum ProjectAction {
         /// Guest command time limit in seconds.
         #[arg(long, default_value_t = 30, value_parser = clap::value_parser!(u64).range(1..=300))]
         timeout: u64,
-        /// `json`: guest streams and status in one `bewray.dev/exec/v1` document; the exit status is then a management code.
+        /// `json`: guest streams and status in one `bewray.dev/exec/v1` document; the exit status is still the guest command's own status.
         #[arg(short = 'o', long, value_enum)]
         output: Option<ProjectOutput>,
         /// Literal command arguments after --.
@@ -109,7 +109,7 @@ pub enum ProjectAction {
         file: String,
         /// Name of the admitted machine.
         machine: String,
-        /// Default and `json`: one `bewray.dev/stats/v1` document; `human`: the same sample as text.
+        /// Default and `json`: one document — `bewray.dev/stats/v1`, or `bewray.dev/error/v1` when the command is refused; `human`: the same sample as text.
         #[arg(short = 'o', long, value_enum)]
         output: Option<ProjectOutput>,
     },

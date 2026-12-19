@@ -57,18 +57,41 @@ fn conf_text(fields: &BTreeMap<String, String>) -> String {
     text
 }
 
+/// The machine slot and its `full` parent: real directories only, created
+/// 0700. A symlink or any other file kind at either level is refused, so a
+/// record can never be planted outside the project state through a link.
+fn prepare_slot(scope: &ProjectScope, name: &str) -> Result<()> {
+    for path in [scope.ctx.state.dir.join("full"), slot(scope, name)] {
+        match fs::symlink_metadata(&path) {
+            Ok(metadata) if metadata.is_dir() => {}
+            Ok(_) => bail!(
+                "'{name}': {} must be a real directory, not a link or a file",
+                path.display()
+            ),
+            Err(error) if error.kind() == ErrorKind::NotFound => {
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::DirBuilderExt as _;
+                    fs::DirBuilder::new()
+                        .mode(0o700)
+                        .create(&path)
+                        .with_context(|| format!("cannot create {}", path.display()))?;
+                }
+                #[cfg(not(unix))]
+                std::fs::create_dir(&path)
+                    .with_context(|| format!("cannot create {}", path.display()))?;
+            }
+            Err(error) => {
+                return Err(error).with_context(|| format!("cannot inspect {}", path.display()));
+            }
+        }
+    }
+    Ok(())
+}
+
 fn write_record(scope: &ProjectScope, name: &str, fields: &BTreeMap<String, String>) -> Result<()> {
     let dir = slot(scope, name);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt as _;
-        fs::DirBuilder::new()
-            .mode(0o700)
-            .create(&dir)
-            .with_context(|| format!("cannot create {}", dir.display()))?;
-    }
-    #[cfg(not(unix))]
-    std::fs::create_dir_all(&dir).with_context(|| format!("cannot create {}", dir.display()))?;
+    prepare_slot(scope, name)?;
     crate::fsx::write_atomic(&dir.join(RECORD_FILE), &conf_text(fields), 0o600)
         .with_context(|| format!("cannot write the record of '{name}'"))
 }
@@ -210,10 +233,15 @@ pub(super) fn admit_create(
 }
 
 /// Clone the pinned image into the project VM and write the record that
-/// proves ownership. A failure after the clone leaves a VM without a record,
-/// which later runs refuse to adopt; the message says how to recover.
+/// proves ownership. The slot exists before the provider is called, so a
+/// completed clone always has somewhere to record its ownership; a clone
+/// that fails may leave an empty slot, which every later command treats
+/// like the uncreated machine it is. A failure after the clone leaves a VM
+/// without a record, which later runs refuse to adopt; the message says how
+/// to recover.
 pub(super) fn create(scope: &ProjectScope, name: &str, run: &MachineRun) -> Result<()> {
     let vm_name = admit_create(scope, name, &run.desired)?;
+    prepare_slot(scope, name)?;
     tart::clone_project_vm(
         &scope.ctx.cfg,
         &run.desired.image,
@@ -264,14 +292,28 @@ pub(super) fn launch(scope: &ProjectScope, name: &str, run: &MachineRun) -> Resu
         let config = HolderConfig {
             tart_bin: tart_bin.clone(),
             vm_name: held.vm_name.clone(),
-            log_path: tart_log,
+            log_path: tart_log.clone(),
             home: Some(crate::platform::home_dir()),
             runtime_path: runtime_path.clone(),
         };
         let config_path = dir.join(HOLDER_FILE);
         crate::fsx::write_bytes_atomic(&config_path, &serde_json::to_vec(&config)?, 0o600)?;
         let exe = std::env::current_exe().context("cannot locate the vmcrate executable")?;
-        tart::launch_isolated(&exe, &config_path, &runtime_path, &holder_log)?
+        match tart::launch_isolated(&exe, &config_path, &runtime_path, &holder_log) {
+            Ok(identity) => identity,
+            Err(error) => {
+                // The provider's own refusal is in its log: report the
+                // launch failure with the provider's words. Only context is
+                // added, so the launch's typed kind survives.
+                let tail = crate::logging::read_tail(&tart_log, 4096).unwrap_or_default();
+                let tail = tail.trim();
+                return Err(if tail.is_empty() {
+                    error
+                } else {
+                    error.context(tail.to_owned())
+                });
+            }
+        }
     };
     if !tart::identity_alive(identity) {
         return fail(
@@ -410,9 +452,42 @@ pub(super) fn stop(scope: &ProjectScope, name: &str, run: &MachineRun, force: bo
     Ok(())
 }
 
+/// The destroy admission for a Tart machine: a record bound to this owner
+/// and generation, a recorded process that is no longer alive, and a
+/// provider that lists the VM stopped — or no longer lists it at all, the
+/// case of a VM the operator removed outside vmcrate, where the record is
+/// all that is left to retire. A live process, or no record, makes the
+/// machine simply not stopped (`false`); a provider disagreement is the
+/// observation error, never a guess.
+pub(super) fn destroy_admission(
+    scope: &ProjectScope,
+    name: &str,
+    run: &MachineRun,
+) -> Result<bool> {
+    let Some(held) = held(scope, name, run)? else {
+        return Ok(false);
+    };
+    if alive(&held).is_some() {
+        return Ok(false);
+    }
+    match tart::project_vm_state(&scope.ctx.cfg, &held.vm_name)?.as_deref() {
+        Some("stopped") | None => Ok(true),
+        Some("running") => bail!(
+            "{name}: Tart lists '{}' as running but the recorded process is gone; refusing to guess — inspect `tart list`",
+            held.vm_name
+        ),
+        Some(other) => bail!(
+            "{name}: Tart reports an unrecognised state '{other}' for '{}'",
+            held.vm_name
+        ),
+    }
+}
+
 /// Delete the stopped VM and the record that proves it was ours. The record
 /// binding is checked first, so a foreign VM with a similar name is never
-/// deleted.
+/// deleted. A VM the operator already removed outside vmcrate is no longer
+/// on the provider: only the record remains, so only the record is removed
+/// and no `tart delete` is spent on it.
 pub(super) fn destroy(scope: &ProjectScope, name: &str, run: &MachineRun) -> Result<()> {
     if let Some(held) = held(scope, name, run)? {
         if alive(&held).is_some() {
@@ -421,8 +496,10 @@ pub(super) fn destroy(scope: &ProjectScope, name: &str, run: &MachineRun) -> Res
                 format!("{name}: the Tart process is still running; stop the machine first"),
             );
         }
-        tart::delete_project_vm(&scope.ctx.cfg, &held.vm_name)
-            .kind_with(Failure::Provider, || format!("{name}: tart delete"))?;
+        if tart::project_vm_state(&scope.ctx.cfg, &held.vm_name)?.is_some() {
+            tart::delete_project_vm(&scope.ctx.cfg, &held.vm_name)
+                .kind_with(Failure::Provider, || format!("{name}: tart delete"))?;
+        }
     }
     let dir = slot(scope, name);
     match fs::symlink_metadata(&dir) {

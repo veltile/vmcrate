@@ -4,6 +4,8 @@
 
 use super::roster_table::{parse_list_state, parse_list_state_checked};
 use super::{Backend, BackendKind, RunMode};
+#[cfg(unix)]
+use crate::application::exit::{self, Failure, FailureContext as _};
 use crate::config::Config;
 use crate::fsx::which;
 use crate::platform::GuestOs;
@@ -662,7 +664,8 @@ pub(crate) fn launch_isolated(
         .arg(HOLDER_SUBCOMMAND)
         .arg("--config")
         .arg(holder_config);
-    let holder = spawn_detached(command, log_file)?;
+    let holder = spawn_detached(command, log_file)
+        .kind_with(Failure::Provider, || "isolated launch".to_owned())?;
     // The holder publishes within milliseconds of a successful launch; the
     // bound covers a slow first start of the Virtualization framework.
     let deadline = Instant::now() + Duration::from_secs(15);
@@ -674,13 +677,21 @@ pub(crate) fn launch_isolated(
         }
         if !identity_alive(holder) {
             let tail = crate::logging::read_tail(log_file, 4096).unwrap_or_default();
-            bail!("isolated launch exited before publishing the VM identity: {tail}");
+            // Nothing runs and nothing was published: the outcome is known.
+            return Err(exit::error(
+                Failure::Provider,
+                format!("isolated launch exited before publishing the VM identity: {tail}"),
+            ));
         }
         if Instant::now() >= deadline {
-            bail!(
-                "isolated launch did not publish the VM identity within 15s; the holder {} is still running and must be inspected",
-                holder.pid
-            );
+            // The holder is still working; the VM may or may not come up.
+            return Err(exit::error(
+                Failure::Uncertain,
+                format!(
+                    "isolated launch did not publish the VM identity within 15s; the holder {} is still running and must be inspected",
+                    holder.pid
+                ),
+            ));
         }
         std::thread::sleep(Duration::from_millis(50));
     }
@@ -707,7 +718,7 @@ pub(crate) fn launch_shared_network(
             "--no-usb-accessories",
         ])
         .arg(vm_name);
-    spawn_detached(command, log_file)
+    spawn_detached(command, log_file).kind_with(Failure::Provider, || "Tart launch".to_owned())
 }
 
 /// Ask the guest to power itself off through the guest agent. The request is

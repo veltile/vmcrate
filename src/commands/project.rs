@@ -84,8 +84,11 @@ fn json_requested(action: &ProjectAction) -> bool {
         ProjectAction::Validate { output, .. }
         | ProjectAction::Plan { output, .. }
         | ProjectAction::Status { output, .. }
-        | ProjectAction::Exec { output, .. }
-        | ProjectAction::Stats { output, .. } => matches!(output, Some(ProjectOutput::Json)),
+        | ProjectAction::Exec { output, .. } => matches!(output, Some(ProjectOutput::Json)),
+        // `stats` is a document command in its default mode too: a refusal
+        // is a `bewray.dev/error/v1` document unless the sample was asked
+        // for as text.
+        ProjectAction::Stats { output, .. } => !matches!(output, Some(ProjectOutput::Human)),
         ProjectAction::Apply { .. }
         | ProjectAction::Tui { .. }
         | ProjectAction::Logs { .. }

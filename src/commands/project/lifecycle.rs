@@ -700,7 +700,8 @@ fn desired(scope: &ProjectScope) -> Result<BTreeMap<String, DesiredMachine>> {
 }
 
 /// The manifest's machines in start order: every machine follows all of its
-/// `dependsOn` entries; independent machines keep document order.
+/// `dependsOn` entries; independent machines start in name order (the
+/// registry order), so the result is deterministic for every document.
 fn dependency_order(scope: &ProjectScope) -> Result<Vec<String>> {
     let document = load_document(scope)?;
     let order = crate::project::start_order(&document.machines)
@@ -1480,12 +1481,15 @@ fn stop_one(
     scope.save(current)
 }
 
-/// Whether the runtime positively reports "not running" for this machine:
-/// no runtime record for a microVM, a VM listed stopped by Tart for the full
-/// profile. Unknown is never stopped.
+/// The destroy admission for one machine: whether the runtime positively
+/// confirms that nothing is left to delete. For a microVM that is "no
+/// runtime record"; for the full profile it is the Tart destroy admission —
+/// a record bound to this owner and generation, no live recorded process,
+/// and a VM the provider lists stopped or no longer lists at all
+/// (`tart::destroy_admission`). Unknown is never stopped.
 fn confirmed_stopped(scope: &ProjectScope, name: &str, run: &MachineRun) -> Result<bool> {
     if tart::is_tart(run) {
-        Ok(scope.observe_run(name, run)?.as_deref() == Some("stopped"))
+        tart::destroy_admission(scope, name, run)
     } else {
         Ok(scope.observe(name, run)?.is_none())
     }
@@ -1494,11 +1498,12 @@ fn confirmed_stopped(scope: &ProjectScope, name: &str, run: &MachineRun) -> Resu
 fn destroy(scope: &ProjectScope, confirmed: bool) -> Result<i32> {
     let _guard = scope.lock()?;
     let mut current = scope.read()?;
-    // The whole set is admitted before the first effect.
+    // The whole set is admitted before the first effect. The runtime
+    // admission runs before the phase refusal, so a record bound to another
+    // owner is reported as such, whatever the phase says.
     for (name, run) in &current.machines {
-        if !matches!(run.phase, Phase::Stopped | Phase::Destroying)
-            || !confirmed_stopped(scope, name, run)?
-        {
+        let confirmed = confirmed_stopped(scope, name, run)?;
+        if !matches!(run.phase, Phase::Stopped | Phase::Destroying) || !confirmed {
             return Err(invalid(format!(
                 "{name}: stop and confirm the project is stopped before destroy"
             )));
@@ -1558,9 +1563,8 @@ fn require_disk_ownership(
 /// leaves the machine registered in its `Destroying` phase.
 fn destroy_one(scope: &ProjectScope, current: &mut ProjectState, name: &str) -> Result<()> {
     let run = &current.machines[name];
-    if !matches!(run.phase, Phase::Stopped | Phase::Destroying)
-        || !confirmed_stopped(scope, name, run)?
-    {
+    let confirmed = confirmed_stopped(scope, name, run)?;
+    if !matches!(run.phase, Phase::Stopped | Phase::Destroying) || !confirmed {
         bail!("{name}: destroy changed during operation");
     }
     require_disk_ownership(scope, name, run, "destroy binding changed")?;
@@ -2158,6 +2162,14 @@ fn ready_machine<'a>(
         .machines
         .get(name)
         .ok_or_else(|| invalid(format!("{name}: machine is not admitted in this project")))?;
+    // A machine that is mid-flight may hide a provider/kernel disagreement:
+    // the observation's error is the more useful fact, so it travels first
+    // and unedited. Phases that cannot have a runtime record are refused
+    // without spending a provider call.
+    if matches!(run.phase, Phase::Starting | Phase::Stopping) {
+        scope.observe_run(name, run)?;
+        return Err(invalid(format!("{name}: admitted guest is not ready")));
+    }
     if run.phase != Phase::Ready || scope.observe_run(name, run)?.as_deref() != Some("running") {
         return Err(invalid(format!("{name}: admitted guest is not ready")));
     }
