@@ -1,10 +1,13 @@
-//! vmcrate — sandboxed VM manager for AI agents (thin binary over the library).
+//! vmcrate — declarative VM projects (thin binary over the library).
 //!
 //! The library root (`vmcrate::`) is the public API surface; implementation
 //! details live in `pub(crate)` modules — the gogpu/wgpu layering.
+//!
+//! Every subcommand other than `project` is rejected by clap before this
+//! binary touches any state directory, log file or provider binary.
 
 use clap::Parser;
-use vmcrate::{cli, commands, ctx, logging, ui};
+use vmcrate::{cli, commands, ctx, i18n};
 
 fn main() {
     std::process::exit(run());
@@ -13,7 +16,7 @@ fn main() {
 /// Returns the process exit code; errors are printed in exactly one place.
 fn run() -> i32 {
     let cli = cli::Cli::parse();
-    match execute_command(cli.cmd, cli.verbose, cli.quiet) {
+    match execute_command(cli.cmd) {
         Ok(code) => code,
         Err(e) => {
             eprintln!("ERROR: {e:#}");
@@ -22,121 +25,13 @@ fn run() -> i32 {
     }
 }
 
-fn execute_command(cmd: cli::Cmd, verbose: u8, quiet: bool) -> anyhow::Result<i32> {
-    let cmd = match cmd {
-        cli::Cmd::SandboxRuntime { config } => {
-            commands::runtime_breadcrumb("main.hidden_command");
-            return commands::serve_sandbox_runtime(&config);
-        }
-        cli::Cmd::Utm { action } => return commands::utm::execute(action),
-        cli::Cmd::Ps {
-            driver: Some(cli::MachineInventoryDriver::Utm),
-            json,
-        } => return commands::ps::run_utm(json),
-        cli::Cmd::Tui {
-            driver: Some(cli::MachineInventoryDriver::Utm),
-            ..
-        } => return commands::tui::run_utm(),
-        cli::Cmd::Info {
-            driver: Some(cli::MachineInventoryDriver::Utm),
-            name,
-            json,
-        } => return commands::info::run_utm(&name, json),
-        cli::Cmd::Policy {
-            action:
-                action @ (cli::PolicyAction::Validate { .. } | cli::PolicyAction::Explain { .. }),
-        } => return commands::policy::inspect(action),
-        other => other,
-    };
-    let read_only = matches!(
-        &cmd,
-        cli::Cmd::Run { plan: true, .. } | cli::Cmd::Stats { .. } | cli::Cmd::Project { .. }
-    ) || commands::tui::is_project_route(&cmd);
-    let ctx = if read_only {
-        ctx::Ctx::from_env_read_only()?
-    } else {
-        ctx::Ctx::from_env()?
-    };
-    // Operator-plane logging: stderr level comes from the flags, the full
-    // debug stream and the audit trail go to files under the state dir. A
-    // broken file layer must not kill the command — degrade with a warning.
-    if !read_only && let Err(e) = logging::init(verbose, quiet, &ctx.cfg.state_dir) {
-        ui::warn(format!("file logging is disabled: {e:#}"));
-    }
-    let _root = tracing::info_span!("vmcrate").entered();
+/// The read-only project surface: inspect the manifest, probe the admitted
+/// runtimes, and drive the declarative lifecycle. Like the previous
+/// read-only dispatch, this path never initializes operator file logging.
+fn execute_command(cmd: cli::Cmd) -> anyhow::Result<i32> {
+    let cli::Cmd::Project { action } = cmd;
+    let ctx = ctx::Ctx::from_env_read_only()?;
     // the interface locale is fixed once — every later message looks it up
-    vmcrate::i18n::init(ctx.cfg.locale);
-    tracing::debug!("dispatching command");
-    if read_only
-        && let cli::Cmd::Run {
-            agent,
-            kit,
-            provider,
-            workspace,
-            name,
-            reuse,
-            detach,
-            profile,
-            policy,
-            trusted,
-            skills,
-            plan: _,
-            json,
-        } = cmd
-    {
-        if reuse || detach {
-            anyhow::bail!(
-                "--plan cannot be combined with --reuse or --detach (run would attach or start a VM)"
-            );
-        }
-        return commands::run::print_plan(
-            &ctx,
-            commands::run::RunOpts {
-                agent,
-                kit,
-                provider,
-                workspace,
-                name,
-                reuse,
-                detach,
-                profile,
-                policy,
-                trusted,
-                skills,
-            },
-            json,
-        );
-    }
-    commands::dispatch(&ctx, cmd)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::execute_command;
-    use vmcrate::cli::Cmd;
-
-    #[test]
-    fn hidden_worker_skips_unrelated_invalid_state_defaults() {
-        // If normal Ctx initialization ran first, this path below /dev/null
-        // would fail with EINVAL before the worker inspected its config.
-        let previous_state_dir = std::env::var_os("VMCRATE_STATE_DIR");
-        unsafe {
-            std::env::set_var("VMCRATE_STATE_DIR", "/dev/null/vmcrate-invalid-state");
-        }
-        let error = execute_command(
-            Cmd::SandboxRuntime {
-                config: std::path::PathBuf::from("/definitely/missing/vmcrate-runtime-config.json"),
-            },
-            0,
-            false,
-        )
-        .unwrap_err();
-        assert!(format!("{error:#}").contains("runtime worker stage: load private config"));
-        unsafe {
-            match previous_state_dir {
-                Some(value) => std::env::set_var("VMCRATE_STATE_DIR", value),
-                None => std::env::remove_var("VMCRATE_STATE_DIR"),
-            }
-        }
-    }
+    i18n::init(ctx.cfg.locale);
+    commands::dispatch(&ctx, action)
 }

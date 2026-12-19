@@ -13,7 +13,6 @@ workspace = true
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
 crossterm = "0.29"
-globset = "0.4"
 jiff = "0.2"
 sha2 = "0.10"
 toml = "0.9"
@@ -21,10 +20,8 @@ yaml-rust2 = "0.10"
 tracing = "0.1"
 tracing-appender = "0.2"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-walkdir = "2"
 serde_json = "=1.0.157"
 serde = { version = "=1.0.230", features = ["derive"] }
-base64 = "=0.22.1"
 
 [workspace]
 
@@ -37,6 +34,9 @@ missing_docs = "warn"
 dbg_macro = "warn"
 todo = "warn"
 unimplemented = "warn"
+
+[dev-dependencies]
+walkdir = "2"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

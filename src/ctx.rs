@@ -15,20 +15,12 @@ pub struct Ctx {
 
 impl Ctx {
     /// Load configuration and construct a state handle without creating any
-    /// state directories. Used by side-effect-free inspection commands.
+    /// state directories. The whole release-candidate surface is read-only
+    /// admission + observation: state is created only by the provider
+    /// adapters under an exclusive operation lock.
     pub fn from_env_read_only() -> Result<Self> {
         let cfg = crate::config::load()?;
         let state = State::with_prefix(cfg.state_dir.clone(), &cfg.vm_name_prefix);
-        Ok(Self { cfg, state })
-    }
-
-    /// Load the config from the environment and create the state directories (mkdir -p).
-    pub fn from_env() -> Result<Self> {
-        let cfg = crate::config::load()?;
-        // the prefix travels with the state: the "VM not found" error quotes
-        // the short name the user typed, so it needs the configured prefix
-        let state = State::with_prefix(cfg.state_dir.clone(), &cfg.vm_name_prefix);
-        state.ensure()?;
         Ok(Self { cfg, state })
     }
 

@@ -19,12 +19,6 @@ pub(crate) mod hyperv;
 pub(crate) mod micro;
 mod roster_table;
 pub(crate) mod tart;
-pub(crate) mod utm;
-#[cfg(target_os = "linux")]
-mod vetu;
-#[cfg(not(target_os = "linux"))]
-#[path = "vetu_unsupported.rs"]
-mod vetu;
 
 /// Which hypervisor backend drives the VMs (the `BACKEND` config key).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -36,8 +30,6 @@ pub enum BackendKind {
     Avf,
     /// QEMU — reserved for a cross-platform backend.
     Qemu,
-    /// Vetu (Linux host, Linux guests, Cloud Hypervisor).
-    Vetu,
     /// Microsoft Hyper-V (Windows hosts, Windows/Linux guests). The adapter
     /// (`hyperv.rs`) drives the PowerShell surface (`Get-VM`/`Start-VM`/
     /// `vmconnect`); the Windows-only host gate
@@ -62,7 +54,6 @@ impl BackendKind {
             "tart" => Some(Self::Tart),
             "avf" | "apple" => Some(Self::Avf),
             "qemu" => Some(Self::Qemu),
-            "vetu" => Some(Self::Vetu),
             // Both spellings parse; the canonical one is `hyperv`. Parsing
             // succeeds and the Windows-only host gate + adapter admission
             // fail closed later, on the wrong host.
@@ -81,7 +72,6 @@ impl BackendKind {
             Self::Tart => "tart",
             Self::Avf => "avf",
             Self::Qemu => "qemu",
-            Self::Vetu => "vetu",
             Self::HyperV => "hyperv",
             Self::Micro => "micro",
         }
@@ -108,9 +98,9 @@ impl BackendKind {
 /// one explicitly.
 pub fn default_backend() -> BackendKind {
     match crate::platform::detect_host() {
-        crate::platform::HostOs::Linux => BackendKind::Vetu,
         crate::platform::HostOs::Macos => BackendKind::Tart,
-        // No backend is supported on Windows or other hosts yet. The legacy
+        // No backend is released for Linux or Windows hosts in this candidate
+        // (`vetu` was removed; no Linux full-VM driver exists). The legacy
         // Tart default keeps this function total; the host-capability gate
         // (`api::backend_host_supported_for_kind`) rejects it with a clear
         // message before any VM mutation.
@@ -125,12 +115,11 @@ pub(crate) fn select(kind: BackendKind) -> Result<&'static dyn Backend> {
     match kind {
         BackendKind::Tart => Ok(&tart::TART),
         BackendKind::Avf => bail!(
-            "backend 'avf' (Apple Virtualization.framework) is not supported yet — available backends: tart, vetu, hyperv, micro"
+            "backend 'avf' (Apple Virtualization.framework) is not supported yet — available backends: tart, hyperv, micro"
         ),
-        BackendKind::Qemu => bail!(
-            "backend 'qemu' is not supported yet — available backends: tart, vetu, hyperv, micro"
-        ),
-        BackendKind::Vetu => Ok(&vetu::VETU),
+        BackendKind::Qemu => {
+            bail!("backend 'qemu' is not supported yet — available backends: tart, hyperv, micro")
+        }
         // A2.2: the Hyper-V adapter landed. Admission is layered: the
         // Windows-only host gate (`api::backend_host_supported_for_kind`)
         // refuses every other host first, and off-Windows the adapter itself
@@ -149,6 +138,11 @@ pub(crate) fn select(kind: BackendKind) -> Result<&'static dyn Backend> {
 
 /// The operations every hypervisor backend must provide. All methods take the
 /// configuration: backends are stateless, settings live in `Config`.
+///
+/// The trait keeps its full method surface: the adapters (tart/micro are
+/// lead-owned in this branch) implement every method, and several are
+/// legacy-only until the lead's provider rewrite lands — hence the allowance.
+#[allow(dead_code)]
 pub(crate) trait Backend {
     /// The kind tag (the thin interop surface, like hal's `BackendKind`).
     fn kind(&self) -> BackendKind;
@@ -277,19 +271,6 @@ pub(crate) fn run_bounded(
     operation: &str,
 ) -> Result<Output> {
     run_bounded_input(command, timeout, operation, None)
-}
-
-/// Preserve the caller's absolute query deadline across child setup and
-/// collection. No input is forwarded or new duration budget allocated.
-// The current production consumer is macOS; keep this generic supervisor
-// entry point available for non-macOS tests and additional callers.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-pub(crate) fn run_bounded_until(
-    command: &mut Command,
-    deadline: Instant,
-    operation: &str,
-) -> Result<Output> {
-    run_bounded_with_deadline(command, deadline, operation, None, None)
 }
 
 /// Bounded command variant for CLIs that require a small confirmation response.
@@ -471,7 +452,11 @@ fn terminate_group(child: &mut std::process::Child) {
     let _ = child.wait();
 }
 
-/// Display mode of a running instance.
+/// Display mode of a running instance. Produced by the adapters'
+/// `run_mode_from_ps` implementations; its only legacy consumer (the
+/// `run`/`up` plan path) was removed with the rc surface, so the enum is
+/// temporarily write-only — kept because the Backend trait carries it.
+#[allow(dead_code)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RunMode {
     /// Start the VM with its graphical console attached.
@@ -490,14 +475,15 @@ mod tests {
         assert_eq!(BackendKind::parse("avf"), Some(BackendKind::Avf));
         assert_eq!(BackendKind::parse("apple"), Some(BackendKind::Avf));
         assert_eq!(BackendKind::parse("qemu"), Some(BackendKind::Qemu));
-        // vetu is a supported Linux-host backend
-        assert_eq!(BackendKind::parse("vetu"), Some(BackendKind::Vetu));
+        // the vetu adapter was removed with the legacy surface: the name no
+        // longer parses, so a `driver: vetu` manifest value is rejected as an
+        // unknown driver by the existing project validation
+        assert_eq!(BackendKind::parse("vetu"), None);
         // micro is the vmicro adapter kind (M1.3)
         assert_eq!(BackendKind::parse("micro"), Some(BackendKind::Micro));
         assert_eq!(BackendKind::parse("virtualbox"), None);
         assert_eq!(BackendKind::default(), BackendKind::Tart);
         assert_eq!(BackendKind::Avf.as_conf(), "avf");
-        assert_eq!(BackendKind::Vetu.as_conf(), "vetu");
         assert_eq!(BackendKind::Micro.as_conf(), "micro");
         assert_eq!(
             BackendKind::parse(BackendKind::Micro.as_conf()),
@@ -514,8 +500,6 @@ mod tests {
         let err = select(BackendKind::Qemu).err().unwrap().to_string();
         assert!(err.contains("not supported yet"), "{err}");
         assert_eq!(select(BackendKind::Tart).unwrap().kind(), BackendKind::Tart);
-        // vetu is implemented now: select succeeds and returns the vetu kind
-        assert_eq!(select(BackendKind::Vetu).unwrap().kind(), BackendKind::Vetu);
     }
 
     /// The Hyper-V kind parses both conf spellings and round-trips its
@@ -566,6 +550,7 @@ mod tests {
             assert!(err.contains("micro-runner-backlog.md"), "{err}");
         }
         // live and reserved spellings stay outside the removal mapping
+        // (removed `vetu` is simply unknown, not part of the R0.4c removal set)
         assert_eq!(BackendKind::removed_backend_error("tart"), None);
         assert_eq!(BackendKind::removed_backend_error("vetu"), None);
         assert_eq!(BackendKind::removed_backend_error("hyperv"), None);

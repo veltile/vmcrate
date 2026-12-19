@@ -120,18 +120,9 @@ mod windows_impl {
     /// `Copy-VMFile`, see the module header for the capability limits).
     const PUSH_MOUNT_ARG: &str = "--push-mount";
 
-    /// The PowerShell binary env fallback (A2.2 seam, A2.6 promotion): the
-    /// `HYPERV_POWERSHELL` config key is consulted first through the
-    /// `Config`, and `config::load` folds this very variable in on top of
-    /// config.toml — so end users keep one knob per layer. The raw env read
-    /// below remains the fallback for Configs built outside the loader (the
-    /// shim tests) and doubles as a pwsh escape hatch.
-    const POWERSHELL_ENV: &str = "VMCRATE_HYPERV_POWERSHELL";
     const POWERSHELL_DEFAULT: &str = "powershell.exe";
-    /// The Enhanced Session viewer binary (same config-first seam: the
-    /// `HYPERV_VMCONNECT` config key first, this env override as the
-    /// fallback for loader-less Configs).
-    const VMCONNECT_ENV: &str = "VMCRATE_HYPERV_VMCONNECT";
+    /// The Enhanced Session viewer default (the `HYPERV_VMCONNECT` config
+    /// key overrides it through the `Config`).
     const VMCONNECT_DEFAULT: &str = "vmconnect.exe";
 
     /// Probe exit codes — must stay in sync with the `require` script and the
@@ -154,28 +145,27 @@ mod windows_impl {
     /// the script far below it even with long host and guest paths.
     const PUSH_FILES_PER_SCRIPT: usize = 40;
 
-    /// The PowerShell binary: the `HYPERV_POWERSHELL` config key first (the
-    /// loader already folds `VMCRATE_HYPERV_POWERSHELL` in on top of
-    /// config.toml, so env stays strongest through `config::load`), then the
-    /// raw env seam (Configs built outside the loader — the shim tests),
-    /// then the default.
+    /// The PowerShell binary: the `HYPERV_POWERSHELL` config key first, then
+    /// the default. The legacy `VMCRATE_HYPERV_*` environment switches were
+    /// removed with the rc surface.
     fn powershell_bin(cfg: &Config) -> String {
         let configured = cfg.hyperv_powershell.trim();
-        if !configured.is_empty() {
-            return configured.to_string();
+        if configured.is_empty() {
+            POWERSHELL_DEFAULT.to_string()
+        } else {
+            configured.to_string()
         }
-        std::env::var(POWERSHELL_ENV).unwrap_or_else(|_| POWERSHELL_DEFAULT.to_string())
     }
 
     /// The Enhanced Session viewer: the `HYPERV_VMCONNECT` config key first,
-    /// then the raw env seam, then the default (same layering as
-    /// [`powershell_bin`]).
+    /// then the default (same layering as [`powershell_bin`]).
     fn vmconnect_bin(cfg: &Config) -> String {
         let configured = cfg.hyperv_vmconnect.trim();
-        if !configured.is_empty() {
-            return configured.to_string();
+        if configured.is_empty() {
+            VMCONNECT_DEFAULT.to_string()
+        } else {
+            configured.to_string()
         }
-        std::env::var(VMCONNECT_ENV).unwrap_or_else(|_| VMCONNECT_DEFAULT.to_string())
     }
 
     /// One PowerShell invocation: `<powershell> -NoProfile -NonInteractive
@@ -728,7 +718,7 @@ mod windows_impl {
                 bail!(
                     "PowerShell ('{bin}') not found — the hyperv backend shells out to \
                      powershell.exe (Get-VM/Start-VM); install Windows PowerShell or set the \
-                     HYPERV_POWERSHELL config key (env: {POWERSHELL_ENV})"
+                     HYPERV_POWERSHELL config key"
                 );
             }
             let out = ps(
@@ -1067,8 +1057,7 @@ mod windows_impl {
             if which(&viewer).is_none() {
                 bail!(
                     "vmconnect.exe not found — install the Hyper-V Management Tools (Enhanced \
-                     Session viewer) or set the HYPERV_VMCONNECT config key (env: \
-                     {VMCONNECT_ENV})"
+                     Session viewer) or set the HYPERV_VMCONNECT config key"
                 );
             }
             spawn_detached(
@@ -1563,10 +1552,9 @@ mod windows_impl {
 
         /// Restores the saved variables when dropped — including during a
         /// panic unwind. Without this, a test asserting inside a `with_env`
-        /// scope would leak its `FAKE_*` failure mode and its
-        /// `VMCRATE_HYPERV_POWERSHELL` path into the shared test process and
-        /// poison sibling tests (shim failure modes fired for them, doctor
-        /// probes saw a PowerShell that does not exist on this host).
+        /// scope would leak its `FAKE_*` failure mode into the shared test
+        /// process and poison sibling tests (shim failure modes fired for
+        /// them, probes saw a PowerShell that does not exist on this host).
         struct EnvRestore(Vec<(String, Option<String>)>);
 
         impl Drop for EnvRestore {
@@ -1611,16 +1599,17 @@ mod windows_impl {
             TempDir::new(&std::env::temp_dir(), tag)
         }
 
-        /// A Config with a fresh state dir. The hyperv binary keys are empty
-        /// — loader-less Configs fall through to the `VMCRATE_HYPERV_*` env
-        /// seam in the adapter, which is how the shims below are injected.
+        /// A Config with a fresh state dir; the shim tests inject the fake
+        /// binaries through the `HYPERV_POWERSHELL` config key.
         fn new_cfg(dir: &TempDir) -> Config {
             Config {
                 tart_bin: "tart".into(),
                 vetu_bin: "vetu".into(),
                 micro_bin: String::new(),
-                hyperv_powershell: String::new(),
-                hyperv_vmconnect: String::new(),
+                // the fake binaries ride the config keys (the VMCRATE_HYPERV_*
+                // env seam was removed with the rc surface)
+                hyperv_powershell: fake_powershell(dir.path()).to_string_lossy().into_owned(),
+                hyperv_vmconnect: fake_vmconnect(dir.path()).to_string_lossy().into_owned(),
                 backend: BackendKind::HyperV,
                 locale: crate::i18n::Locale::default(),
                 vm_name_prefix: "sandbox-".into(),
@@ -1779,296 +1768,245 @@ exit 0
         #[test]
         fn require_probes_feature_and_cmdlet_with_actionable_errors() {
             let dir = tmpdir("hv-require");
-            let shim = fake_powershell(dir.path());
             let cfg = new_cfg(&dir);
             let backend = &HYPERV;
 
             // a missing PowerShell binary fails closed without spawning
-            let missing = dir.path().join("no-such-powershell");
-            with_env(
-                &[(POWERSHELL_ENV, missing.to_string_lossy().into_owned())],
-                || {
-                    let err = backend.require(&cfg).unwrap_err().to_string();
-                    assert!(err.contains("PowerShell"), "{err}");
-                    assert!(err.contains("not found"), "{err}");
-                    assert!(!calls_log(&dir).contains("Get-WindowsOptionalFeature"));
-                },
-            );
+            let mut cfg_missing = new_cfg(&dir);
+            cfg_missing.hyperv_powershell = dir
+                .path()
+                .join("no-such-powershell")
+                .to_string_lossy()
+                .into_owned();
+            with_env(&[], || {
+                let err = backend.require(&cfg_missing).unwrap_err().to_string();
+                assert!(err.contains("PowerShell"), "{err}");
+                assert!(err.contains("not found"), "{err}");
+                assert!(!calls_log(&dir).contains("Get-WindowsOptionalFeature"));
+            });
 
             // the happy probe: feature enabled + Get-VM present
-            with_env(
-                &[(POWERSHELL_ENV, shim.to_string_lossy().into_owned())],
-                || {
-                    backend.require(&cfg).unwrap();
-                    let log = calls_log(&dir);
-                    assert!(log.contains("Get-WindowsOptionalFeature"), "{log}");
-                    assert!(log.contains("Microsoft-Hyper-V-All"), "{log}");
-                    assert!(log.contains("Get-Command Get-VM"), "{log}");
-                    // version rides the same shim
-                    assert_eq!(backend.version(&cfg), "PowerShell 5.1-fake");
-                },
-            );
+            with_env(&[], || {
+                backend.require(&cfg).unwrap();
+                let log = calls_log(&dir);
+                assert!(log.contains("Get-WindowsOptionalFeature"), "{log}");
+                assert!(log.contains("Microsoft-Hyper-V-All"), "{log}");
+                assert!(log.contains("Get-Command Get-VM"), "{log}");
+                // version rides the same shim
+                assert_eq!(backend.version(&cfg), "PowerShell 5.1-fake");
+            });
 
             // feature off → exit 21, actionable message
-            with_env(
-                &[
-                    (POWERSHELL_ENV, shim.to_string_lossy().into_owned()),
-                    ("FAKE_HYPERV_PROBE", "off".to_string()),
-                ],
-                || {
-                    let err = backend.require(&cfg).unwrap_err().to_string();
-                    assert!(err.contains("Hyper-V feature is not enabled"), "{err}");
-                    assert!(err.contains("Enable-WindowsOptionalFeature"), "{err}");
-                },
-            );
+            with_env(&[("FAKE_HYPERV_PROBE", "off".to_string())], || {
+                let err = backend.require(&cfg).unwrap_err().to_string();
+                assert!(err.contains("Hyper-V feature is not enabled"), "{err}");
+                assert!(err.contains("Enable-WindowsOptionalFeature"), "{err}");
+            });
 
             // management tools missing → exit 22
-            with_env(
-                &[
-                    (POWERSHELL_ENV, shim.to_string_lossy().into_owned()),
-                    ("FAKE_HYPERV_PROBE", "nocmdlet".to_string()),
-                ],
-                || {
-                    let err = backend.require(&cfg).unwrap_err().to_string();
-                    assert!(err.contains("PowerShell module is missing"), "{err}");
-                    assert!(err.contains("Get-VM"), "{err}");
-                },
-            );
+            with_env(&[("FAKE_HYPERV_PROBE", "nocmdlet".to_string())], || {
+                let err = backend.require(&cfg).unwrap_err().to_string();
+                assert!(err.contains("PowerShell module is missing"), "{err}");
+                assert!(err.contains("Get-VM"), "{err}");
+            });
         }
 
         /// A2.6: the `HYPERV_POWERSHELL` / `HYPERV_VMCONNECT` config keys drive
-        /// the adapter — a config-carried binary wins even when the env fallback
-        /// points at a missing file, and with the config keys unset the env seam
-        /// still drives the adapter (the A2.2 override behavior, preserved).
+        /// the adapter (the legacy VMCRATE_HYPERV_* env switches were removed
+        /// with the rc surface).
         #[test]
-        fn binaries_follow_the_config_keys_with_env_as_the_fallback() {
+        fn binaries_follow_the_config_keys() {
             let dir = tmpdir("hv-cfg-bin");
             let shim = fake_powershell(dir.path());
             let viewer = fake_vmconnect(dir.path());
             let mut cfg = new_cfg(&dir);
             cfg.hyperv_powershell = shim.to_string_lossy().into_owned();
             cfg.hyperv_vmconnect = viewer.to_string_lossy().into_owned();
-            let missing = dir.path().join("no-such-bin");
             let backend = &HYPERV;
 
-            // Both env seams point at a nonexistent binary: the config keys must
-            // carry the require probe, the start runner and the GUI viewer.
-            with_env(
-                &[
-                    (POWERSHELL_ENV, missing.to_string_lossy().into_owned()),
-                    (VMCONNECT_ENV, missing.to_string_lossy().into_owned()),
-                ],
-                || {
-                    backend.require(&cfg).unwrap();
-                    let log = calls_log(&dir);
-                    assert!(log.contains("Get-WindowsOptionalFeature"), "{log}");
+            // The config keys must carry the require probe, the start runner
+            // and the GUI viewer even though a same-named binary is absent
+            // from PATH.
+            with_env(&[], || {
+                backend.require(&cfg).unwrap();
+                let log = calls_log(&dir);
+                assert!(log.contains("Get-WindowsOptionalFeature"), "{log}");
 
-                    let name = "vm-cfg";
-                    backend
-                        .clone(&cfg, parent_disk(&dir).to_str().unwrap(), name)
-                        .unwrap();
-                    let mut args =
-                        backend.build_run_args(true, "linux", "no", &[], Path::new("/s"));
-                    args.push(name.to_string());
-                    let pid = backend
-                        .run_detached(&cfg, &args, &dir.path().join("cfg.log"))
-                        .expect("config-carried binaries must drive the GUI start");
-                    let log = wait_for_log(&dir, "Start-VM -Name 'vm-cfg'");
-                    assert!(log.contains("Start-VM -Name 'vm-cfg'"), "{log}");
-                    let viewer_log_path = dir.path().join("fake/vmconnect-calls.log");
-                    let deadline = Instant::now() + Duration::from_secs(5);
-                    let mut viewer_log = String::new();
-                    while Instant::now() < deadline {
-                        viewer_log = fs::read_to_string(&viewer_log_path).unwrap_or_default();
-                        if viewer_log.contains("vm-cfg") {
-                            break;
-                        }
-                        thread::sleep(Duration::from_millis(20));
+                let name = "vm-cfg";
+                backend
+                    .clone(&cfg, parent_disk(&dir).to_str().unwrap(), name)
+                    .unwrap();
+                let mut args = backend.build_run_args(true, "linux", "no", &[], Path::new("/s"));
+                args.push(name.to_string());
+                let pid = backend
+                    .run_detached(&cfg, &args, &dir.path().join("cfg.log"))
+                    .expect("config-carried binaries must drive the GUI start");
+                let log = wait_for_log(&dir, "Start-VM -Name 'vm-cfg'");
+                assert!(log.contains("Start-VM -Name 'vm-cfg'"), "{log}");
+                let viewer_log_path = dir.path().join("fake/vmconnect-calls.log");
+                let deadline = Instant::now() + Duration::from_secs(5);
+                let mut viewer_log = String::new();
+                while Instant::now() < deadline {
+                    viewer_log = fs::read_to_string(&viewer_log_path).unwrap_or_default();
+                    if viewer_log.contains("vm-cfg") {
+                        break;
                     }
-                    assert!(viewer_log.contains("localhost"), "{viewer_log}");
-                    assert!(viewer_log.contains("vm-cfg"), "{viewer_log}");
-                    reap(pid);
-                },
-            );
-
-            // Config keys unset → the raw env seam still drives the adapter.
-            let cfg_env = new_cfg(&dir);
-            assert!(cfg_env.hyperv_powershell.is_empty());
-            with_env(
-                &[(POWERSHELL_ENV, shim.to_string_lossy().into_owned())],
-                || {
-                    backend.require(&cfg_env).unwrap();
-                    assert!(calls_log(&dir).contains("Get-Command Get-VM"));
-                },
-            );
+                    thread::sleep(Duration::from_millis(20));
+                }
+                assert!(viewer_log.contains("localhost"), "{viewer_log}");
+                assert!(viewer_log.contains("vm-cfg"), "{viewer_log}");
+                reap(pid);
+            });
         }
 
         #[test]
         fn clone_materializes_a_differencing_disk_and_the_registry() {
             let dir = tmpdir("hv-clone");
-            let shim = fake_powershell(dir.path());
             let cfg = new_cfg(&dir);
             let backend = &HYPERV;
             let disk = parent_disk(&dir);
 
-            with_env(
-                &[(POWERSHELL_ENV, shim.to_string_lossy().into_owned())],
-                || {
-                    backend.clone(&cfg, disk.to_str().unwrap(), "vm-a").unwrap();
+            with_env(&[], || {
+                backend.clone(&cfg, disk.to_str().unwrap(), "vm-a").unwrap();
 
-                    // the PowerShell contract: differencing disk + New-VM
-                    let log = calls_log(&dir);
-                    assert!(log.contains("New-VHD -ParentPath"), "{log}");
-                    assert!(log.contains("-Differencing"), "{log}");
-                    assert!(log.contains("New-VM -Name 'vm-a'"), "{log}");
-                    assert!(
-                        log.contains("-MemoryStartupBytes 1073741824"),
-                        "1024 MiB must reach New-VM as bytes: {log}"
-                    );
-                    assert!(
-                        log.contains(&format!(
-                            "$diff = '{}'",
-                            instance_dir(&cfg, "vm-a").join(DISK_FILE).display()
-                        )),
-                        "{log}"
-                    );
-                    assert!(log.contains("-VHDPath $diff"), "{log}");
-                    // the shim took the differencing branch
-                    let branch = fs::read_to_string(dir.path().join("fake/clone-branch")).unwrap();
-                    assert_eq!(branch.trim(), "diff");
+                // the PowerShell contract: differencing disk + New-VM
+                let log = calls_log(&dir);
+                assert!(log.contains("New-VHD -ParentPath"), "{log}");
+                assert!(log.contains("-Differencing"), "{log}");
+                assert!(log.contains("New-VM -Name 'vm-a'"), "{log}");
+                assert!(
+                    log.contains("-MemoryStartupBytes 1073741824"),
+                    "1024 MiB must reach New-VM as bytes: {log}"
+                );
+                assert!(
+                    log.contains(&format!(
+                        "$diff = '{}'",
+                        instance_dir(&cfg, "vm-a").join(DISK_FILE).display()
+                    )),
+                    "{log}"
+                );
+                assert!(log.contains("-VHDPath $diff"), "{log}");
+                // the shim took the differencing branch
+                let branch = fs::read_to_string(dir.path().join("fake/clone-branch")).unwrap();
+                assert_eq!(branch.trim(), "diff");
 
-                    // the registry marker records the layout
-                    let inst = read_instance(&cfg, "vm-a").unwrap();
-                    assert_eq!(inst["BASE_IMAGE"], disk.to_string_lossy());
-                    assert_eq!(inst["PARENT_DISK"], disk.to_string_lossy());
-                    assert_eq!(
-                        inst["DISK"],
-                        instance_dir(&cfg, "vm-a").join(DISK_FILE).to_string_lossy()
-                    );
-                    assert_eq!(inst["CPU"], "2");
-                    assert_eq!(inst["MEMORY_MB"], "1024");
+                // the registry marker records the layout
+                let inst = read_instance(&cfg, "vm-a").unwrap();
+                assert_eq!(inst["BASE_IMAGE"], disk.to_string_lossy());
+                assert_eq!(inst["PARENT_DISK"], disk.to_string_lossy());
+                assert_eq!(
+                    inst["DISK"],
+                    instance_dir(&cfg, "vm-a").join(DISK_FILE).to_string_lossy()
+                );
+                assert_eq!(inst["CPU"], "2");
+                assert_eq!(inst["MEMORY_MB"], "1024");
 
-                    // the registry sees the VM; Get-VM reports it stopped
-                    assert_eq!(backend.list(&cfg).unwrap(), ["vm-a"]);
-                    assert!(backend.exists(&cfg, "vm-a").unwrap());
-                    assert!(!backend.exists(&cfg, "vm-b").unwrap());
-                    assert_eq!(
-                        backend.state_checked(&cfg, "vm-a").unwrap().as_deref(),
-                        Some("stopped")
-                    );
-                    assert_eq!(backend.state_checked(&cfg, "vm-b").unwrap(), None);
+                // the registry sees the VM; Get-VM reports it stopped
+                assert_eq!(backend.list(&cfg).unwrap(), ["vm-a"]);
+                assert!(backend.exists(&cfg, "vm-a").unwrap());
+                assert!(!backend.exists(&cfg, "vm-b").unwrap());
+                assert_eq!(
+                    backend.state_checked(&cfg, "vm-a").unwrap().as_deref(),
+                    Some("stopped")
+                );
+                assert_eq!(backend.state_checked(&cfg, "vm-b").unwrap(), None);
 
-                    // cloning over an existing name fails closed
-                    let err = backend
-                        .clone(&cfg, disk.to_str().unwrap(), "vm-a")
-                        .unwrap_err()
-                        .to_string();
-                    assert!(err.contains("already exists"), "{err}");
-                },
-            );
+                // cloning over an existing name fails closed
+                let err = backend
+                    .clone(&cfg, disk.to_str().unwrap(), "vm-a")
+                    .unwrap_err()
+                    .to_string();
+                assert!(err.contains("already exists"), "{err}");
+            });
         }
 
         #[test]
         fn clone_falls_back_to_a_full_copy_without_the_newvhd_module() {
             let dir = tmpdir("hv-clone-copy");
-            let shim = fake_powershell(dir.path());
             let cfg = new_cfg(&dir);
             let backend = &HYPERV;
             let disk = parent_disk(&dir);
 
-            with_env(
-                &[
-                    (POWERSHELL_ENV, shim.to_string_lossy().into_owned()),
-                    ("FAKE_HYPERV_NEWVHD", "absent".to_string()),
-                ],
-                || {
-                    backend
-                        .clone(&cfg, disk.to_str().unwrap(), "vm-copy")
-                        .unwrap();
-                    let branch = fs::read_to_string(dir.path().join("fake/clone-branch")).unwrap();
-                    assert_eq!(branch.trim(), "copy");
-                    let log = calls_log(&dir);
-                    assert!(log.contains("Copy-Item -LiteralPath"), "{log}");
-                    assert!(backend.exists(&cfg, "vm-copy").unwrap());
-                },
-            );
+            with_env(&[("FAKE_HYPERV_NEWVHD", "absent".to_string())], || {
+                backend
+                    .clone(&cfg, disk.to_str().unwrap(), "vm-copy")
+                    .unwrap();
+                let branch = fs::read_to_string(dir.path().join("fake/clone-branch")).unwrap();
+                assert_eq!(branch.trim(), "copy");
+                let log = calls_log(&dir);
+                assert!(log.contains("Copy-Item -LiteralPath"), "{log}");
+                assert!(backend.exists(&cfg, "vm-copy").unwrap());
+            });
         }
 
         #[test]
         fn clone_fails_closed_on_bad_images_and_names() {
             let dir = tmpdir("hv-clone-fail");
-            let shim = fake_powershell(dir.path());
             let cfg = new_cfg(&dir);
             let backend = &HYPERV;
 
-            with_env(
-                &[(POWERSHELL_ENV, shim.to_string_lossy().into_owned())],
-                || {
-                    // not a disk file
+            with_env(&[], || {
+                // not a disk file
+                let err = backend
+                    .clone(&cfg, "ghcr.io/x/img:latest", "vm-x")
+                    .unwrap_err()
+                    .to_string();
+                assert!(err.contains("local VHDX/VHD parent disks"), "{err}");
+                assert!(
+                    err.contains("no verified remote image download path"),
+                    "{err}"
+                );
+                // a file with the wrong extension
+                let not_disk = dir.path().join("base.img");
+                fs::write(&not_disk, b"not-a-disk").unwrap();
+                let err = backend
+                    .clone(&cfg, not_disk.to_str().unwrap(), "vm-x")
+                    .unwrap_err()
+                    .to_string();
+                assert!(err.contains("local VHDX/VHD parent disks"), "{err}");
+                // a missing disk file
+                let err = backend
+                    .clone(&cfg, dir.path().join("gone.vhdx").to_str().unwrap(), "vm-x")
+                    .unwrap_err()
+                    .to_string();
+                assert!(err.contains("local VHDX/VHD parent disks"), "{err}");
+                // unsafe names never reach PowerShell nor the registry
+                for bad in ["../escape", "a*b", "a/b", ""] {
                     let err = backend
-                        .clone(&cfg, "ghcr.io/x/img:latest", "vm-x")
+                        .clone(&cfg, dir.path().join("base.vhdx").to_str().unwrap(), bad)
                         .unwrap_err()
                         .to_string();
-                    assert!(err.contains("local VHDX/VHD parent disks"), "{err}");
-                    assert!(
-                        err.contains("no verified remote image download path"),
-                        "{err}"
-                    );
-                    // a file with the wrong extension
-                    let not_disk = dir.path().join("base.img");
-                    fs::write(&not_disk, b"not-a-disk").unwrap();
+                    assert!(err.contains("not a safe Hyper-V instance name"), "{err}");
+                }
+                // a failing New-VM surfaces the PowerShell error
+                let disk = parent_disk(&dir);
+                with_err_exit(&dir, 3, || {
                     let err = backend
-                        .clone(&cfg, not_disk.to_str().unwrap(), "vm-x")
+                        .clone(&cfg, disk.to_str().unwrap(), "vm-x")
                         .unwrap_err()
                         .to_string();
-                    assert!(err.contains("local VHDX/VHD parent disks"), "{err}");
-                    // a missing disk file
-                    let err = backend
-                        .clone(&cfg, dir.path().join("gone.vhdx").to_str().unwrap(), "vm-x")
-                        .unwrap_err()
-                        .to_string();
-                    assert!(err.contains("local VHDX/VHD parent disks"), "{err}");
-                    // unsafe names never reach PowerShell nor the registry
-                    for bad in ["../escape", "a*b", "a/b", ""] {
-                        let err = backend
-                            .clone(&cfg, dir.path().join("base.vhdx").to_str().unwrap(), bad)
-                            .unwrap_err()
-                            .to_string();
-                        assert!(err.contains("not a safe Hyper-V instance name"), "{err}");
-                    }
-                    // a failing New-VM surfaces the PowerShell error
-                    let disk = parent_disk(&dir);
-                    with_err_exit(&dir, 3, || {
-                        let err = backend
-                            .clone(&cfg, disk.to_str().unwrap(), "vm-x")
-                            .unwrap_err()
-                            .to_string();
-                        assert!(err.contains("hyper-v clone"), "{err}");
-                        assert!(err.contains("fake powershell failure"), "{err}");
-                    });
-                    assert!(
-                        !backend.exists(&cfg, "vm-x").unwrap(),
-                        "a failed clone must not leave a registry marker"
-                    );
-                },
-            );
+                    assert!(err.contains("hyper-v clone"), "{err}");
+                    assert!(err.contains("fake powershell failure"), "{err}");
+                });
+                assert!(
+                    !backend.exists(&cfg, "vm-x").unwrap(),
+                    "a failed clone must not leave a registry marker"
+                );
+            });
         }
 
         /// Run `f` with FAKE_HYPERV_EXIT=<code> (generic shim failure).
         fn with_err_exit<T>(dir: &TempDir, code: i32, f: impl FnOnce() -> T) -> T {
-            let shim = dir.path().join("powershell");
-            with_env(
-                &[
-                    (POWERSHELL_ENV, shim.to_string_lossy().into_owned()),
-                    ("FAKE_HYPERV_EXIT", code.to_string()),
-                ],
-                f,
-            )
+            let _ = dir;
+            with_env(&[("FAKE_HYPERV_EXIT", code.to_string())], f)
         }
 
         fn with_shim<T>(dir: &TempDir, f: impl FnOnce() -> T) -> T {
-            let shim = dir.path().join("powershell");
-            with_env(&[(POWERSHELL_ENV, shim.to_string_lossy().into_owned())], f)
+            let _ = dir;
+            // hold ENV_LOCK like every other shim test: the fake binaries
+            // ride the config keys now, but the FAKE_* failure-mode variables
+            // of parallel tests must never leak into a child spawn
+            with_env(&[], f)
         }
 
         #[test]
@@ -2201,7 +2139,6 @@ exit 0
         #[test]
         fn set_disk_size_resizes_only_with_the_cmdlet_present() {
             let dir = tmpdir("hv-disk");
-            let shim = fake_powershell(dir.path());
             let cfg = new_cfg(&dir);
             let backend = &HYPERV;
             with_shim(&dir, || {
@@ -2222,20 +2159,14 @@ exit 0
                 );
 
                 // module missing → the explicit fail-closed contract
-                with_env(
-                    &[
-                        (POWERSHELL_ENV, shim.to_string_lossy().into_owned()),
-                        ("FAKE_HYPERV_RESIZE", "missing".to_string()),
-                    ],
-                    || {
-                        let err = backend
-                            .set_disk_size(&cfg, "vm-d", "80")
-                            .unwrap_err()
-                            .to_string();
-                        assert!(err.contains("Resize-VHD is not available"), "{err}");
-                        assert!(err.contains("Management Tools"), "{err}");
-                    },
-                );
+                with_env(&[("FAKE_HYPERV_RESIZE", "missing".to_string())], || {
+                    let err = backend
+                        .set_disk_size(&cfg, "vm-d", "80")
+                        .unwrap_err()
+                        .to_string();
+                    assert!(err.contains("Resize-VHD is not available"), "{err}");
+                    assert!(err.contains("Management Tools"), "{err}");
+                });
 
                 // invalid sizes fail closed before PowerShell
                 for bad in ["0", "-5", "40GB", ""] {
@@ -2311,67 +2242,61 @@ exit 0
         #[test]
         fn run_detached_gui_spawns_the_vmconnect_viewer() {
             let dir = tmpdir("hv-gui");
-            let shim = fake_powershell(dir.path());
-            let viewer = fake_vmconnect(dir.path());
             let cfg = new_cfg(&dir);
             let backend = &HYPERV;
-            with_env(
-                &[
-                    (POWERSHELL_ENV, shim.to_string_lossy().into_owned()),
-                    (VMCONNECT_ENV, viewer.to_string_lossy().into_owned()),
-                ],
-                || {
-                    let name = "vm-gui";
-                    backend
-                        .clone(&cfg, parent_disk(&dir).to_str().unwrap(), name)
-                        .unwrap();
+            with_env(&[], || {
+                let name = "vm-gui";
+                backend
+                    .clone(&cfg, parent_disk(&dir).to_str().unwrap(), name)
+                    .unwrap();
 
-                    let mut run_args =
-                        backend.build_run_args(true, "windows", "no", &[], Path::new("/s"));
-                    run_args.push(name.to_string());
-                    let pid = backend
-                        .run_detached(&cfg, &run_args, &dir.path().join("gui.log"))
-                        .expect("GUI start must spawn the viewer");
-                    assert!(pid > 0);
+                let mut run_args =
+                    backend.build_run_args(true, "windows", "no", &[], Path::new("/s"));
+                run_args.push(name.to_string());
+                let pid = backend
+                    .run_detached(&cfg, &run_args, &dir.path().join("gui.log"))
+                    .expect("GUI start must spawn the viewer");
+                assert!(pid > 0);
 
-                    // Start-VM ran, and the viewer got localhost + the VM name
-                    let log = wait_for_log(&dir, "Start-VM -Name 'vm-gui'");
-                    assert!(log.contains("Start-VM -Name 'vm-gui'"), "{log}");
-                    // the viewer log lands a few ms after spawn — poll it too
-                    let viewer_log_path = dir.path().join("fake/vmconnect-calls.log");
-                    let deadline = Instant::now() + Duration::from_secs(5);
-                    let mut viewer_log = String::new();
-                    while Instant::now() < deadline {
-                        viewer_log = fs::read_to_string(&viewer_log_path).unwrap_or_default();
-                        if viewer_log.contains("vm-gui") {
-                            break;
-                        }
-                        thread::sleep(Duration::from_millis(20));
+                // Start-VM ran, and the viewer got localhost + the VM name
+                let log = wait_for_log(&dir, "Start-VM -Name 'vm-gui'");
+                assert!(log.contains("Start-VM -Name 'vm-gui'"), "{log}");
+                // the viewer log lands a few ms after spawn — poll it too
+                let viewer_log_path = dir.path().join("fake/vmconnect-calls.log");
+                let deadline = Instant::now() + Duration::from_secs(5);
+                let mut viewer_log = String::new();
+                while Instant::now() < deadline {
+                    viewer_log = fs::read_to_string(&viewer_log_path).unwrap_or_default();
+                    if viewer_log.contains("vm-gui") {
+                        break;
                     }
-                    assert!(viewer_log.contains("localhost"), "{viewer_log}");
-                    assert!(viewer_log.contains("vm-gui"), "{viewer_log}");
-                    reap(pid);
+                    thread::sleep(Duration::from_millis(20));
+                }
+                assert!(viewer_log.contains("localhost"), "{viewer_log}");
+                assert!(viewer_log.contains("vm-gui"), "{viewer_log}");
+                reap(pid);
 
-                    // a missing viewer binary fails closed with the pointer
-                    let missing = dir.path().join("no-such-vmconnect");
-                    with_env(
-                        &[(VMCONNECT_ENV, missing.to_string_lossy().into_owned())],
-                        || {
-                            fs::write(dir.path().join("fake/state.vm-gui"), "Off").unwrap();
-                            let err = backend
-                                .run_detached(
-                                    &cfg,
-                                    &[VMCONNECT_ARG.to_string(), name.to_string()],
-                                    &dir.path().join("gui.log"),
-                                )
-                                .unwrap_err()
-                                .to_string();
-                            assert!(err.contains("vmconnect.exe not found"), "{err}");
-                            assert!(err.contains("Enhanced Session"), "{err}");
-                        },
-                    );
-                },
-            );
+                // a missing viewer binary fails closed with the pointer
+                let mut cfg_no_viewer = new_cfg(&dir);
+                cfg_no_viewer.hyperv_vmconnect = dir
+                    .path()
+                    .join("no-such-vmconnect")
+                    .to_string_lossy()
+                    .into_owned();
+                {
+                    fs::write(dir.path().join("fake/state.vm-gui"), "Off").unwrap();
+                    let err = backend
+                        .run_detached(
+                            &cfg_no_viewer,
+                            &[VMCONNECT_ARG.to_string(), name.to_string()],
+                            &dir.path().join("gui.log"),
+                        )
+                        .unwrap_err()
+                        .to_string();
+                    assert!(err.contains("vmconnect.exe not found"), "{err}");
+                    assert!(err.contains("Enhanced Session"), "{err}");
+                }
+            });
         }
 
         #[test]
@@ -2591,7 +2516,6 @@ exit 0
         #[test]
         fn push_failures_fail_the_start_closed_with_actionable_errors() {
             let dir = tmpdir("hv-push-fail");
-            let shim = fake_powershell(dir.path());
             let cfg = new_cfg(&dir);
             let backend = &HYPERV;
             with_shim(&dir, || {
@@ -2617,30 +2541,21 @@ exit 0
                 // Copy-VMFile keeps failing → the start fails, the message
                 // names the mount, the copy-service requirement and the stop
                 // hint (the VM itself already started — Hyper-V keeps it up)
-                with_env(
-                    &[
-                        (POWERSHELL_ENV, shim.to_string_lossy().into_owned()),
-                        ("FAKE_HYPERV_COPY", "error".to_string()),
-                    ],
-                    || {
-                        let err = start(
-                            "copy",
-                            push_mount_arg("proj", host.to_str().unwrap(), "linux"),
-                            "copy.log",
-                        );
-                        assert!(err.contains("Copy-VMFile push of mount 'proj'"), "{err}");
-                        assert!(err.contains("Guest Service Interface"), "{err}");
-                        assert!(err.contains("vmcrate stop vm-pf-copy"), "{err}");
-                    },
-                );
+                with_env(&[("FAKE_HYPERV_COPY", "error".to_string())], || {
+                    let err = start(
+                        "copy",
+                        push_mount_arg("proj", host.to_str().unwrap(), "linux"),
+                        "copy.log",
+                    );
+                    assert!(err.contains("Copy-VMFile push of mount 'proj'"), "{err}");
+                    assert!(err.contains("Guest Service Interface"), "{err}");
+                    assert!(err.contains("vmcrate stop vm-pf-copy"), "{err}");
+                });
 
                 // the guest copy service cannot be enabled at all → the
                 // root-cause PowerShell error surfaces (exit 53 path)
                 with_env(
-                    &[
-                        (POWERSHELL_ENV, shim.to_string_lossy().into_owned()),
-                        ("FAKE_HYPERV_GUESTSERVICE", "absent".to_string()),
-                    ],
+                    &[("FAKE_HYPERV_GUESTSERVICE", "absent".to_string())],
                     || {
                         let err = start(
                             "svc",
