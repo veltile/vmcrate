@@ -1,9 +1,22 @@
 # ADR 0015: The release-candidate surface — one declarative project contract
 
-Status: accepted for 0.1.0-rc.1.
+Status: accepted for 0.1.0-rc.1; released as 0.1.0 (2026-12-20).
 Date: 2026-12-19.
 Scope: `vmcrate` product surface, its exit codes and output documents, and the
 removal of the legacy imperative VM manager.
+
+Amendment (0.1.0): the surface described here was released as 0.1.0 on
+2026-12-20 ([release notes](../releases/0.1.0.md)). Since rc.1 the dead
+configuration layer, the dead `api` wrappers and the dead agent-sandbox guest
+tree are removed; `VMCRATE_VM_NAME_PREFIX` is no longer read — the only
+breaking change since rc.1; the MIT and Apache-2.0 license texts were added;
+the `imageDigest` refusal names the machine, the bundle and both digests; and
+the runbook in `docs/e2e.md` states the state-root formula, the micro nonce
+bundle and the guest-status clamp as observed. The evidence changed:
+`macos/arm64 micro/micro` now carries a full live-run PASS (2026-12-20, the
+nonce marker included), and the Firecracker path of `linux/arm64 micro/micro`
+is not claimed — the first live attempt on 2026-12-20 showed the rc.1 path
+did not run end to end.
 
 ## Context
 

@@ -1,6 +1,6 @@
 name: rc-build
 
-# Builds the release-candidate artefact pair (vmcrate + vmicro) from pinned
+# Builds the release artefact pair (vmcrate + vmicro) from pinned
 # SHAs with scripts/rc-build.sh and uploads the output directory as a build
 # artefact. This workflow NEVER publishes a release.
 

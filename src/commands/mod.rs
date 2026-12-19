@@ -1,6 +1,6 @@
 //! Command implementations. Every command returns an exit code.
 //!
-//! The release candidate ships one product surface: the declarative `project`
+//! The release ships one product surface: the declarative `project`
 //! subcommands. `remote` and `tui` are the shared plumbing the project path
 //! drives (guest exec and the project dashboard).
 

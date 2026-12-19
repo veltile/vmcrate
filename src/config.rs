@@ -8,7 +8,7 @@
 //! `VMCRATE_<KEY>` (VMCRATE_BACKEND, VMCRATE_STATE_DIR, VMCRATE_LOCALE, …).
 //! The state dir is `~/.vmcrate` (overridable via VMCRATE_STATE_DIR).
 //!
-//! The release candidate keeps the keys the declarative `project` surface and
+//! The release keeps the keys the declarative `project` surface and
 //! the adapters honour: STATE_DIR, BACKEND, LOCALE, TART_BIN, MICRO_BIN and
 //! the Hyper-V tool paths. The legacy feature keys (OAuth providers, mount
 //! whitelist, secret-scan policy, SSH config sync, IP wait, per-OS creation

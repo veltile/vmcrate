@@ -1,6 +1,6 @@
 # Contributing to vmcrate
 
-Short rules for changing the release-candidate tree. For what the code looks
+Short rules for changing the release tree. For what the code looks
 like, read [ARCHITECTURE.md](ARCHITECTURE.md); for a guided tour (Russian),
 [CODEBASE-GUIDE.ru.md](CODEBASE-GUIDE.ru.md); for what the product claims and
 what evidence backs it, [docs/support-matrix.md](docs/support-matrix.md).

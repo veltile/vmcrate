@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# rc-build.sh — build the release-candidate artefact pair (vmcrate + vmicro)
+# rc-build.sh — build the release artefact pair (vmcrate + vmicro)
 # from clean, pinned SHAs in detached temporary worktrees.
 #
 # For each repository the script creates a detached temporary worktree at the
