@@ -1,13 +1,13 @@
 # Project manifest
 
-A project is one YAML document: `apiVersion: bewray.dev/v1alpha1`, `kind: Project`,
+A project is one YAML document: `apiVersion: veltile.dev/v1alpha1`, `kind: Project`,
 a list of `machines`, and (form only — refused by this release) `routes`. The schema
 is strict: an unknown field anywhere refuses the whole document with the field name
 and location. The field-level reference lives in
 [docs/project-schema.md](../docs/project-schema.md); this page is the practical guide.
 
 ```yaml
-apiVersion: bewray.dev/v1alpha1
+apiVersion: veltile.dev/v1alpha1
 kind: Project
 machines:
   - name: dev
@@ -79,7 +79,7 @@ vmcrate project validate bewray.yaml
 ```
 
 prints `project: valid (N machine(s))`, or one `field: code (layer)` line per
-violation; with `-o json` it prints one `bewray.dev/validate/v1` document. `validate`
+violation; with `-o json` it prints one `veltile.dev/validate/v1` document. `validate`
 never contacts a provider and never writes state, so it is safe on any file.
 `vmcrate project plan -f bewray.yaml` adds the profile resolution, the dependency
 order and the local image checks — still without side effects.

@@ -1,7 +1,7 @@
 # Documentation index
 
 Current documentation for the release candidate — one product surface:
-`vmcrate project …` over a `bewray.dev/v1alpha1` / `kind: Project` manifest.
+`vmcrate project …` over a `veltile.dev/v1alpha1` / `kind: Project` manifest.
 
 ## For users
 

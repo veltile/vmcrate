@@ -3,7 +3,7 @@
 <p align="center"><img src="docs/assets/kraken.png" alt="vmcrate mascot — the kraken" width="160"></p>
 
 **vmcrate operates declarative VM projects for safe AI agent work.** A project is one
-manifest — `apiVersion: bewray.dev/v1alpha1`, `kind: Project` — listing the machines it
+manifest — `apiVersion: veltile.dev/v1alpha1`, `kind: Project` — listing the machines it
 wants. One command surface drives it:
 
 ```
@@ -71,7 +71,7 @@ vmcrate --version
 Save this as `bewray.yaml`:
 
 ```yaml
-apiVersion: bewray.dev/v1alpha1
+apiVersion: veltile.dev/v1alpha1
 kind: Project
 machines:
   - name: dev
@@ -117,7 +117,7 @@ A micro machine runs from a local image bundle — a directory holding `vmlinux`
 `rootfs.ext4` — pinned by digest. The path is resolved relative to the manifest.
 
 ```yaml
-apiVersion: bewray.dev/v1alpha1
+apiVersion: veltile.dev/v1alpha1
 kind: Project
 machines:
   - name: sandbox
@@ -172,7 +172,7 @@ producer or publishing record. A micro machine has no network device;
 Without `-o json`, commands print tab-separated rows for a terminal: `plan` prints
 `machine<TAB>action` rows, `status` prints `machine<TAB>runtime<TAB>phase` rows, and
 `validate` prints one verdict line or one `field: code (layer)` line per violation.
-`stats` is the exception: it prints the `bewray.dev/stats/v1` JSON document by
+`stats` is the exception: it prints the `veltile.dev/stats/v1` JSON document by
 default, exactly as with `-o json`; only `-o human` renders the sample as
 `name<TAB>value` lines.
 
@@ -180,12 +180,12 @@ With `-o json`, stdout carries exactly one versioned document:
 
 | Document | Produced by |
 |---|---|
-| `bewray.dev/validate/v1` | `validate -o json` |
-| `bewray.dev/plan/v1` | `plan -o json` |
-| `bewray.dev/status/v1` | `status -o json` |
-| `bewray.dev/exec/v1` | `exec -o json` |
-| `bewray.dev/stats/v1` | `stats` (default and `-o json`) |
-| `bewray.dev/error/v1` | any command that fails under `-o json`, and `stats` whenever its output is not `human` (default included) |
+| `veltile.dev/validate/v1` | `validate -o json` |
+| `veltile.dev/plan/v1` | `plan -o json` |
+| `veltile.dev/status/v1` | `status -o json` |
+| `veltile.dev/exec/v1` | `exec -o json` |
+| `veltile.dev/stats/v1` | `stats` (default and `-o json`) |
+| `veltile.dev/error/v1` | any command that fails under `-o json`, and `stats` whenever its output is not `human` (default included) |
 
 ## Exit codes
 

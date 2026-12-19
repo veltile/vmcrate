@@ -1,6 +1,6 @@
 # Project document schema (v1alpha1)
 
-`apiVersion: bewray.dev/v1alpha1`, `kind: Project` — the versioned, strict project
+`apiVersion: veltile.dev/v1alpha1`, `kind: Project` — the versioned, strict project
 document (ADR-0012). The read-only admission surface is
 `vmcrate project validate FILE`: parse → normalize → validate, redacted
 diagnostics (`field`, `code`, `layer`), no provider, no secrets, no state mutation.
@@ -14,7 +14,7 @@ multiple documents are refusals.
 ## Golden example
 
 ```yaml
-apiVersion: bewray.dev/v1alpha1
+apiVersion: veltile.dev/v1alpha1
 kind: Project
 machines:
   - name: builder
@@ -37,7 +37,7 @@ machines:
 
 | Field | Values | Notes |
 |---|---|---|
-| `apiVersion` | `bewray.dev/v1alpha1` | any other spelling: `unsupported_api_version` |
+| `apiVersion` | `veltile.dev/v1alpha1` | any other spelling: `unsupported_api_version` |
 | `kind` | `Project` | `unsupported_kind` otherwise |
 | `machines[].name` | safe VM name | `invalid_machine_name`, `duplicate_machine_name`; the case-insensitive aliases of runtime directories (`images`, `locks`, `logs`, `receipts`, `reservations`, `terminals`) are `reserved_machine_name` |
 | `machines[].mode` | `full` \| `micro` | `unknown_mode`; admission additionally requires the (host, mode, driver) tuple to be a claimed [profile](support-matrix.md) |
@@ -62,7 +62,7 @@ Layer precedence (host denials → profile ceilings → project → machine → 
 is fixed: a lower layer may only narrow. The `narrow_scalar` property (tests in
 `src/project.rs`) is the rule the apply path reuses.
 
-`vmcrate project validate FILE -o json` prints one `bewray.dev/validate/v1`
+`vmcrate project validate FILE -o json` prints one `veltile.dev/validate/v1`
 document (`valid`, `machines`, and one `{field, code, layer}` entry per violation).
 `vmcrate project plan -f FILE` adds profile resolution, dependency order and local
 image checks — still without contacting a provider or writing anything.

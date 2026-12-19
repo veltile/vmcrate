@@ -1,7 +1,7 @@
 # vmcrate wiki
 
 User and operator documentation for the release-candidate surface: declarative VM
-projects driven by `vmcrate project …` over a `bewray.dev/v1alpha1` / `kind: Project`
+projects driven by `vmcrate project …` over a `veltile.dev/v1alpha1` / `kind: Project`
 manifest.
 
 | Page | Contents |

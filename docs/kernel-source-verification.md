@@ -11,7 +11,7 @@ Use independently reviewed release inputs. Obtain the exact archive through
 the authenticated GitHub artifact download for the pinned artifact ID, not
 a “latest” lookup. The verifier re-reads GitHub's exact attempt, run and
 artifact metadata over the authenticated gh client for github.com, only
-from bewray/vmicro. It accepts the original attempt only if the run has
+from veltile/vmicro. It accepts the original attempt only if the run has
 not been rerun: the artifact API does not identify a producing attempt.
 Ensure the GH CLI and its authentication configuration are trusted; the
 script does not accept metadata JSON or an API host as input.
