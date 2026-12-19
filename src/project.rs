@@ -64,8 +64,8 @@ impl Violation {
 pub enum LoadError {
     /// The file could not be read.
     Io(std::io::Error),
-    /// The file is not valid JSON for the strict schema; the message names
-    /// the parse failure (serde paths), never file contents.
+    /// The file is not valid YAML for the strict schema; the message names
+    /// the parse failure, never file contents.
     Parse(String),
     /// The document parsed but violates the schema or the host layer.
     Invalid(Vec<Violation>),

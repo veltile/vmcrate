@@ -30,7 +30,9 @@ vmcrate — Rust-CLI (с TUI-панелью) для декларативных V
 | `linux/arm64 micro/micro` | arm64 Linux | внешний бинарник `vmicro` (Firecracker/KVM) | `linux/arm64` |
 
 Всё остальное — Windows-хосты, x86-64, `vetu` (удалён), Hyper-V (не драйвер
-проектов), `avf`/`qemu` (зарезервированы), незаданные оси, не-linux/arm64
+проекта: его адаптер остаётся в дереве, недостижимым из поставляемой
+поверхности, для будущей Windows-работы), `avf`/`qemu` (зарезервированы),
+незаданные оси, не-linux/arm64
 гость — это типизированный отказ `unsupported` (код выхода 3) до любого
 обращения к провайдеру ([src/application/profile.rs:132-205](src/application/profile.rs)).
 
@@ -68,7 +70,7 @@ src/main.rs            — тонкий бинарник: разбор, дисп
   ([src/main.rs:32-35](src/main.rs); идентификатор — `HOLDER_SUBCOMMAND`,
   [src/backends/tart.rs:874](src/backends/tart.rs)) и `project`, который
   строит read-only контекст (`Ctx::from_env_read_only`,
-  [src/ctx.rs:21-25](src/ctx.rs)) и один раз фиксирует локаль
+  [src/ctx.rs:20-24](src/ctx.rs)) и один раз фиксирует локаль
   ([src/i18n.rs](src/i18n.rs), `init`).
 - [src/cli.rs](src/cli.rs) — `Cli` с глобальными `-v`/`-q`; док-комменты
   становятся текстом `--help`. Surface-тест на уровне парсера лежит рядом:
@@ -157,7 +159,7 @@ transfer/tty, `routes` — отказ с типизированной причи
   `<state>/full/<масшин>/` с `instance.conf`/`runtime.json`/`holder.conf`/`tart.log`
   ([src/commands/project/lifecycle/tart.rs:20-27](src/commands/project/lifecycle/tart.rs)),
   слот micro `<state>/micro/<имя>/` с `instance.conf`, `rpc.sock`, `disk.json`
-  ([src/backends/micro.rs:131-137](src/backends/micro.rs)), журналы в
+  ([src/backends/micro.rs:130-136](src/backends/micro.rs)), журналы в
   `logs/`.
 - **Привязка записи**: Tарт-запись адресуется только при совпадении
   `OWNER_RUN_ID` и `GENERATION` с проектом и совпадении `TART_NAME` с
@@ -174,7 +176,7 @@ transfer/tty, `routes` — отказ с типизированной причи
   реестра провайдера — ошибка, а не догадка
   ([src/commands/project/lifecycle/tart.rs:187-218](src/commands/project/lifecycle/tart.rs)).
 - **Права**: корень состояния 0700 и проверяется при каждом открытии
-  ([src/state.rs:184-202](src/state.rs), [373-401](src/state.rs)); записи —
+  ([src/state.rs:167-185](src/state.rs), [345-373](src/state.rs)); записи —
   0600 через атомарную запись с `O_NOFOLLOW`-временником, fsync файла и
   каталога ([src/fsx.rs:38-115](src/fsx.rs)). Не-Unix хосты отказывают.
 - **Локи**: мутации держат эксклюзивный лок проекта всю команду;
@@ -189,13 +191,13 @@ transfer/tty, `routes` — отказ с типизированной причи
 ### Провайдеры
 
 - [src/backends/mod.rs](src/backends/mod.rs) — HAL: `BackendKind` и парсинг
-  имён ([52-67](src/backends/mod.rs)); удалённые имена (`openvmm`, `microvm`,
+  имён ([51-66](src/backends/mod.rs)); удалённые имена (`openvmm`, `microvm`,
   `micro-vm`, `microsandbox`) отказывают с указанием на проект vmicro
-  ([86-94](src/backends/mod.rs)); `select` — единственная точка допуска.
+  ([85-93](src/backends/mod.rs)); `select` — единственная точка допуска.
   **Каждый вызов провайдера ограничен**: запросы 30 с, мутации 120 с
-  ([238-242](src/backends/mod.rs)); `run_bounded` запускает ребёнка в своей
+  ([233-237](src/backends/mod.rs)); `run_bounded` запускает ребёнка в своей
   процессной группе с приватными файлами вывода и убивает группу по дедлайну
-  ([268-383](src/backends/mod.rs)).
+  ([263-378](src/backends/mod.rs)).
 - [src/backends/tart.rs](src/backends/tart.rs) — драйвер полной ВМ: отказ на
   любом Tart ≠ 2.42.x до первого эффекта (`verified_tart`,
   [508-531](src/backends/tart.rs)); листинг только `--format json` (текстовый
@@ -208,11 +210,11 @@ transfer/tty, `routes` — отказ с типизированной причи
 - [src/backends/micro.rs](src/backends/micro.rs) — адаптер vmicro: спецификация
   запуска только на stdin ([11-13](src/backends/micro.rs)); дайджест бинарника
   сверяется с `VMCRATE_MICRO_SHA256` до вызова
-  ([166-242](src/backends/micro.rs)); перед использованием проектом vmicro
+  ([165-241](src/backends/micro.rs)); перед использованием проектом vmicro
   обязан заявить контракт проекта — generation-bound spawn, project-flush и
   хелперы process_identity/disk_id/intent
-  ([840-888](src/backends/micro.rs)); остановка по связке требует чека по
-  generation **и** attempt ([1144-1193](src/backends/micro.rs)).
+  ([839-887](src/backends/micro.rs)); остановка по связке требует чека по
+  generation **и** attempt ([1143-1197](src/backends/micro.rs)).
 - [src/isolated_network.rs](src/isolated_network.rs) — сеть «запрет по
   умолчанию»: единственное сетевое присоединение машины — гостевой конец
   датаграммной пары через `--net-fd`; хост-конец держит и осушает отдельный
@@ -324,11 +326,11 @@ stats ([1946-1951](src/commands/project/lifecycle.rs)), ошибка
   `FAKE_MICRO_MUTATE_ON_STATUS`.
 - **Изоляция**: `Env::run` выставляет собственные `HOME`,
   `XDG_CONFIG_HOME`, `VMCRATE_STATE_DIR`, `VMCRATE_TART_BIN`,
-  `VMCRATE_FAKE_DIR` на каждый вызов ([372-406](tests/common/mod.rs)).
+  `VMCRATE_FAKE_DIR` на каждый вызов ([375-409](tests/common/mod.rs)).
   Корень кладётся под `$HOME`, а не в системный temp: macOS режет путь
   AF_UNIX-сокета на ~104 байта, а путь `rpc.sock` входит в этот лимит.
 - **Рецепт дайджеста бандла** — `canonical_bundle_digest`
-  ([512-522](tests/common/mod.rs)).
+  ([515-525](tests/common/mod.rs)).
 - Что где лежит: [tests/legacy_removed.rs](tests/legacy_removed.rs) (гвард
   удаления), [tests/cli.rs](tests/cli.rs) (поверхность через шимы),
   [tests/project_cli_ux.rs](tests/project_cli_ux.rs) (золотые случаи, коды
@@ -383,7 +385,7 @@ python3 -I scripts/check-docs.py
 - **Состояние — 0700/0600**, атомарные записи, отказ на симлинках
   ([src/state.rs](src/state.rs), [src/fsx.rs](src/fsx.rs)).
 - **Каждый вызов провайдера ограничен** дедлайном и бюджетом вывода
-  ([src/backends/mod.rs:238-242](src/backends/mod.rs)); ни один waiter не ждёт
+  ([src/backends/mod.rs:233-237](src/backends/mod.rs)); ни один waiter не ждёт
   вечно.
 - **Read-only команды не трогают провайдера и не пишут ничего**; только
   мутации берут лок и создают состояние.
@@ -432,7 +434,7 @@ python3 -I scripts/check-docs.py
 4. **RAII-гарды**: `OperationLocks` держит кернельные локи, пока жив guard
    ([src/operation_lock.rs:59-64](src/operation_lock.rs)); `TempOutput`
    убирает временные файлы в `Drop`
-   ([src/backends/mod.rs:430-436](src/backends/mod.rs)).
+   ([src/backends/mod.rs:425-431](src/backends/mod.rs)).
 5. **Ограниченные операции как идиома**: дедлайны передаются параметром и не
    продлеваются (`ProbeBudget`, `Deadline`, `wait_for_starting_guest` —
    «отложенный ответ не перезапускает бюджет»,

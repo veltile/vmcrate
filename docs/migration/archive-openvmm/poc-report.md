@@ -45,7 +45,7 @@ For RPC, the server ran with a Unix socket inside a mode-0700 directory and `uma
 
 ```sh
 umask 077
-./target/release/openvmm --rpc path=/Users/zvladimir/Dev/Infra/tartctl-openvmm-work/runtime/rpc-poc/run/openvmm.sock
+./target/release/openvmm --rpc path=~/Dev/Infra/tartctl-openvmm-work/runtime/rpc-poc/run/openvmm.sock
 ```
 
 The separate Rust client in `rpc-poc/` uses upstream v0.6.0's generated `openvmm_ttrpc_vmservice` messages and `mesh_rpc::client::UnixDialier`. It called `CapabilitiesVM`, then `CreateVM` (1 GiB, 2 processors, Linux direct boot, serial only), `ResumeVM`, and issued `echo $((1234567*3))` over the guest serial console. Output included `3703701`, confirming command execution. It finished with `TeardownVM` and `Quit`.
