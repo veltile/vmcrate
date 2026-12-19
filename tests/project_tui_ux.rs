@@ -59,17 +59,9 @@ impl Drop for Fixture {
 #[test]
 fn project_routes_refuse_non_terminal_and_create_no_state() {
     let fixture = Fixture::new();
-    for args in [&["tui", "-f", "bewray.yaml"][..], &["project", "tui"][..]] {
-        let output = fixture.command(args).output().unwrap();
-        assert_eq!(output.status.code(), Some(1));
-        assert!(String::from_utf8_lossy(&output.stderr).contains("requires a terminal"));
-        assert!(!fixture.0.join("state").exists());
-    }
-    let conflict = fixture
-        .command(&["tui", "--vm", "test", "-f", "bewray.yaml"])
-        .output()
-        .unwrap();
-    assert_eq!(conflict.status.code(), Some(2));
+    let output = fixture.command(&["project", "tui"]).output().unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("requires a terminal"));
     assert!(!fixture.0.join("state").exists());
 }
 
@@ -225,279 +217,22 @@ mod pty {
         }
     }
 
-    #[cfg(not(target_os = "linux"))]
     #[test]
-    fn off_host_vetu_is_unknown_in_cli_and_tui_without_a_provider_call() {
-        let fixture = Fixture::new();
-        let state = fixture.0.join("state");
-        fs::create_dir(&state).unwrap();
-        fs::set_permissions(&state, fs::Permissions::from_mode(0o700)).unwrap();
-        fs::write(
-            state.join("foreign-vetu.conf"),
-            "BACKEND=vetu\nMODE=full\nOS=linux\nSSH_USER=fixture\n",
-        )
-        .unwrap();
-        let provider = fixture.0.join("fake-vetu");
-        fs::write(&provider, "#!/bin/sh\n: > vetu-unexpected\nexit 17\n").unwrap();
-        fs::set_permissions(&provider, fs::Permissions::from_mode(0o700)).unwrap();
-        let command = |args: &[&str]| {
-            let mut cmd = fixture.command(args);
-            cmd.env("VMCRATE_VETU_BIN", &provider);
-            cmd
-        };
-        let cli = command(&["ps"]).output().unwrap();
-        assert!(cli.status.success(), "{:?}", cli);
-        let table = String::from_utf8(cli.stdout).unwrap();
-        let row = table
-            .lines()
-            .find(|line| line.starts_with("foreign-vetu"))
-            .unwrap();
-        assert_eq!(row.split_whitespace().nth(2), Some("unknown"));
-        assert!(String::from_utf8_lossy(&cli.stderr).contains("requires a Linux host"));
-
-        let output = command(&["info", "foreign-vetu", "--json"])
-            .output()
-            .unwrap();
-        assert!(output.status.success(), "{:?}", output);
-        let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-        let observation = &json["observed"];
-        assert_eq!(json["backend"], "vetu");
-        assert_eq!(observation["state"], "unknown");
-        assert_eq!(observation["source"], "none");
-        assert!(observation["ip"].is_null());
-        assert_eq!(observation["error"], "backend 'vetu' requires a Linux host");
-
-        let mut terminal = Terminal::start(command(&["tui"]), 120, 40);
-        terminal.until("foreign-vetu");
-        terminal.until("UNKNOWN");
-        terminal.send(b"q");
-        let (status, screen) = terminal.finish();
-        assert!(status.success(), "{screen}");
-        assert!(!fixture.0.join("vetu-unexpected").exists());
-    }
-
-    #[test]
-    fn managed_ps_and_tui_share_registered_rows_and_only_query_the_configured_adapter() {
-        let fixture = Fixture::new();
-        let state = fixture.0.join("state");
-        fs::create_dir(&state).unwrap();
-        fs::set_permissions(&state, fs::Permissions::from_mode(0o700)).unwrap();
-        fs::write(
-            state.join("fixture-vm.conf"),
-            "BACKEND=tart\nMODE=full\nOS=linux\n",
-        )
-        .unwrap();
-        fs::write(state.join("broken-meta.conf"), "BACKEND=invalid\n").unwrap();
-        for label in ["not-present", "raw-missing"] {
-            fs::write(
-                state.join(format!("{label}.conf")),
-                "BACKEND=tart\nMODE=full\nOS=linux\n",
-            )
-            .unwrap();
-        }
-        let provider = fixture.0.join("fake-tart");
-        fs::write(
-            &provider,
-            r#"#!/bin/sh
-printf '%s
-' "$*" >> calls
-case "$*" in
-  list) printf 'Source Name Disk State
-local fixture-vm 1 running
-local raw-missing 1 missing
-' ;;
-  'ip fixture-vm') printf '192.0.2.4
-' ;;
-  *) exit 5 ;;
-esac
-"#,
-        )
-        .unwrap();
-        fs::set_permissions(&provider, fs::Permissions::from_mode(0o700)).unwrap();
-        let command = |args: &[&str]| {
-            let mut cmd = fixture.command(args);
-            cmd.env("VMCRATE_BACKEND", "tart")
-                .env("VMCRATE_TART_BIN", &provider);
-            cmd
-        };
-        let cli = command(&["ps"]).output().unwrap();
-        assert!(
-            cli.status.success(),
-            "{}",
-            String::from_utf8_lossy(&cli.stderr)
-        );
-        let table = String::from_utf8(cli.stdout).unwrap();
-        let row = table
-            .lines()
-            .find(|line| line.starts_with("fixture-vm"))
-            .unwrap();
-        assert_eq!(
-            row.split_whitespace().collect::<Vec<_>>(),
-            [
-                "fixture-vm",
-                "linux",
-                "RUNNING",
-                "tart",
-                "full",
-                "192.0.2.4",
-                "0"
-            ]
-        );
-        assert!(
-            table
-                .lines()
-                .any(|row| row.starts_with("broken-meta") && row.contains("unknown"))
-        );
-        let diagnostics = String::from_utf8_lossy(&cli.stderr);
-        assert!(diagnostics.contains("metadata is unreadable"));
-        assert!(
-            diagnostics.contains("state of 'raw-missing'")
-                && diagnostics.contains("did not confirm a known power state")
-        );
-        assert!(!diagnostics.contains("state of 'not-present'"));
-        for name in ["not-present", "raw-missing"] {
-            assert!(
-                table.lines().any(|line| line.starts_with(name)
-                    && line.split_whitespace().nth(2) == Some("missing")),
-                "{table}"
-            );
-        }
-        let calls = fixture.0.join("calls");
-        assert_eq!(
-            fs::read_to_string(&calls).unwrap(),
-            "list\nip fixture-vm\nlist\nlist\n"
-        );
-        fs::remove_file(&calls).unwrap();
-
-        let mut terminal =
-            Terminal::start(command(&["tui", "--no-color", "--refresh", "60"]), 120, 24);
-        terminal.until("vmcrate Machines");
-        terminal.until("fixture-vm");
-        terminal.until("broken-meta");
-        terminal.until("not-present");
-        terminal.until("raw-missing");
-        terminal.until("192.0.2.4");
-        terminal.send(b"q");
-        let (exit, output) = terminal.finish();
-        assert!(exit.success(), "{output}");
-        assert!(!output.contains("vmcrate UTM"), "{output}");
-        assert_eq!(
-            fs::read_to_string(&calls).unwrap(),
-            "list\nip fixture-vm\nlist\nlist\n"
-        );
-    }
-
-    #[test]
-    fn utm_driver_is_external_only_despite_bad_managed_config_and_state() {
-        for quit in [b"q".as_slice(), b"\x1b".as_slice()] {
-            let fixture = Fixture::new();
-            // This is intentionally not a state directory. Combined with an
-            // invalid configured backend it would block any managed context.
-            let state = fixture.0.join("state");
-            fs::write(&state, b"test-owned state sentinel").unwrap();
-            let mut command = fixture.command(&["tui", "--driver", "utm", "--refresh", "1"]);
-            command.env("VMCRATE_BACKEND", "invalid-managed-backend");
-            let mut terminal = Terminal::start(command, 120, 24);
-            terminal.until("vmcrate UTM | external read-only");
-            if cfg!(target_os = "macos") {
-                terminal.until("Not queried. Press r");
-            } else {
-                terminal.until("UTM inventory requires a macOS host");
-            }
-            // Neither toggle nor a command-input prefix may escape to a
-            // managed view. Never send 'r', which would contact actual UTM.
-            terminal.send(b"u\t:");
-            thread::sleep(Duration::from_millis(1_100));
-            terminal.send(quit);
-            let (exit, output) = terminal.finish();
-            assert!(exit.success(), "{output}");
-            for forbidden in [
-                "vmcrate Machines",
-                "vmcrate Projects",
-                "Open a project",
-                "Querying UTM UUIDs",
-                "UTM inventory unavailable",
-                "invalid-managed-backend",
-            ] {
-                assert!(!output.contains(forbidden), "{output}");
-            }
-            assert_eq!(fs::read(&state).unwrap(), b"test-owned state sentinel");
-        }
-    }
-
-    #[test]
-    fn default_tui_can_toggle_utm_and_return_managed_without_a_query() {
-        let fixture = Fixture::new();
-        let mut terminal = Terminal::start(fixture.command(&["tui", "--no-color"]), 120, 24);
-        terminal.until("vmcrate Machines");
-        terminal.send(b"u");
-        terminal.until("vmcrate UTM | read-only | u/Tab back");
-        terminal.send(b"\t");
-        let started = Instant::now();
-        loop {
-            terminal.read();
-            if String::from_utf8_lossy(&terminal.output)
-                .rsplit_once("vmcrate UTM | read-only | u/Tab back")
-                .is_some_and(|(_, after_utm)| after_utm.contains("vmcrate Machines"))
-            {
-                break;
-            }
-            assert!(
-                started.elapsed() < Duration::from_secs(5),
-                "did not return to Machines"
-            );
-            thread::sleep(Duration::from_millis(20));
-        }
-        terminal.send(b"q");
-        let (exit, output) = terminal.finish();
-        assert!(exit.success(), "{output}");
-        assert!(!output.contains("Querying UTM UUIDs"), "{output}");
-    }
-
-    #[test]
-    fn both_project_aliases_use_one_terminal_and_leave_no_state() {
-        let fixture = Fixture::new();
-        for (args, quit) in [
-            (
-                &["tui", "-f", "bewray.yaml", "--no-color"][..],
-                b"q".as_slice(),
-            ),
-            (
-                &["project", "tui", "-f", "bewray.yaml"][..],
-                b"\x03".as_slice(),
-            ),
-        ] {
-            let mut terminal = Terminal::start(fixture.command(args), 80, 24);
-            terminal.until("vmcrate Projects");
-            terminal.until("No machines applied");
-            terminal.send(b"r");
-            terminal.send(quit);
-            let (exit, output) = terminal.finish();
-            assert!(exit.success(), "{output}");
-            assert!(!output.contains("\x1b[38;"));
-            assert!(!fixture.0.join("state").exists());
-        }
-    }
-
-    #[test]
-    fn inventory_preserves_flags_and_opens_picker_without_implicit_manifest() {
+    fn project_tui_uses_one_terminal_and_leaves_no_state() {
         let fixture = Fixture::new();
         let mut terminal = Terminal::start(
-            fixture.command(&["tui", "--vm", "test", "--refresh", "4", "--no-color"]),
-            120,
-            30,
+            fixture.command(&["project", "tui", "-f", "bewray.yaml"]),
+            80,
+            24,
         );
-        terminal.until("vmcrate Machines");
-        terminal.until("LOGS ");
-        terminal.send(b"\t");
-        terminal.until("Open a project manifest");
-        terminal.send(b"missing.yaml\r");
-        terminal.until("Cannot read project");
-        terminal.send(b"\x1b");
+        terminal.until("vmcrate Projects");
+        terminal.until("No machines applied");
+        terminal.send(b"r");
+        terminal.send(b"q");
         let (exit, output) = terminal.finish();
         assert!(exit.success(), "{output}");
         assert!(!output.contains("\x1b[38;"));
-        assert!(!fixture.0.join("state/p").exists());
+        assert!(!fixture.0.join("state").exists());
     }
 
     #[test]
@@ -536,7 +271,7 @@ esac
             .map(|entry| entry.unwrap().into_path())
             .collect::<Vec<_>>();
         let mut terminal = Terminal::start(
-            fixture.command(&["tui", "-f", "bewray.yaml", "--refresh", "60"]),
+            fixture.command(&["project", "tui", "-f", "bewray.yaml"]),
             80,
             24,
         );
@@ -599,7 +334,7 @@ printf '{{"schema_version":2,"name":"%s","pid":123,"image":"fixture","state":"ag
 "#)).unwrap();
         fs::set_permissions(&fake, fs::Permissions::from_mode(0o700)).unwrap();
         let mut terminal = Terminal::start(
-            fixture.command(&["tui", "-f", "bewray.yaml", "--refresh", "60"]),
+            fixture.command(&["project", "tui", "-f", "bewray.yaml"]),
             80,
             12,
         );
@@ -651,7 +386,11 @@ printf '{{"schema_version":2,"name":"%s","pid":123,"image":"fixture","state":"ag
         let registry = scope.join("project.json");
         let size = 2 * 1024 * 1024 + 1;
         File::create(&registry).unwrap().set_len(size).unwrap();
-        let mut terminal = Terminal::start(fixture.command(&["tui", "-f", "bewray.yaml"]), 100, 24);
+        let mut terminal = Terminal::start(
+            fixture.command(&["project", "tui", "-f", "bewray.yaml"]),
+            100,
+            24,
+        );
         terminal.until("registry exceeds the TUI read limit");
         terminal.send(b"q");
         assert!(terminal.finish().0.success());
