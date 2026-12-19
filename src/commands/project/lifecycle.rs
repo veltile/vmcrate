@@ -1328,53 +1328,62 @@ fn apply_micro_one(
     args.push(name.to_owned());
     current.machines.get_mut(&name).unwrap().phase = Phase::Starting;
     scope.save(current)?;
-    api::run_detached(cfg, &args, &scope.ctx.state.log_file(&name)).with_context(|| {
-        format!("{name}: start not confirmed; inspect project status and its log")
-    })?;
-    current
-        .machines
-        .get_mut(&name)
-        .unwrap()
-        .launch_events
-        .provider_started_ms = event_time_ms();
-    scope.save(current)?;
-    let run = &current.machines[&name];
-    if run.phase != Phase::Starting {
-        bail!("{name}: startup observation requires a recorded Starting attempt");
-    }
-    let expected = api::StartingProjectRun {
-        name: &name,
-        owner: &scope.owner,
-        generation: &run.generation,
-        attempt_id: &run.attempt_id,
-        disk_id: run.disk_id.as_deref(),
-    };
-    wait_for_starting_guest(
-        &name,
-        spec.exec,
-        Instant::now() + Duration::from_secs(35),
-        |deadline| api::observe_starting_project_run(&scope.ctx.cfg, &expected, deadline),
-        Instant::now,
-        std::thread::sleep,
-    )?;
-    complete_start_after_agent(
-        current.machines.get_mut(&name).unwrap(),
-        || {
-            if resuming {
-                return Ok(None);
-            }
-            let disk_path = scope
-                .ctx
-                .state
-                .dir
-                .join("micro")
-                .join(&name)
-                .join("disk.json");
-            read_created_disk_id(&disk_path, &name).map(Some)
-        },
-        event_time_ms,
-    )?;
-    scope.save(current)?;
+    // The spawn is the first effect. Everything from the spawn call on runs
+    // with the machine possibly starting: an unconfirmed outcome there is
+    // Uncertain (6) — the provider may have started something — never an
+    // Invalid refusal of an effect that already happened.
+    let confirm_start = (|| -> Result<()> {
+        api::run_detached(cfg, &args, &scope.ctx.state.log_file(&name))
+            .kind_with(Failure::Uncertain, || {
+                format!("{name}: start not confirmed; inspect project status and its log")
+            })?;
+        current
+            .machines
+            .get_mut(&name)
+            .unwrap()
+            .launch_events
+            .provider_started_ms = event_time_ms();
+        scope.save(current)?;
+        let run = &current.machines[&name];
+        if run.phase != Phase::Starting {
+            bail!("{name}: startup observation requires a recorded Starting attempt");
+        }
+        let expected = api::StartingProjectRun {
+            name: &name,
+            owner: &scope.owner,
+            generation: &run.generation,
+            attempt_id: &run.attempt_id,
+            disk_id: run.disk_id.as_deref(),
+        };
+        wait_for_starting_guest(
+            &name,
+            spec.exec,
+            Instant::now() + Duration::from_secs(35),
+            |deadline| api::observe_starting_project_run(&scope.ctx.cfg, &expected, deadline),
+            Instant::now,
+            std::thread::sleep,
+        )?;
+        complete_start_after_agent(
+            current.machines.get_mut(&name).unwrap(),
+            || {
+                if resuming {
+                    return Ok(None);
+                }
+                let disk_path = scope
+                    .ctx
+                    .state
+                    .dir
+                    .join("micro")
+                    .join(&name)
+                    .join("disk.json");
+                read_created_disk_id(&disk_path, &name).map(Some)
+            },
+            event_time_ms,
+        )?;
+        scope.save(current)?;
+        Ok(())
+    })();
+    confirm_start.map_err(|error| exit::error(Failure::Uncertain, format!("{error:#}")))?;
     Ok("running")
 }
 
