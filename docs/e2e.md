@@ -22,10 +22,13 @@ label in the [support matrix](support-matrix.md).
   `--confirm` are never used to make a red run green.
 - Use fresh state per attempt: a separate `VMCRATE_STATE_DIR` per run, a fresh nonce
   per attempt, disposable VMs only.
-- Keep `VMCRATE_STATE_DIR` short when a `micro` machine is in the manifest — 56 bytes at
-  most. Its control socket is `<state>/p/<owner>/micro/<vm>/rpc.sock`, an AF_UNIX path is
-  capped at 104 bytes, and a longer path is refused before any effect with "project socket
-  path is too long; choose a shorter VMCRATE_STATE_DIR".
+- Keep `VMCRATE_STATE_DIR` short when a `micro` machine is in the manifest. The control
+  socket is `<VMCRATE_STATE_DIR>/p/<owner, 25 chars>/micro/<machine name>/rpc.sock` and an
+  AF_UNIX path is capped at 104 bytes, so the rule is
+  `len(VMCRATE_STATE_DIR) <= 59 - len(longest micro machine name)`: 56 bytes for a machine
+  named `dev`, 54 for `probe` (measured live: a 56-byte state root was refused at `plan`
+  before any effect, 53 bytes passed). A longer path is refused before any effect with
+  "project socket path is too long; choose a shorter VMCRATE_STATE_DIR".
 
 ## Preconditions
 
@@ -33,7 +36,14 @@ label in the [support matrix](support-matrix.md).
    the pinned `vmicro`, or an arm64 Linux host with the pinned `vmicro` — see the
    [requirements](../README.md#requirements).
 2. The release artefacts under test: the `vmcrate` binary, and for micro machines the
-   exact `vmicro` binary and image bundle named in the manifest.
+   exact `vmicro` binary and image bundle named in the manifest. The official micro guest
+   image is agent-only (one executable, `/vmagent`), so the `printf` marker below cannot
+   run on it. For a `micro` machine, build the disposable end-to-end bundle with
+   `guest/micro/make-e2e-bundle.sh` of the vmicro repository at the same release — it adds
+   one static `/busybox` to the official kernel and rootfs from pinned inputs; it is a
+   test image, not a released image — and pin its digest with `vmicro image add --path
+   <dir>`. The rootfs bytes of two such builds differ in timestamp fields only, so take
+   the bundle digest from the build actually used.
 3. For `full/tart`: the pinned image already in the local Tart cache
    (`tart pull <repository@sha256:…>`). `apply` never downloads.
 4. A scratch directory with a disposable manifest (one machine is enough; the examples
@@ -81,6 +91,19 @@ vmcrate project exec -f bewray.yaml dev -- printf "e2e-%s\n" "$NONCE"
 # expected stdout: e2e-<NONCE>   (exit 0 — the guest status passes through)
 vmcrate project stats -f bewray.yaml dev      # expect 0 (or a typed refusal on record)
 ```
+
+On a `micro` machine the marker runs through the bundle's `/busybox` (Preconditions,
+item 2) instead of a shell:
+
+```bash
+vmcrate project exec -f bewray.yaml dev -- /busybox printf "e2e-%s\n" "$NONCE"
+```
+
+Guest statuses: on a `micro` machine a guest status above 125 is reported as `125` with
+`"signal": null`, and so is a guest process killed by a signal (observed live on
+2026-12-20: `exit 200` → 125, `kill -TERM $$` → 125); on `full/tart` the status passes
+through unchanged (143 for SIGTERM, observed 2026-12-19). Scripts must not rely on
+statuses above 125 on micro machines.
 
 Close the run:
 
