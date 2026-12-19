@@ -4,6 +4,11 @@
 Дата: 15 декабря 2026.  
 Область: `vmcrate`, `vmicro`, guest agent; Linux-гости на macOS/Linux/Windows.
 
+Примечание (release-кандидат, 2026-12-20): ADR остаётся предложением и не входит
+в заявленную поверхность кандидата (ADR-0015). Пути в задании ниже приведены на
+дату ADR; документов `docs/plan/vmicro-firecracker-implementation.md` и
+`docs/plan/native-beta-security-test-plan.md` в дереве нет.
+
 ## Контекст
 
 Bewray нужен функциональный аналог Firecracker для локальных агентских рабочих нагрузок на трёх ОС. Уже работает нативный профиль Apple VZ на Apple Silicon. В Linux/Windows есть адаптеры, но существование кода и успешная компиляция не означают рабочий цикл от загрузки ядра до cleanup. Архитектурная граница из [ADR 0006](0006-micro-runtime-boundary.md) сохраняется: vmcrate управляет проектами, политикой, CLI/TUI; отдельный pinned vmicro управляет провайдером. [ADR 0010](0010-images-overlays-snapshots.md) остаётся владельцем семантики образов/снимков, [ADR 0011](0011-contract-stability.md) — совместимости, [ADR 0012](0012-project-config-schema.md) и [ADR 0013](0013-declarative-machine-lifecycle.md) — проектного контракта. Старые [ADR 0001](0001-openvmm-external-runtime.md) и [0002](0002-openvmm-machine-profiles.md) исторические и помечены superseded: возможный spike OpenVMM живёт **внутри vmicro**, не возвращает OpenVMM в vmcrate, не заменяет Tart и не восстанавливает удалённый публичный Compose из [исторического ADR 0004](0004-guarded-compose-apply.md). Полноразмерные VM остаются отдельным треком.
@@ -156,7 +161,7 @@ Bewray нужен функциональный аналог Firecracker для �
 Открой свою обычную сессию ZCode в рабочем каталоге Bewray и передай текст ниже. Никакие имена профилей, флаги CLI или автоматические действия UI этим ADR не предполагаются. Этот текст — задание исполнителю, а не запущенная команда.
 
 ```text
-Работай в /Users/zvladimir/Dev/Infra/bewray с двумя независимыми checkout
+Работай в рабочем каталоге Bewray (каталоге, где лежат два независимых checkout)
 vmcrate и vmicro. Сначала прочитай AGENTS.md обоих репозиториев.
 Первый шаг диагностики — снимок текущего git status обеих репозиториев:
 только read-only git status --short, если рабочие правила позволяют.
