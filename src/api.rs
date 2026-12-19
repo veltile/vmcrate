@@ -319,36 +319,13 @@ pub(crate) fn vm_project_guest_stats(
     crate::metrics::GuestStats::parse(&out.stdout, name)
 }
 
-/// The backend binary must exist (in PATH or by explicit path).
+/// The backend binary must exist (in PATH or by explicit path). Kept as a
+/// test helper: the adapter `require` fail-closed behaviour is live (the
+/// guest-stats path calls `Backend::require`), but no production caller goes
+/// through this wrapper anymore.
+#[cfg(test)]
 pub fn require_backend(cfg: &Config) -> Result<()> {
     backend(cfg)?.require(cfg)
-}
-
-/// Validate a backend against the current host OS and CPU architecture before
-/// any project or VM mutation.
-pub fn backend_host_supported_for_kind(_cfg: &Config, kind: BackendKind) -> Result<()> {
-    match kind {
-        BackendKind::Tart => match crate::platform::detect_host() {
-            crate::platform::HostOs::Macos | crate::platform::HostOs::Linux => Ok(()),
-            _ => bail!("backend 'tart' is not supported on this host"),
-        },
-        BackendKind::Avf | BackendKind::Qemu => backends::select(kind).map(|_| ()),
-        BackendKind::HyperV => match (crate::platform::detect_host(), std::env::consts::ARCH) {
-            // Hyper-V: Windows hosts only (x86_64/aarch64). This gate checks
-            // the host matrix only — probing the Hyper-V feature and
-            // `Get-VM` is the adapter's `require`; off-Windows `select`
-            // fails closed for the kind on every host.
-            (crate::platform::HostOs::Windows, "x86_64" | "aarch64") => Ok(()),
-            _ => bail!(
-                "backend 'hyperv' runs on Windows x86_64/aarch64 hosts only; this host is unsupported"
-            ),
-        },
-        // M1.3: the vmicro adapter is cross-platform (the pinned vmicro
-        // binary targets macOS/Linux/Windows itself), so all three hosts are
-        // structurally allowed and availability is decided by the adapter's
-        // binary-level `require` probe (`MICRO_BIN` / `VMCRATE_MICRO_BIN`).
-        BackendKind::Micro => Ok(()),
-    }
 }
 
 /// Checked status query with a caller-owned deadline, used by the SSH
@@ -383,23 +360,6 @@ pub fn backend_query_timeout() -> Result<std::time::Duration> {
         Err(std::env::VarError::NotPresent) => Ok(std::time::Duration::from_secs(DEFAULT_SECONDS)),
         Err(error) => Err(error.into()),
     }
-}
-
-/// The VM IP, or None while unknown/unavailable.
-pub fn vm_ip(cfg: &Config, name: &str) -> Option<String> {
-    let raw = vm_backend(cfg, name).ok()?.ip(cfg, name)?;
-    let address: std::net::IpAddr = raw.trim().parse().ok()?;
-    Some(address.to_string())
-}
-
-/// The VM must be running and have an IP; returns the IP.
-pub fn require_running(cfg: &Config, name: &str) -> Result<String> {
-    let raw = vm_backend(cfg, name)?.require_running(cfg, name)?;
-    let address: std::net::IpAddr = raw
-        .trim()
-        .parse()
-        .map_err(|_| anyhow::anyhow!("backend returned an invalid IP address"))?;
-    Ok(address.to_string())
 }
 
 /// Clone an image while optionally pinning its expected bundle digest.
@@ -585,7 +545,6 @@ mod tests {
             assert!(msg.contains("not supported yet"), "{msg}");
         };
         expect(require_backend(&cfg).unwrap_err());
-        expect(require_running(&cfg, "vm").unwrap_err());
         expect(set_resources(&cfg, "vm", "2", "2048").unwrap_err());
         expect(run_detached(&cfg, &["vm".to_string()], Path::new("/unused.log")).unwrap_err());
         expect(build_run_args(&cfg, false, "macos", "no", &[], Path::new("/sync")).unwrap_err());
@@ -640,32 +599,6 @@ mod tests {
         let err = vm_backend_kind(&cfg, "gone-vetu").unwrap_err().to_string();
         assert!(err.contains("unknown BACKEND='vetu'"), "{err}");
         std::fs::remove_dir_all(dir).unwrap();
-    }
-
-    // ---- host-gate for HyperV: Windows x86_64/aarch64 only -------------------
-
-    #[cfg(all(
-        target_os = "windows",
-        any(target_arch = "x86_64", target_arch = "aarch64")
-    ))]
-    #[test]
-    fn hyperv_host_supported_on_windows_x86_64_and_aarch64() {
-        let cfg = test_cfg(BackendKind::HyperV);
-        assert!(backend_host_supported_for_kind(&cfg, BackendKind::HyperV).is_ok());
-    }
-
-    #[cfg(not(all(
-        target_os = "windows",
-        any(target_arch = "x86_64", target_arch = "aarch64")
-    )))]
-    #[test]
-    fn hyperv_host_gate_unsupported_off_windows() {
-        let cfg = test_cfg(BackendKind::HyperV);
-        let err = backend_host_supported_for_kind(&cfg, BackendKind::HyperV)
-            .unwrap_err()
-            .to_string();
-        assert!(err.contains("unsupported"), "{err}");
-        assert!(err.contains("Windows"), "{err}");
     }
 
     // ---- HyperV: capability contract (A2.2 adapter, A2.3 push mounts) ------
@@ -749,9 +682,6 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(err.contains("does not support Rosetta"), "{err}");
-        // the structural host gate allows every host — availability is the
-        // adapter's require probe
-        assert!(backend_host_supported_for_kind(&cfg, BackendKind::Micro).is_ok());
     }
 
     /// Without the pinned vmicro binary the micro backend fails closed at
