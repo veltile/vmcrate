@@ -15,7 +15,9 @@ vmcrate project <validate|plan|apply|status|exec|stats|tui|logs|stop|destroy>
 Релиз-кандидат (0.1.0-rc.1) поставляет только эту поверхность. Прежний императивный
 менеджер VM и его команды (`create`, `start`, `rm`, `compose`, `run`, `init`, …),
 режим GUI-десктопа, хост-маунты, секреты, OAuth, песочницы, Sandboxfile, а также
-драйверы vetu и Hyper-V удалены; история релизов живёт в Git.
+драйвер vetu удалены; история релизов живёт в Git. Hyper-V — не драйвер проекта:
+код его адаптера остаётся в дереве, недостижимый из поставляемой поверхности,
+для будущей работы над Windows.
 
 ## Что даёт проект
 
@@ -41,7 +43,8 @@ vmcrate project <validate|plan|apply|status|exec|stats|tui|logs|stop|destroy>
 | `macos/arm64 micro/micro` | Mac на Apple Silicon | пиннированный бинарник `vmicro` (Apple Virtualization) | Linux arm64 |
 | `linux/arm64 micro/micro` | Linux-хост на arm64 | пиннированный бинарник `vmicro` (Firecracker/KVM) | Linux arm64 |
 
-Всё остальное — хосты Windows, хосты x86-64, `vetu`, Hyper-V, любая другая пара
+Всё остальное — хосты Windows, хосты x86-64, `vetu`, Hyper-V (не драйвер проекта),
+любая другая пара
 режим/драйвер — отклоняется типизированным `unsupported` (код выхода 3). Гости —
 только Linux arm64. Поля `mode` и `driver` обязательны явно для каждой машины;
 ничего не подставляется по умолчанию.

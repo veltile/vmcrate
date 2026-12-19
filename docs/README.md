@@ -21,6 +21,8 @@ Current documentation for the release candidate — one product surface:
   contract (authoritative copy in the vmicro repository).
 - [sbom.md](sbom.md) — offline SBOM and third-party licence reports
   (`scripts/sbom.py`, `scripts/check-licenses.sh`).
+- [rc-build.md](rc-build.md) — how the release-candidate artefact pair is built,
+  checksummed and verified (`scripts/rc-build.sh`).
 - [kernel-source-verification.md](kernel-source-verification.md) — provenance
   procedure for the vmicro kernel artifact (`scripts/verify-kernel-source.py`).
 - [native-release-preflight.md](native-release-preflight.md) and

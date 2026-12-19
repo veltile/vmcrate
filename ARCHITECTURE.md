@@ -45,7 +45,7 @@ module doc).
     ([src/commands/project.rs:132-145](src/commands/project.rs)
     `run_net_holder`);
   - `project` builds a read-only context with `Ctx::from_env_read_only`
-    ([src/ctx.rs:21-25](src/ctx.rs)), fixes the interface locale once
+    ([src/ctx.rs:20-24](src/ctx.rs)), fixes the interface locale once
     ([src/i18n.rs](src/i18n.rs) `init`), and dispatches
     ([src/main.rs:39-44](src/main.rs)).
 - **[src/cli.rs](src/cli.rs)** — the whole command surface as clap derive types:
@@ -217,11 +217,11 @@ Inside the project root:
   ([src/commands/project/lifecycle/tart.rs:20-27](src/commands/project/lifecycle/tart.rs)).
 - `<state>/micro/<vm>/` — the microVM slot: `instance.conf` and vmicro's own
   state, including `rpc.sock` and `disk.json`
-  ([src/backends/micro.rs:131-137](src/backends/micro.rs); the spawn-spec path
+  ([src/backends/micro.rs:130-136](src/backends/micro.rs); the spawn-spec path
   length is checked because AF_UNIX sockets cap at ~104 bytes,
   [src/commands/project/lifecycle.rs:790-792](src/commands/project/lifecycle.rs)).
 - `logs/<machine>.log` — the provider run log
-  ([src/state.rs:235-237](src/state.rs) `State::log_file`).
+  ([src/state.rs:218-220](src/state.rs) `State::log_file`).
 
 **The record binding.** A Tart record is addressed only after its
 `OWNER_RUN_ID` and `GENERATION` match the project, and its `TART_NAME` equals
@@ -249,13 +249,13 @@ that follows a successful observation keeps its own kind
 
 **Permissions.** The state root is created 0700 and re-validated on every
 open: real directory, owned by the current user, mode exactly 0700
-([src/state.rs:184-202](src/state.rs) `State::ensure`,
-[373-401](src/state.rs) `validate_private_root`; non-Unix hosts fail closed).
+([src/state.rs:167-185](src/state.rs) `State::ensure`,
+[345-373](src/state.rs) `validate_private_root`; non-Unix hosts fail closed).
 Records and logs are written 0600 through the atomic writer
 ([src/fsx.rs:38-75](src/fsx.rs) `write_atomic`/`write_bytes_atomic`:
 O_NOFOLLOW temp sibling, fsync file and parent directory, rename over the
 target). Pinned by
-[src/state.rs:443-465](src/state.rs)
+[src/state.rs:410-432](src/state.rs)
 (`ensure_refuses_existing_root_with_non_private_mode_without_touching_entries`,
 `ensure_refuses_symlinked_state_root`) and
 [src/fsx.rs:139-156](src/fsx.rs) (`write_does_not_follow_symlink_at_temp_path`).
@@ -286,18 +286,18 @@ directory names
 
 - **[src/backends/mod.rs](src/backends/mod.rs)** — the HAL. `BackendKind`
   parses the conf/driver vocabulary
-  ([src/backends/mod.rs:52-67](src/backends/mod.rs)); removed names
+  ([src/backends/mod.rs:51-66](src/backends/mod.rs)); removed names
   (`openvmm`, `microvm`, `micro-vm`, `microsandbox`) fail closed with a
   pointer to the vmicro project
-  ([src/backends/mod.rs:86-94](src/backends/mod.rs) `removed_backend_error`);
+  ([src/backends/mod.rs:85-93](src/backends/mod.rs) `removed_backend_error`);
   `select` is the single admission point and refuses reserved kinds
-  ([src/backends/mod.rs:114-137](src/backends/mod.rs)). **Every provider call
+  ([src/backends/mod.rs:112-132](src/backends/mod.rs)). **Every provider call
   is bounded**: queries 30 s, mutations 120 s
-  ([src/backends/mod.rs:238-242](src/backends/mod.rs)), executed by
+  ([src/backends/mod.rs:233-237](src/backends/mod.rs)), executed by
   `run_bounded` — the child runs in its own process group, its output goes to
   private temp files capped at 4 MiB per stream, and a child that outlives its
   deadline is killed with its group
-  ([src/backends/mod.rs:268-383](src/backends/mod.rs)).
+  ([src/backends/mod.rs:263-378](src/backends/mod.rs)).
 - **[src/backends/tart.rs](src/backends/tart.rs)** — the full-VM driver. The
   project driver section (from
   [src/backends/tart.rs:364](src/backends/tart.rs)) implements everything
@@ -324,16 +324,16 @@ directory names
   spawn spec travels on **stdin, never argv**; the binary digest is verified
   against `VMCRATE_MICRO_SHA256` before invocation
   ([src/backends/micro.rs:1-61](src/backends/micro.rs) module doc,
-  [166-168](src/backends/micro.rs) `VMCRATE_MICRO_SHA256`,
-  [168-242](src/backends/micro.rs) `resolve_vmicro`; pinned by
+  [165-167](src/backends/micro.rs) `VMCRATE_MICRO_SHA256`,
+  [167-241](src/backends/micro.rs) `resolve_vmicro`; pinned by
   [tests/micro_integrity.rs](tests/micro_integrity.rs)). Before a project uses
   vmicro it must advertise the project contract: generation-bound delegated
   spawn, native project disk-flush, and the process-identity/disk-id/intent
-  helpers ([src/backends/micro.rs:840-888](src/backends/micro.rs)
+  helpers ([src/backends/micro.rs:839-887](src/backends/micro.rs)
   `require_project_capabilities`; pinned by
   [tests/project_recovery.rs:41](tests/project_recovery.rs)). The bound stop
   requires a receipt keyed by generation **and** attempt
-  ([src/backends/micro.rs:1144-1193](src/backends/micro.rs) `stop_bound`;
+  ([src/backends/micro.rs:1143-1197](src/backends/micro.rs) `stop_bound`;
   pinned by
   [tests/project_recovery.rs:528](tests/project_recovery.rs)).
 - **[src/isolated_network.rs](src/isolated_network.rs)** — the deny-by-default
@@ -375,14 +375,14 @@ directory names
   removed manager is not read (pinned by
   `a_config_file_in_the_home_directory_is_not_read`). The RC keeps only the
   keys the project surface and the adapters honour (`STATE_DIR`, `BACKEND`,
-  `LOCALE`, `VM_NAME_PREFIX`, `TART_BIN`, `MICRO_BIN`, the Hyper-V tool paths)
+  `LOCALE`, `TART_BIN`, `MICRO_BIN`, the Hyper-V tool paths)
   ([src/config.rs:1-16](src/config.rs)). `load_with`
-  ([src/config.rs:257-261](src/config.rs)) is the whole loader — the
+  ([src/config.rs:156-160](src/config.rs)) is the whole loader — the
   environment reader and the home directory (the anchor of defaults, never a
   file to read) are injected, so the "no file" contract is testable.
 - [src/ctx.rs](src/ctx.rs) — `Ctx::from_env_read_only` loads configuration and
   a state handle without creating anything; state is created only by provider
-  adapters under the exclusive lock ([src/ctx.rs:16-25](src/ctx.rs)).
+  adapters under the exclusive lock ([src/ctx.rs:15-24](src/ctx.rs)).
 - [src/state.rs](src/state.rs) — the metadata, log and lock accessors plus the
   symlink-safe metadata reader ([src/state.rs:50-119](src/state.rs)).
 - [src/fsx.rs](src/fsx.rs) (+ [fsx/unix.rs](src/fsx/unix.rs),
@@ -449,23 +449,23 @@ Each of these is a decision, not a gap — see
 | I1 | Only `project` parses; removed verbs are a parse error before any state or provider access | [src/cli.rs:2-6](src/cli.rs), [src/cli.rs:167](src/cli.rs) | [tests/legacy_removed.rs:123](tests/legacy_removed.rs), [184](tests/legacy_removed.rs) |
 | I2 | The holder subcommand is served before any context is built and reads one private 0600 file | [src/main.rs:32-35](src/main.rs), [src/commands/project.rs:132-145](src/commands/project.rs) | holder-config checks in `run_net_holder`; launch path [src/backends/tart.rs:654-699](src/backends/tart.rs) |
 | I3 | One typed exit-code contract; kinds survive `context` hops; exec management failures are 200 in pass-through mode | [src/application/exit.rs:141-172](src/application/exit.rs), [src/commands/project.rs:106-117](src/commands/project.rs) | [src/application/exit.rs:198-239](src/application/exit.rs), [tests/project_cli_ux.rs:114](tests/project_cli_ux.rs) (golden cases + [snapshots](tests/project_cli_ux_snapshots)), [413](tests/project_cli_ux.rs) |
-| I4 | All stdout goes through `application::out`; a closed reader never panics and never interrupts a mutation | [src/application/out.rs:23-71](src/application/out.rs) | [tests/project_cli_ux.rs:366](tests/project_cli_ux.rs), [388](tests/project_cli_ux.rs) |
+| I4 | All stdout goes through `application::out`; a closed reader never panics and never interrupts a mutation | [src/application/out.rs:23-70](src/application/out.rs) | [tests/project_cli_ux.rs:366](tests/project_cli_ux.rs), [388](tests/project_cli_ux.rs) |
 | I5 | Exactly three claimed profiles; everything else is a typed refusal (exit 3) before any provider call | [src/application/profile.rs:16-20](src/application/profile.rs), [132-205](src/application/profile.rs) | [src/application/profile.rs:218-278](src/application/profile.rs), [tests/project_cli_ux.rs:236](tests/project_cli_ux.rs) |
 | I6 | The manifest pipeline is read-only, strict, layered, redacted | [src/project.rs:1-8](src/project.rs), [636-652](src/project.rs) | golden + negative tests [src/project.rs:1178-1474](src/project.rs), [docs/project-schema.md](docs/project-schema.md) fixtures |
 | I7 | Start order: dependencies first, then name order — deterministic | [src/project.rs:1091-1110](src/project.rs) | [src/project.rs:1348](src/project.rs) (`[0, 2, 1]`) |
-| I8 | Project state is private to the manifest (`p<hash>`), 0700/0600, atomic, symlink-refusing | [src/commands/project/lifecycle.rs:369-375](src/commands/project/lifecycle.rs), [src/state.rs:373-401](src/state.rs), [src/fsx.rs:72-115](src/fsx.rs) | [src/state.rs:443-476](src/state.rs), [src/fsx.rs:139-156](src/fsx.rs) |
+| I8 | Project state is private to the manifest (`p<hash>`), 0700/0600, atomic, symlink-refusing | [src/commands/project/lifecycle.rs:369-375](src/commands/project/lifecycle.rs), [src/state.rs:345-373](src/state.rs), [src/fsx.rs:72-115](src/fsx.rs) | [src/state.rs:410-443](src/state.rs), [src/fsx.rs:139-156](src/fsx.rs) |
 | I9 | Records without a valid attempt binding are refused, not converted; a foreign binding is never adopted | [src/commands/project/lifecycle.rs:428-439](src/commands/project/lifecycle.rs), [src/commands/project/lifecycle/tart.rs:146-172](src/commands/project/lifecycle/tart.rs) | [tests/project_recovery.rs:288](tests/project_recovery.rs), [392](tests/project_recovery.rs) |
 | I10 | A Tart machine is the kernel identity of its `tart run` process; kernel/provider disagreement is an error | [src/backends/tart.rs:377-444](src/backends/tart.rs), [src/commands/project/lifecycle/tart.rs:187-218](src/commands/project/lifecycle/tart.rs) | the offline lifecycle suites [tests/cli.rs](tests/cli.rs), [tests/project_recovery.rs](tests/project_recovery.rs) (the fake `tart run` is a real process whose kernel identity appears and disappears) |
-| I11 | Every provider call is bounded (30 s query / 120 s mutation) and killed with its process group | [src/backends/mod.rs:238-242](src/backends/mod.rs), [268-383](src/backends/mod.rs) | `run_bounded` deadlines in the same unit; harness asserts argv/logs in [tests/common/mod.rs:39-125](tests/common/mod.rs) |
+| I11 | Every provider call is bounded (30 s query / 120 s mutation) and killed with its process group | [src/backends/mod.rs:233-237](src/backends/mod.rs), [263-378](src/backends/mod.rs) | `run_bounded` deadlines in the same unit; harness asserts argv/logs in [tests/common/mod.rs:39-125](tests/common/mod.rs) |
 | I12 | Read-only commands contact no provider and write nothing | [src/commands/project.rs:3-7](src/commands/project.rs), [src/commands/project/lifecycle.rs:1649-1654](src/commands/project/lifecycle.rs) | [tests/project_cli_ux.rs:236](tests/project_cli_ux.rs), [tests/project_admission_fence.rs:201](tests/project_admission_fence.rs) |
 | I13 | Admission of the whole mutable set happens before the first effect, under the project lock | [src/commands/project/lifecycle.rs:1022-1031](src/commands/project/lifecycle.rs) (apply), [1406-1451](src/commands/project/lifecycle.rs) (stop), [1523-1537](src/commands/project/lifecycle.rs) (destroy) | [tests/project_admission_fence.rs:120](tests/project_admission_fence.rs), [201](tests/project_admission_fence.rs), [338](tests/project_admission_fence.rs) |
-| I14 | An interrupted phase is reconciled, never guessed: `reconciliation_required`, attempt-keyed receipts, disk-identity proofs | [src/commands/project/lifecycle.rs:835-873](src/commands/project/lifecycle.rs), [src/backends/micro.rs:1144-1193](src/backends/micro.rs) | [tests/project_recovery.rs:315](tests/project_recovery.rs), [416](tests/project_recovery.rs), [528](tests/project_recovery.rs), [648](tests/project_recovery.rs) |
-| I15 | Apply never downloads; images come from the local cache / local bundle verified by digest | [src/commands/project/lifecycle/tart.rs:242-250](src/commands/project/lifecycle/tart.rs), [src/commands/project/lifecycle.rs:897-911](src/commands/project/lifecycle.rs) | fake-cache behaviour in [tests/common/mod.rs:46-47](tests/common/mod.rs), [70-74](tests/common/mod.rs); digest recipe [tests/common/mod.rs:512-522](tests/common/mod.rs) |
+| I14 | An interrupted phase is reconciled, never guessed: `reconciliation_required`, attempt-keyed receipts, disk-identity proofs | [src/commands/project/lifecycle.rs:835-873](src/commands/project/lifecycle.rs), [src/backends/micro.rs:1143-1197](src/backends/micro.rs) | [tests/project_recovery.rs:315](tests/project_recovery.rs), [416](tests/project_recovery.rs), [528](tests/project_recovery.rs), [648](tests/project_recovery.rs) |
+| I15 | Apply never downloads; images come from the local cache / local bundle verified by digest | [src/commands/project/lifecycle/tart.rs:242-250](src/commands/project/lifecycle/tart.rs), [src/commands/project/lifecycle.rs:897-911](src/commands/project/lifecycle.rs) | fake-cache behaviour in [tests/common/mod.rs:46-47](tests/common/mod.rs), [70-74](tests/common/mod.rs); digest recipe [tests/common/mod.rs:515-525](tests/common/mod.rs) |
 | I16 | Network is deny by default; `allow` exists only on the Tart profile; deny means a discard-only holder-held socket | [src/commands/project/lifecycle.rs:571-597](src/commands/project/lifecycle.rs), [src/isolated_network.rs:1-5](src/isolated_network.rs) | admission refusals in [src/commands/project/lifecycle.rs:591-597](src/commands/project/lifecycle.rs); holder contract [src/isolated_network.rs:57-117](src/isolated_network.rs) |
 | I17 | Cross-process mutations exclude each other; a timeout is the typed `Busy` (exit 5) | [src/operation_lock.rs:17-51](src/operation_lock.rs), [71-115](src/operation_lock.rs) | [tests/operation_locks.rs](tests/operation_locks.rs) |
 | I18 | Destroy requires a confirmed-stopped machine and a disk-ownership proof; `--confirm` separates preview from deletion | [src/commands/project/lifecycle.rs:1511-1565](src/commands/project/lifecycle.rs), [1567-1585](src/commands/project/lifecycle.rs) | [tests/project_beta.rs:115](tests/project_beta.rs) (`native_project_binds_runtime_previews_destroy_and_enforces_exec`) |
 | I19 | `status` exits 0 only when every admitted machine is in a confirmed steady state | [src/commands/project/lifecycle.rs:1762-1790](src/commands/project/lifecycle.rs), [src/commands/project/format.rs:29-39](src/commands/project/format.rs) | golden status cases [tests/project_cli_ux.rs:114](tests/project_cli_ux.rs), [tests/project_cli_ux_snapshots/](tests/project_cli_ux_snapshots) |
-| I20 | The vmicro binary is digest-pinned before any invocation; the project contract is probed before first use | [src/backends/micro.rs:166-242](src/backends/micro.rs), [840-888](src/backends/micro.rs) | [tests/micro_integrity.rs](tests/micro_integrity.rs), [tests/project_recovery.rs:41](tests/project_recovery.rs) |
+| I20 | The vmicro binary is digest-pinned before any invocation; the project contract is probed before first use | [src/backends/micro.rs:165-241](src/backends/micro.rs), [839-887](src/backends/micro.rs) | [tests/micro_integrity.rs](tests/micro_integrity.rs), [tests/project_recovery.rs:41](tests/project_recovery.rs) |
 
 ## 10. Testing the tree
 

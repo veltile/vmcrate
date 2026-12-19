@@ -15,7 +15,9 @@ vmcrate project <validate|plan|apply|status|exec|stats|tui|logs|stop|destroy>
 The release candidate (0.1.0-rc.1) ships this surface only. The earlier imperative
 VM manager and its commands (`create`, `start`, `rm`, `compose`, `run`, `init`, …),
 GUI desktop mode, host mounts, secrets, OAuth, sandboxes, Sandboxfile, and the vetu
-and Hyper-V drivers were removed; release history lives in Git.
+driver were removed; release history lives in Git. Hyper-V is not a project driver:
+its adapter code stays in the tree, unreachable from the shipped surface, for the
+future Windows work.
 
 ## What a project gives you
 
@@ -39,7 +41,8 @@ and Hyper-V drivers were removed; release history lives in Git.
 | `macos/arm64 micro/micro` | Apple Silicon Mac | pinned `vmicro` binary (Apple Virtualization) | Linux arm64 |
 | `linux/arm64 micro/micro` | arm64 Linux host | pinned `vmicro` binary (Firecracker/KVM) | Linux arm64 |
 
-Everything else — Windows hosts, x86-64 hosts, `vetu`, Hyper-V, any other mode/driver
+Everything else — Windows hosts, x86-64 hosts, `vetu`, Hyper-V (not a project
+driver), any other mode/driver
 pair — is refused with a typed `unsupported` result (exit 3). Guests are Linux arm64
 only. `mode` and `driver` must be set explicitly on every machine; nothing is defaulted.
 

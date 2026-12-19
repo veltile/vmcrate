@@ -942,8 +942,8 @@ mod tests {
             "macos",
             "no",
             &[
-                m("/Users/u/Dev/proj", "proj", ""),
-                m("/Users/u/docs", "ref", "ro"),
+                m("~/Dev/proj", "proj", ""),
+                m("~/Dev/docs", "ref", "ro"),
             ],
             Path::new("/sync"),
         );
@@ -951,8 +951,8 @@ mod tests {
             args,
             vec![
                 "--no-graphics",
-                "--dir=proj:/Users/u/Dev/proj",
-                "--dir=ref:/Users/u/docs:ro"
+                "--dir=proj:~/Dev/proj",
+                "--dir=ref:~/Dev/docs:ro"
             ]
         );
     }
@@ -977,7 +977,7 @@ mod tests {
             false,
             "macos",
             "no",
-            &[m("/Users/u/Dev/proj", "proj", "sanitize")],
+            &[m("~/Dev/proj", "proj", "sanitize")],
             Path::new("/state/sync/sandbox-x"),
         );
         assert_eq!(
