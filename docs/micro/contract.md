@@ -1,7 +1,7 @@
 # vmcrate ↔ vmicro CLI / exit-code contract (pointer copy)
 
 **Adopted 2026-12-12.** This is the short in-repo copy of the vmcrate↔vmicro
-contract (task M1.1/M1.3 of `docs/plan/micro-runner-backlog.md`). The
+contract. The
 **authoritative copy lives in the vmicro repository**
 (`~/Dev/Infra/vmicro/docs/contract.md`) — when the two disagree, that file
 wins and this one must be re-synced. Operation verbs remain fail-closed
@@ -46,22 +46,19 @@ spec on stdin; `spawn` takes no command-line arguments. The other verbs use
 `--name <vm>`. vmcrate sets `VMICRO_STATE_DIR` to `$STATE_DIR/micro`, so
 vmicro's registry record is `$VMICRO_STATE_DIR/<name>/instance.json`.
 
-### vmcrate `exec` and `cp` routing
+### vmcrate project exec routing
 
-For a Micro instance, `vmcrate exec <vm> -- <argv...>` invokes the configured
-vmicro binary as `vmicro exec --name <vm> -- <argv...>`, with
-`VMICRO_STATE_DIR` set to `$STATE_DIR/micro`. The VM must be running. Stdin,
-stdout, and stderr are inherited by vmicro, and vmcrate returns its exit code
-unchanged. The current exec CLI has no timeout option, so vmcrate does not add
-`--timeout-ms`.
-
-Micro `vmcrate cp` supports host-to-guest copy only. It invokes
-`vmicro copy-in --name <vm> --src <host-path> --dst /workspace`; vmicro places
-the input at `/workspace/<basename>`. The guest-side cp spec must be exactly
-`/workspace` or a bare filename (which means `/workspace/<filename>`).
-Other guest paths and guest-to-host copies fail closed with guidance to use
-`vmicro export-diff`. Other backends keep their existing SSH/IP-based exec
-and scp behavior. Secrets remain unavailable over this route.
+For a Micro instance, `vmcrate project exec -f FILE MACHINE -- <argv...>` invokes
+the configured vmicro binary as
+`vmicro exec --name <vm> --timeout-ms <remaining budget> --owner <owner> --attempt <attempt> -- <argv...>`,
+with `VMICRO_STATE_DIR` set to `$STATE_DIR/micro`. The VM must be running, and the
+runtime owner/attempt binding is re-read at vmcrate's authorization boundary before
+the call. Stdin, stdout, and stderr are inherited by vmicro (unless `-o json`
+captures them), and the guest command's own exit status passes through unchanged;
+a management failure uses the typed codes of `src/application/exit.rs`. The guest
+receives only what remains of the one exec deadline after the readiness probe.
+There is no host-to-guest file transfer in this release: the manifest refuses
+`policy.transfer`, and no project command copies files.
 
 ## Exit codes
 
@@ -109,8 +106,8 @@ maps every reserved code to a named error string (never a bare exit status).
   project's absent runtime must be reconciled by an exact bound stop before
   the orchestrator issues a new attempt. A generation-only receipt cannot
   acknowledge a project attempt.
-- Image resolution for `vmcrate delegate`: the allowlisted `--digest` is the
-  authorization identity; the bytes at hand are the proof. vmcrate computes
+- Image resolution for project admission: the admitted `imageDigest` is the
+authorization identity; the bytes at hand are the proof. vmcrate computes
   the canonical bundle digest itself (streamed, the published recipe) and
   refuses to clone bytes that do not hash to the admitted digest — for a
   local `--image` bundle and for the store object the vmicro manifest
@@ -135,8 +132,8 @@ maps every reserved code to a named error string (never a bare exit status).
   reconciliation. Spawn names are claimed by a create-exclusive reservation
   at `$STATE_DIR/reservations/<name>.json` before any resource is created,
   so two concurrent clients cannot both win a name; the VZ helper publishes
-  its reservation flow. vmcrate stores the generation per instance when the
-  binding work (PR 05/06) starts using it. vmcrate stops always pass the
+  its reservation flow. vmcrate stores the generation per instance; project
+  stop commands always pass the
   generation returned by status and refuse to stop when a record exists but
   its generation is missing or unreadable; metadata and pid evidence remain
   available for reconciliation.
@@ -174,8 +171,8 @@ One control socket per VM, created by `spawn`:
 
     $MICRO_STATE/micro/<vm-id>/rpc.sock
 
-The socket speaks the vmcrate serial control protocol v1 (see
-`docs/protocol.md`); one request per connection; the host bounds every
+The socket speaks the vmcrate serial control protocol v1; one request per
+connection; the host bounds every
 exchange. The vmcrate adapter passes its own per-VM path
 (`$STATE_DIR/micro/<vm>/rpc.sock`) as `vsock_socket` inside the spawn spec so
 the socket lands inside the registry dir vmcrate already manages. The
