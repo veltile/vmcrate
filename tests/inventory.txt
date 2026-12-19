@@ -4,8 +4,8 @@
 # host the gate runs on; a tagged target is required only on the matching host.
 #
 # macos-aarch64 counts are REAL: full `cargo test --workspace --locked
-# --all-targets --no-fail-fast` on darwin-arm64 (cargo 1.100.1, 2026-12-19),
-# 14 targets, 283 passed, exit 0. This crate has no doc-tests (cargo printed
+# --all-targets --no-fail-fast` on darwin-arm64 (cargo 1.100.1, 2026-12-20),
+# 15 targets, 295 passed, exit 0. This crate has no doc-tests (cargo printed
 # no `Doc-tests` block).
 #
 # linux-x86_64 minimums are DERIVED from the `#![cfg(...)]`/`#[cfg(...)]`
@@ -24,6 +24,7 @@ test:project_admission_fence 4 macos-aarch64 # real 4; whole file is #![cfg(all(
 test:project_beta 3                        # real 4 on macos-aarch64 (1 test is macos-gated); derived: 3 on linux-x86_64
 test:project_cli_ux 5                      # real 9 on macos-aarch64 (4 tests are macos-gated); derived: 5 on linux-x86_64
 test:project_observation_ux 4              # real 4 on macos-aarch64; derived: same on linux-x86_64 (no target_os gates)
-test:project_recovery 23 macos-aarch64     # real 23; all 23 tests are #[cfg(all(target_os = "macos", target_arch = "aarch64"))] -> 0 tests on linux-x86_64
+test:project_recovery 26 macos-aarch64     # real 26 (grew from 23: three recovery follow-ups); all 26 tests are #[cfg(all(target_os = "macos", target_arch = "aarch64"))] -> 0 tests on linux-x86_64
+test:project_tart 9 macos-aarch64          # real 9; whole file is #![cfg(all(target_os = "macos", target_arch = "aarch64"))] -> 0 tests on linux-x86_64
 test:project_tui_ux 5                      # real 5 on macos-aarch64; derived: same on linux-x86_64 (no target_os gates)
 test:tui_background 20                     # real 20 on macos-aarch64; derived: same on linux-x86_64 (no cfg gates)
