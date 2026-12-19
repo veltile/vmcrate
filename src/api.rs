@@ -7,7 +7,7 @@
 //! platform level through the configuration. The re-exports below are the
 //! thin interop surface (the `BackendKind` equivalent of hal).
 //!
-//! The release candidate keeps the operations the declarative `project`
+//! The release keeps the operations the declarative `project`
 //! surface needs: runtime verification, the admitted-run observation and
 //! lifecycle calls over the pinned vmicro adapter, guest-metrics queries,
 //! and the bounded status/IP reads shared with the SSH transport.

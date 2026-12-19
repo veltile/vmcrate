@@ -14,7 +14,7 @@ pub struct Ctx {
 
 impl Ctx {
     /// Load configuration and construct a state handle without creating any
-    /// state directories. The whole release-candidate surface is read-only
+    /// state directories. The whole released surface is read-only
     /// admission + observation: state is created only by the provider
     /// adapters under an exclusive operation lock.
     pub fn from_env_read_only() -> Result<Self> {

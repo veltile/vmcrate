@@ -1,4 +1,4 @@
-# ARCHITECTURE — the release-candidate tree
+# ARCHITECTURE — the release tree
 
 This document describes the code that is in the tree, not a plan. Every claim
 names the file (and, where useful, the identifier) that proves it. For the
@@ -12,7 +12,7 @@ profile in the support matrix; its evidence labels are authoritative.
 
 ## 1. The one surface
 
-The release candidate ships exactly one product surface: `vmcrate project
+The release ships exactly one product surface: `vmcrate project
 <validate|plan|apply|status|exec|stats|logs|tui|stop|destroy>` over a
 `apiVersion: veltile.dev/v1alpha1` / `kind: Project` manifest
 ([src/cli.rs:52](src/cli.rs) — `ProjectAction`). Every other subcommand is
@@ -360,7 +360,7 @@ directory names
   uses guest networking; there is no file push/pull and no interactive TTY in
   the contract ([src/guest_transport.rs:50-60](src/guest_transport.rs)).
 - **[src/api.rs](src/api.rs)** — the only surface through which commands and
-  domain modules talk to a backend. The release candidate keeps the operations
+  domain modules talk to a backend. The release keeps the operations
   the project surface needs: admitted-run observation with generation/attempt
   binding, the bound lifecycle calls, guest metrics, and the bounded
   status reads ([src/api.rs:1-14](src/api.rs) module doc). Guest-operation
@@ -373,7 +373,7 @@ directory names
 - [src/config.rs](src/config.rs) — the `VMCRATE_*` environment over defaults,
   and nothing else: there is no configuration file, the `config.toml` of the
   removed manager is not read (pinned by
-  `a_config_file_in_the_home_directory_is_not_read`). The RC keeps only the
+  `a_config_file_in_the_home_directory_is_not_read`). The release keeps only the
   keys the project surface and the adapters honour (`STATE_DIR`, `BACKEND`,
   `LOCALE`, `TART_BIN`, `MICRO_BIN`, the Hyper-V tool paths)
   ([src/config.rs:1-16](src/config.rs)). `load_with`

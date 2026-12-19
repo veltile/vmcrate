@@ -1,4 +1,4 @@
-//! vmcrate integration tests for the release-candidate surface.
+//! vmcrate integration tests for the released surface.
 //!
 //! The legacy Docker/Compose-compatible VM manager was removed with the rc
 //! branch; the only shipped product surface is the declarative `project`

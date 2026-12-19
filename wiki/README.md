@@ -1,6 +1,6 @@
 # vmcrate wiki
 
-User and operator documentation for the release-candidate surface: declarative VM
+User and operator documentation for the released surface: declarative VM
 projects driven by `vmcrate project …` over a `veltile.dev/v1alpha1` / `kind: Project`
 manifest.
 
@@ -19,6 +19,6 @@ Primary documents outside the wiki:
 - [Project schema](../docs/project-schema.md) — the field-level manifest reference.
 - [Documentation index](../docs/README.md) — everything else, current only.
 
-This wiki describes the RC surface only. Pages about the removed imperative VM
+This wiki describes the released surface only. Pages about the removed imperative VM
 manager (compose files, Sandboxfile, secrets/OAuth, mounts, networking, agent
 sandboxes) were deleted; Git keeps their history.

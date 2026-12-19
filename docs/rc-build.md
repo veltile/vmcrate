@@ -1,6 +1,6 @@
-# Release-candidate build (`rc-build.sh`)
+# Release build (`rc-build.sh`)
 
-The release candidate is an **artefact pair**: the `vmcrate` binary and the
+The release is an **artefact pair**: the `vmcrate` binary and the
 pinned `vmicro` binary it drives. `scripts/rc-build.sh` builds both from
 clean, pinned commit SHAs in detached temporary worktrees and publishes one
 new output directory per build. It never overwrites an existing output
@@ -54,7 +54,7 @@ product of this pair. Per vmicro's `docs/vz-helper.md` it is a separate
 SwiftPM executable (not a Cargo workspace member) that only `swift build`
 produces, and vmicro's own `scripts/check-vz-helper.sh` refuses any helper
 without a verified ad hoc signature and the
-`com.apple.security.virtualization` entitlement. This candidate has no
+`com.apple.security.virtualization` entitlement. This release has no
 signature or notarisation step, so a helper shipped here would be unusable
 and would fail vmicro's own check. Operators who want to boot micro VMs
 prepare the helper separately exactly as vmicro documents
@@ -78,7 +78,7 @@ is exactly the set of files the build published, bytes untouched.
 the sha256 of every *built* output (`vmcrate`, `vmicro`, the archive) plus
 provenance, while its own bytes are anchored by `SHA256SUMS` and by
 whatever out-of-band channel publishes the manifest. Nothing in this
-candidate is signed.
+release is signed.
 
 ## What the manifest proves and does not prove
 
@@ -134,7 +134,7 @@ Not reproducible / intentionally different between runs:
   cross-machine archive bytes may differ even when member content is
   identical; absolute build paths may also differ between machines;
 - no signature, no notarisation, no Developer ID identity exists in this
-  candidate.
+  release.
 
 ## Two-run identity check
 
@@ -161,6 +161,6 @@ the `--vmcrate-sha` / `--vmicro-sha` arguments are always required.
 `scripts/verify-native-release.py` and `scripts/verify-native-bundle.sh`
 target the earlier "native beta" bundle layout (`bin/`, `demo/`, kernel
 Image pinning, a signed `vz-micro` helper and a `vmcrate` wrapper script)
-and are unchanged by the RC build; `scripts/install.sh` installs a locally
-built `vmcrate` only. The RC artefact pair deliberately ships the two bare
+and are unchanged by the release build; `scripts/install.sh` installs a locally
+built `vmcrate` only. The release artefact pair deliberately ships the two bare
 binaries plus manifest instead.

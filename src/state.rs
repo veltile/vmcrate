@@ -2,7 +2,7 @@
 //!   `\<name\>.conf`    KEY=value (project-owned machine metadata)
 //!   `logs/\<name\>.log`  provider run output
 //!
-//! The release candidate keeps the metadata, log, SSH-key and operation-lock
+//! The release keeps the metadata, log, SSH-key and operation-lock
 //! accessors the declarative `project` surface needs; the legacy per-VM
 //! mount/pid/sync/provision/secret/oauth helpers disappeared with their
 //! commands.

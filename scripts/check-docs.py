@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Documentation checker for the vmcrate release candidate.
+"""Documentation checker for the vmcrate release.
 
 Run from the worktree root as:  python3 -I scripts/check-docs.py
 

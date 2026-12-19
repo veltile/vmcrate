@@ -1,6 +1,6 @@
 //! Parser-level removal guard for the legacy product surface.
 //!
-//! The release candidate ships ONE surface: the declarative `project`
+//! The release ships ONE surface: the declarative `project`
 //! subcommands. Every other historical subcommand — the imperative VM
 //! manager, the agent-sandbox route, the hidden `__sandbox-runtime` worker,
 //! the Docker/Compose-compatible aliases — must be rejected by the argument

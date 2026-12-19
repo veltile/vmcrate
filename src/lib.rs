@@ -7,7 +7,7 @@
 //! crate-internal. Implementation details live in `pub(crate)` modules and
 //! stay out of the public API.
 //!
-//! The release candidate ships ONE product surface: the declarative `project`
+//! The release ships ONE product surface: the declarative `project`
 //! subcommands (`project validate|plan|apply|status|exec|stats|logs|tui|stop|
 //! destroy`) over the `veltile.dev/v1alpha1` `Project` schema. The legacy
 //! Docker/Compose-compatible VM manager was removed with the rc branch.

@@ -1,6 +1,6 @@
 //! CLI definition: the vmcrate command surface.
 //!
-//! The release candidate ships ONE product surface: the declarative `project`
+//! The release ships ONE product surface: the declarative `project`
 //! subcommands. Every other subcommand is rejected by the argument parser
 //! itself (`unrecognized subcommand`) before any state directory, log or
 //! provider binary is touched.
