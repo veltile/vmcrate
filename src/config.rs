@@ -9,15 +9,15 @@
 //! The state dir is `~/.vmcrate` (overridable via VMCRATE_STATE_DIR).
 //!
 //! The release candidate keeps the keys the declarative `project` surface and
-//! the adapters honour: STATE_DIR, BACKEND, LOCALE, VM_NAME_PREFIX, TART_BIN,
-//! MICRO_BIN and the Hyper-V tool paths. The legacy feature keys (OAuth
-//! providers, mount whitelist, secret-scan policy, SSH config sync, IP wait,
-//! per-OS creation defaults, VETU_BIN) disappeared with their code.
+//! the adapters honour: STATE_DIR, BACKEND, LOCALE, TART_BIN, MICRO_BIN and
+//! the Hyper-V tool paths. The legacy feature keys (OAuth providers, mount
+//! whitelist, secret-scan policy, SSH config sync, IP wait, per-OS creation
+//! defaults, VM_NAME_PREFIX, VETU_BIN) have no reader anymore: their dead
+//! config layer is gone and any unknown `VMCRATE_*` name is ignored.
 
 use crate::backends::BackendKind;
 use crate::i18n::Locale;
 use anyhow::{Result, bail};
-use std::collections::BTreeMap;
 use std::env;
 use std::path::{Path, PathBuf};
 
@@ -26,37 +26,16 @@ const DEF_TART_BIN: &str = "tart";
 const DEF_MICRO_BIN: &str = "vmicro";
 const DEF_HYPERV_POWERSHELL: &str = "powershell.exe";
 const DEF_HYPERV_VMCONNECT: &str = "vmconnect.exe";
-const DEF_VM_NAME_PREFIX: &str = "sandbox-";
-const DEF_IMAGE: &str = "ghcr.io/cirruslabs/macos-tahoe-base:latest";
-/// Catalog default for Linux guests (cirruslabs/linux-image-templates).
-const DEF_LINUX_IMAGE: &str = "ghcr.io/cirruslabs/ubuntu:latest";
-const DEF_MACOS_OS: &str = "macos";
-const DEF_LINUX_OS: &str = "linux";
-const DEF_SSH_USER: &str = "admin";
-const DEF_SSH_PASSWORD: &str = "admin";
+/// Per-VM resource defaults the project surface applies at clone time
+/// (`api::clone_with_digest` overwrites them with the manifest values).
 const DEF_CPU: &str = "4";
 const DEF_MEMORY_MB: &str = "4096";
-const DEF_DISK_GB: &str = "60";
-const DEF_IP_WAIT_SECONDS: u64 = 180;
-const DEF_SECRET_SCAN_DEPTH: usize = 4;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-/// Action taken when secret-like files appear in a workspace mount.
-pub enum SecretPolicy {
-    /// Reject the operation when a secret pattern matches.
-    Deny,
-    /// Allow the operation and report matching paths.
-    Warn,
-}
 
 /// Resolved vmcrate settings: the environment over defaults.
 #[derive(Debug, Clone)]
 pub struct Config {
     /// Tart executable path or name.
     pub tart_bin: String,
-    /// Reserved adapter binary slot (kept for state compatibility with
-    /// existing metadata fixtures; the vetu backend itself was removed).
-    pub vetu_bin: String,
     /// The micro backend binary (MICRO_BIN; only meaningful with
     /// BACKEND=micro): the pinned external `vmicro` binary the adapter
     /// shells out to (ADR-0001 pattern; docs/micro/contract.md).
@@ -74,63 +53,13 @@ pub struct Config {
     pub backend: BackendKind,
     /// Interface language for user-facing output (LOCALE; VMCRATE_LOCALE).
     pub locale: Locale,
-    /// Prefix automatically applied to short VM names.
-    pub vm_name_prefix: String,
-    /// Per-guest default images (image_macos follows the legacy DEFAULT_IMAGE
-    /// default when unset).
-    pub image_macos: String,
-    /// Default image for Linux guests.
-    pub image_linux: String,
-    /// Default guest OS for newly created VMs.
-    pub default_os: String,
-    /// Default SSH user for guests.
-    pub default_ssh_user: String,
-    /// Default SSH password for guests.
-    pub default_ssh_password: String,
-    /// Default virtual CPU count.
+    /// Per-VM CPU count recorded at clone time; the project surface
+    /// overwrites it with the manifest value via `api::clone_with_digest`.
     pub default_cpu: String,
-    /// Default memory in MiB.
+    /// Per-VM memory in MiB, same lifecycle as [`Config::default_cpu`].
     pub default_memory_mb: String,
-    /// Default disk size in GiB.
-    pub default_disk_gb: String,
-    /// Mount whitelist (kept as an always-empty compatibility field; the
-    /// legacy host-mount feature was removed with the rc surface).
-    pub allowed_mount_roots_raw: String,
-    /// Parsed host paths permitted as mount roots (always empty now).
-    pub allowed_mount_roots: Vec<PathBuf>,
-    /// Timeout in seconds for waiting for a guest IP address.
-    pub ip_wait_seconds: u64,
-    /// Glob patterns used to identify secret-like files (always empty now).
-    pub secret_patterns: Vec<String>,
-    /// Policy applied when secret-like files are found.
-    pub secret_policy: SecretPolicy,
-    /// Maximum directory depth for secret scanning.
-    pub secret_scan_depth: usize,
-    /// Auto-update of sandbox Host entries in ~/.ssh/config (legacy; always
-    /// false now — the sshconfig sync module was removed).
-    pub ssh_config_sync: bool,
     /// Directory for vmcrate state and private credentials.
     pub state_dir: PathBuf,
-    /// Raw `OAUTH_*` keys of the removed OAuth broker. Always empty now: the
-    /// legacy OAuth provider feature was removed with the rc surface; the
-    /// field stays for state-struct compatibility.
-    pub oauth_raw: BTreeMap<String, String>,
-}
-
-impl Config {
-    /// normalize_name: add the prefix unless the user already typed it.
-    pub fn normalize_name(&self, raw: &str) -> String {
-        normalize_name(&self.vm_name_prefix, raw)
-    }
-}
-
-/// Add `prefix` to a name unless it is already present.
-pub fn normalize_name(prefix: &str, raw: &str) -> String {
-    if raw.starts_with(prefix) {
-        raw.to_string()
-    } else {
-        format!("{prefix}{raw}")
-    }
 }
 
 /// Untyped config values: whatever the `VMCRATE_*` environment set.
@@ -143,7 +72,6 @@ struct RawConfig {
     /// The persisted `backend` key.
     backend: Option<String>,
     locale: Option<String>,
-    vm_name_prefix: Option<String>,
     state_dir: Option<String>,
 }
 
@@ -156,21 +84,13 @@ impl RawConfig {
             "HYPERV_VMCONNECT" => self.hyperv_vmconnect = Some(val),
             "BACKEND" => self.backend = Some(val),
             "LOCALE" => self.locale = Some(val),
-            "VM_NAME_PREFIX" => self.vm_name_prefix = Some(val),
             "STATE_DIR" => self.state_dir = Some(val),
             _ => {}
         }
     }
 
     fn apply_env(&mut self, getenv: &dyn Fn(&str) -> Option<String>) {
-        const KEYS: &[&str] = &[
-            "TART_BIN",
-            "MICRO_BIN",
-            "BACKEND",
-            "VM_NAME_PREFIX",
-            "STATE_DIR",
-            "LOCALE",
-        ];
+        const KEYS: &[&str] = &["TART_BIN", "MICRO_BIN", "BACKEND", "STATE_DIR", "LOCALE"];
         for k in KEYS {
             // every config knob is addressable as VMCRATE_<KEY>
             if let Some(v) = getenv(&format!("VMCRATE_{k}")) {
@@ -211,35 +131,14 @@ impl RawConfig {
         };
         Ok(Config {
             tart_bin: v(&self.tart_bin, DEF_TART_BIN),
-            vetu_bin: "vetu".to_string(),
             micro_bin: v(&self.micro_bin, DEF_MICRO_BIN),
             hyperv_powershell: v(&self.hyperv_powershell, DEF_HYPERV_POWERSHELL),
             hyperv_vmconnect: v(&self.hyperv_vmconnect, DEF_HYPERV_VMCONNECT),
             backend,
             locale,
-            vm_name_prefix: v(&self.vm_name_prefix, DEF_VM_NAME_PREFIX),
-            image_macos: DEF_IMAGE.to_string(),
-            image_linux: DEF_LINUX_IMAGE.to_string(),
-            default_os: match backend {
-                // the vmicro adapter runs Linux guests only
-                BackendKind::Micro => DEF_LINUX_OS,
-                _ => DEF_MACOS_OS,
-            }
-            .to_string(),
-            default_ssh_user: DEF_SSH_USER.to_string(),
-            default_ssh_password: DEF_SSH_PASSWORD.to_string(),
             default_cpu: DEF_CPU.to_string(),
             default_memory_mb: DEF_MEMORY_MB.to_string(),
-            default_disk_gb: DEF_DISK_GB.to_string(),
-            allowed_mount_roots_raw: String::new(),
-            allowed_mount_roots: Vec::new(),
-            ip_wait_seconds: DEF_IP_WAIT_SECONDS,
-            secret_patterns: Vec::new(),
-            secret_policy: SecretPolicy::Deny,
-            secret_scan_depth: DEF_SECRET_SCAN_DEPTH,
-            ssh_config_sync: false,
             state_dir: PathBuf::from(v(&self.state_dir, &format!("{home}/.vmcrate"))),
-            oauth_raw: BTreeMap::new(),
         })
     }
 }
@@ -281,7 +180,7 @@ mod tests {
         std::fs::write(
             config_dir.join("config.toml"),
             "tart_bin = \"/from/config-file\"\nmicro_bin = \"/from/config-file\"\n\
-             backend = \"micro\"\nlocale = \"ru\"\nvm_name_prefix = \"/from/config-file-\"\n",
+             backend = \"micro\"\nlocale = \"ru\"\n",
         )
         .unwrap();
         assert!(dir.path().join(".config/vmcrate/config.toml").is_file());
@@ -294,7 +193,6 @@ mod tests {
             cfg.locale,
             Locale::from_lang(env::var("LANG").ok().as_deref())
         );
-        assert_eq!(cfg.vm_name_prefix, "sandbox-");
         // the same home directory still anchors the default state dir
         assert_eq!(cfg.state_dir, dir.path().join(".vmcrate"));
 
@@ -316,24 +214,11 @@ mod tests {
         let cfg = raw.resolve().unwrap();
         assert_eq!(cfg.tart_bin, "/opt/tart");
         assert_eq!(cfg.micro_bin, "/data/vmicro");
-        assert_eq!(cfg.vm_name_prefix, "sandbox-");
-        assert_eq!(
-            cfg.image_macos,
-            "ghcr.io/cirruslabs/macos-tahoe-base:latest"
-        );
-        assert_eq!(cfg.secret_policy, SecretPolicy::Deny);
-        assert_eq!(cfg.secret_scan_depth, 4);
-        assert_eq!(cfg.ip_wait_seconds, 180);
         assert_eq!(cfg.backend, crate::backends::default_backend());
-        assert_eq!(cfg.oauth_raw.len(), 0);
-        assert!(cfg.allowed_mount_roots.is_empty());
-        assert!(!cfg.ssh_config_sync);
-    }
-
-    #[test]
-    fn normalize_name_and_prefix() {
-        assert_eq!(normalize_name("sandbox-", "dev"), "sandbox-dev");
-        assert_eq!(normalize_name("sandbox-", "sandbox-dev"), "sandbox-dev");
+        // the per-VM resource defaults the project surface overrides at
+        // clone time
+        assert_eq!(cfg.default_cpu, "4");
+        assert_eq!(cfg.default_memory_mb, "4096");
     }
 
     #[test]
@@ -402,8 +287,9 @@ mod tests {
     #[test]
     fn legacy_keys_are_ignored() {
         // the removed feature keys (mount whitelist, secret policy, SSH
-        // config sync, OAuth providers, VETU_BIN, creation defaults) no
-        // longer resolve to anything — an old config file must keep loading
+        // config sync, OAuth providers, VETU_BIN, creation defaults, the VM
+        // name prefix) no longer resolve to anything — an old config file
+        // must keep loading
         let mut raw = RawConfig::default();
         for key in [
             "ALLOWED_MOUNT_ROOTS",
@@ -414,6 +300,7 @@ mod tests {
             "VETU_BIN",
             "IP_WAIT_SECONDS",
             "OAUTH_GITHUB_CLIENT_ID",
+            "VM_NAME_PREFIX",
             "DEFAULT_CPU",
             "DEFAULT_DISK_GB",
             "IMAGE_LINUX",
@@ -421,13 +308,9 @@ mod tests {
             raw.set_by_key(key, "whatever".to_string());
         }
         let cfg = raw.resolve().unwrap();
-        assert!(cfg.allowed_mount_roots.is_empty());
-        assert!(cfg.secret_patterns.is_empty());
-        assert_eq!(cfg.secret_policy, SecretPolicy::Deny);
-        assert!(!cfg.ssh_config_sync);
-        assert!(cfg.oauth_raw.is_empty());
-        assert_eq!(cfg.vetu_bin, "vetu");
+        assert_eq!(cfg.tart_bin, "tart");
         assert_eq!(cfg.default_cpu, "4");
+        assert_eq!(cfg.default_memory_mb, "4096");
     }
 
     // ---- HYPERV_POWERSHELL / HYPERV_VMCONNECT config parsing (A2.6) ---------
@@ -487,16 +370,15 @@ mod tests {
         assert_eq!(raw.resolve().unwrap().micro_bin, "/from/env");
     }
 
-    /// M1.3: BACKEND=micro parses as the live vmicro adapter kind and its
-    /// default OS is linux; the removed microVM names keep their specific
-    /// removal error (never `micro`).
+    /// M1.3: BACKEND=micro parses as the live vmicro adapter kind; the
+    /// removed microVM names keep their specific removal error (never
+    /// `micro`).
     #[test]
-    fn micro_backend_parses_with_linux_default_os() {
+    fn micro_backend_parses_and_removed_names_fail_closed() {
         let mut raw = RawConfig::default();
         raw.set_by_key("BACKEND", "micro".to_string());
         let cfg = raw.resolve().unwrap();
         assert_eq!(cfg.backend, BackendKind::Micro);
-        assert_eq!(cfg.default_os, "linux");
 
         // the removed spellings still fail closed with the removal message
         let mut raw = RawConfig::default();

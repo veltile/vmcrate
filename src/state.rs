@@ -150,29 +150,12 @@ pub fn parse_conf(src: &str) -> BTreeMap<String, String> {
 pub struct State {
     /// The state directory every accessor joins onto (0700 on unix).
     pub dir: PathBuf,
-    /// The global VM name prefix (VM_NAME_PREFIX, e.g. `sandbox-`). Empty for
-    /// direct constructions and unit tests; `Ctx::from_env` wires the
-    /// configured prefix in so the "not found" error can quote the name the
-    /// user actually typed.
-    pub name_prefix: String,
 }
 
 impl State {
-    /// A bare state root without the global VM name prefix.
+    /// A state handle over the given root directory.
     pub fn new(dir: impl Into<PathBuf>) -> Self {
-        Self {
-            dir: dir.into(),
-            name_prefix: String::new(),
-        }
-    }
-
-    /// Prefix-aware constructor: the "VM not found" hint suggests the SHORT
-    /// name (`vmcrate create agent`), not the prefixed one.
-    pub fn with_prefix(dir: impl Into<PathBuf>, name_prefix: &str) -> Self {
-        Self {
-            dir: dir.into(),
-            name_prefix: name_prefix.to_string(),
-        }
+        Self { dir: dir.into() }
     }
 
     /// Create the state dir and the logs dir (mkdir -p).
@@ -310,26 +293,15 @@ impl State {
 
     /// The canonical "VM not found" error. The declarative surface owns VM
     /// state, so the hint points at the project manifest instead of a removed
-    /// imperative command. With a configured prefix (`sandbox-`) the hint also
-    /// spells out the short name the user typed (VM_NAME_PREFIX).
+    /// imperative command.
     pub fn not_found_error(&self, name: &str) -> anyhow::Error {
         let f = self.conf_file(name);
         let path = f.display();
-        if !self.name_prefix.is_empty() && name.strip_prefix(&self.name_prefix).is_some() {
-            anyhow!(
-                "VM '{name}' not found (missing {path}). Apply the owning project manifest first: \
-                 vmcrate project apply — the '{prefix}' prefix is added to short \
-                 names automatically (VM_NAME_PREFIX)",
-                path = path,
-                prefix = self.name_prefix
-            )
-        } else {
-            anyhow!(
-                "VM '{name}' not found (missing {path}). Apply the owning project manifest first: \
-                 vmcrate project apply",
-                path = path
-            )
-        }
+        anyhow!(
+            "VM '{name}' not found (missing {path}). Apply the owning project manifest first: \
+             vmcrate project apply",
+            path = path
+        )
     }
 
     /// conf_value() analogue: an empty value in the file means "use the default".
@@ -426,16 +398,11 @@ mod tests {
     }
 
     #[test]
-    fn missing_conf_message_speaks_the_typed_short_name() {
-        // a prefixed name explains the VM_NAME_PREFIX mechanics; a name
-        // outside the global prefix keeps the plain form
-        let dir = tmpdir("missing-prefixed");
-        let st = State::with_prefix(dir.path(), "sandbox-");
+    fn missing_conf_message_points_at_the_project_manifest() {
+        let dir = tmpdir("missing-conf");
+        let st = State::new(dir.path());
         let err = st.read_conf("sandbox-agent").unwrap_err().to_string();
         assert!(err.contains("VM 'sandbox-agent' not found"), "{err}");
-        assert!(err.contains("vmcrate project apply"), "{err}");
-        assert!(err.contains("'sandbox-' prefix"), "{err}");
-        let err = st.read_conf("myproj-web").unwrap_err().to_string();
         assert!(err.contains("vmcrate project apply"), "{err}");
     }
 

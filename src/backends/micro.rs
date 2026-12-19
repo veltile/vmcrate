@@ -1908,30 +1908,14 @@ mod tests {
     fn test_cfg() -> Config {
         Config {
             tart_bin: "tart".into(),
-            vetu_bin: "vetu".into(),
             micro_bin: "vmicro".into(),
             hyperv_powershell: String::new(),
             hyperv_vmconnect: String::new(),
             backend: BackendKind::Micro,
             locale: crate::i18n::Locale::default(),
-            vm_name_prefix: "sandbox-".into(),
-            image_macos: String::new(),
-            image_linux: String::new(),
-            default_os: "linux".into(),
-            default_ssh_user: String::new(),
-            default_ssh_password: String::new(),
             default_cpu: "2".into(),
             default_memory_mb: "1024".into(),
-            default_disk_gb: "8".into(),
-            allowed_mount_roots_raw: String::new(),
-            allowed_mount_roots: vec![],
-            ip_wait_seconds: 180,
-            secret_patterns: vec![],
-            secret_policy: crate::config::SecretPolicy::Deny,
-            secret_scan_depth: 4,
-            ssh_config_sync: false,
             state_dir: PathBuf::new(),
-            oauth_raw: BTreeMap::new(),
         }
     }
 
@@ -1973,30 +1957,14 @@ mod shim_tests {
     fn new_cfg(dir: &TempDir) -> Config {
         let mut cfg = Config {
             tart_bin: "tart".into(),
-            vetu_bin: "vetu".into(),
             micro_bin: String::new(),
             hyperv_powershell: String::new(),
             hyperv_vmconnect: String::new(),
             backend: BackendKind::Micro,
             locale: crate::i18n::Locale::default(),
-            vm_name_prefix: "sandbox-".into(),
-            image_macos: String::new(),
-            image_linux: String::new(),
-            default_os: "linux".into(),
-            default_ssh_user: String::new(),
-            default_ssh_password: String::new(),
             default_cpu: "2".into(),
             default_memory_mb: "1024".into(),
-            default_disk_gb: "8".into(),
-            allowed_mount_roots_raw: String::new(),
-            allowed_mount_roots: vec![],
-            ip_wait_seconds: 180,
-            secret_patterns: vec![],
-            secret_policy: crate::config::SecretPolicy::Deny,
-            secret_scan_depth: 4,
-            ssh_config_sync: false,
             state_dir: dir.path().join("state"),
-            oauth_raw: BTreeMap::new(),
         };
         cfg.micro_bin = shim_path(dir).to_string_lossy().into_owned();
         cfg

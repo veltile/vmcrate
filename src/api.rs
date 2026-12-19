@@ -559,7 +559,6 @@ pub fn guest_supported_for_backend(
 mod tests {
     use super::*;
     use crate::backends::BackendKind;
-    use crate::config::SecretPolicy;
     use std::path::PathBuf;
 
     /// A full Config without touching the environment. The api layer never
@@ -567,30 +566,14 @@ mod tests {
     fn test_cfg(backend: BackendKind) -> Config {
         Config {
             tart_bin: "tart".into(),
-            vetu_bin: "vetu".into(),
             micro_bin: "vmicro".into(),
             hyperv_powershell: String::new(),
             hyperv_vmconnect: String::new(),
             backend,
             locale: crate::i18n::Locale::default(),
-            vm_name_prefix: "sandbox-".into(),
-            image_macos: String::new(),
-            image_linux: String::new(),
-            default_os: "macos".into(),
-            default_ssh_user: String::new(),
-            default_ssh_password: String::new(),
             default_cpu: "4".into(),
             default_memory_mb: "4096".into(),
-            default_disk_gb: "60".into(),
-            allowed_mount_roots_raw: String::new(),
-            allowed_mount_roots: vec![],
-            ip_wait_seconds: 180,
-            secret_patterns: vec![],
-            secret_policy: SecretPolicy::Deny,
-            secret_scan_depth: 4,
-            ssh_config_sync: false,
             state_dir: PathBuf::new(),
-            oauth_raw: std::collections::BTreeMap::new(),
         }
     }
 
