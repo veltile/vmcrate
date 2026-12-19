@@ -150,7 +150,7 @@ Frontend-neutral modules shared by the CLI and the TUI
   Management failures are separate. `vmicro` reserves `126..=130` for its own failures and
   those are mapped to named failures; the Tart driver passes its `tart exec` child's status
   through unreserved
-  ([src/application/exec.rs:10-23](src/application/exec.rs),
+  ([src/application/exec.rs:10-25](src/application/exec.rs),
   [53-95](src/application/exec.rs)).
 - **[project.rs](src/application/project.rs)** — the read-only query port and
   frontend-neutral observation DTOs: `ProjectScopeKey`, `MachineKey`, `RunKey`,
@@ -432,7 +432,7 @@ Each of these is a decision, not a gap — see
   local cache / a local bundle digest-verified on the host
   ([src/commands/project/lifecycle/tart.rs:242-250](src/commands/project/lifecycle/tart.rs),
   [src/commands/project/lifecycle.rs:607-623](src/commands/project/lifecycle.rs),
-  [897-911](src/commands/project/lifecycle.rs)).
+  [897-918](src/commands/project/lifecycle.rs)).
 - **No provider stop by bare name for Tart.** The default stop asks the guest
   to power off through the agent; `--force` terminates exactly the verified
   process ([src/commands/project/lifecycle/tart.rs:439-484](src/commands/project/lifecycle/tart.rs),
@@ -460,7 +460,7 @@ Each of these is a decision, not a gap — see
 | I12 | Read-only commands contact no provider and write nothing | [src/commands/project.rs:3-7](src/commands/project.rs), [src/commands/project/lifecycle.rs:1656-1661](src/commands/project/lifecycle.rs) | [tests/project_cli_ux.rs:236](tests/project_cli_ux.rs), [tests/project_admission_fence.rs:201](tests/project_admission_fence.rs) |
 | I13 | Admission of the whole mutable set happens before the first effect, under the project lock | [src/commands/project/lifecycle.rs:1029-1038](src/commands/project/lifecycle.rs) (apply), [1413-1458](src/commands/project/lifecycle.rs) (stop), [1530-1544](src/commands/project/lifecycle.rs) (destroy) | [tests/project_admission_fence.rs:120](tests/project_admission_fence.rs), [201](tests/project_admission_fence.rs), [338](tests/project_admission_fence.rs) |
 | I14 | An interrupted phase is reconciled, never guessed: `reconciliation_required`, attempt-keyed receipts, disk-identity proofs | [src/commands/project/lifecycle.rs:835-873](src/commands/project/lifecycle.rs), [src/backends/micro.rs:1143-1197](src/backends/micro.rs) | [tests/project_recovery.rs:315](tests/project_recovery.rs), [416](tests/project_recovery.rs), [528](tests/project_recovery.rs), [648](tests/project_recovery.rs) |
-| I15 | Apply never downloads; images come from the local cache / local bundle verified by digest | [src/commands/project/lifecycle/tart.rs:242-250](src/commands/project/lifecycle/tart.rs), [src/commands/project/lifecycle.rs:897-911](src/commands/project/lifecycle.rs) | fake-cache behaviour in [tests/common/mod.rs:46-47](tests/common/mod.rs), [70-74](tests/common/mod.rs); digest recipe [tests/common/mod.rs:515-525](tests/common/mod.rs) |
+| I15 | Apply never downloads; images come from the local cache / local bundle verified by digest | [src/commands/project/lifecycle/tart.rs:242-250](src/commands/project/lifecycle/tart.rs), [src/commands/project/lifecycle.rs:897-918](src/commands/project/lifecycle.rs) | fake-cache behaviour in [tests/common/mod.rs:46-47](tests/common/mod.rs), [70-74](tests/common/mod.rs); digest recipe [tests/common/mod.rs:515-525](tests/common/mod.rs) |
 | I16 | Network is deny by default; `allow` exists only on the Tart profile; deny means a discard-only holder-held socket | [src/commands/project/lifecycle.rs:571-597](src/commands/project/lifecycle.rs), [src/isolated_network.rs:1-5](src/isolated_network.rs) | admission refusals in [src/commands/project/lifecycle.rs:591-597](src/commands/project/lifecycle.rs); holder contract [src/isolated_network.rs:57-117](src/isolated_network.rs) |
 | I17 | Cross-process mutations exclude each other; a timeout is the typed `Busy` (exit 5) | [src/operation_lock.rs:17-51](src/operation_lock.rs), [71-115](src/operation_lock.rs) | [tests/operation_locks.rs](tests/operation_locks.rs) |
 | I18 | Destroy requires a confirmed-stopped machine and a disk-ownership proof; `--confirm` separates preview from deletion | [src/commands/project/lifecycle.rs:1518-1572](src/commands/project/lifecycle.rs), [1574-1592](src/commands/project/lifecycle.rs) | [tests/project_beta.rs:115](tests/project_beta.rs) (`native_project_binds_runtime_previews_destroy_and_enforces_exec`) |
