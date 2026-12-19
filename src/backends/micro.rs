@@ -889,31 +889,10 @@ fn require_bound_spawn(cfg: &Config, project: bool) -> Result<()> {
     Ok(())
 }
 
-/// Observe the exact provider lease binding. An unrelated provider or
-/// incarnation is an error, not a stopped instance.
-pub(crate) fn observe_delegated(
-    cfg: &Config,
-    name: &str,
-    owner: &str,
-    generation: &str,
-    timeout: Duration,
-) -> Result<Option<String>> {
-    Ok(
-        observe_delegated_detail(cfg, name, owner, generation, timeout)?
-            .map(|observation| observation.state),
-    )
-}
-
-pub(crate) fn observe_delegated_detail(
-    cfg: &Config,
-    name: &str,
-    owner: &str,
-    generation: &str,
-    timeout: Duration,
-) -> Result<Option<DelegatedObservation>> {
-    observe_delegated_detail_with_budget(cfg, name, owner, generation, || Ok(timeout))
-}
-
+/// Observe the exact provider lease binding for the recorded attempt. An
+/// unrelated provider, incarnation, or attempt is an error, not a stopped
+/// instance; a status record without an attempt binding is refused (the
+/// deliberate dead marker below is the only exception).
 pub(crate) fn observe_project_attempt(
     cfg: &Config,
     name: &str,
@@ -923,15 +902,7 @@ pub(crate) fn observe_project_attempt(
     timeout: Duration,
 ) -> Result<Option<DelegatedObservation>> {
     let observed = read_delegated_status(cfg, name, || Ok(timeout))?;
-    bind_delegated_runtime(
-        cfg,
-        name,
-        owner,
-        generation,
-        Some(attempt_id),
-        true,
-        observed,
-    )
+    bind_delegated_runtime(name, owner, generation, attempt_id, observed)
 }
 
 pub(crate) fn observe_project_attempt_until(
@@ -952,15 +923,7 @@ pub(crate) fn observe_project_attempt_until(
         Ok(timeout)
     };
     let observed = read_delegated_status(cfg, name, remaining)?;
-    bind_delegated_runtime(
-        cfg,
-        name,
-        owner,
-        generation,
-        Some(attempt_id),
-        false,
-        observed,
-    )
+    bind_delegated_runtime(name, owner, generation, attempt_id, observed)
 }
 
 struct DelegatedStatusReply {
@@ -1004,24 +967,17 @@ fn read_delegated_status(
     })
 }
 
-fn observe_delegated_detail_with_budget(
-    cfg: &Config,
-    name: &str,
-    owner: &str,
-    generation: &str,
-    remaining: impl FnOnce() -> Result<Duration>,
-) -> Result<Option<DelegatedObservation>> {
-    let observed = read_delegated_status(cfg, name, remaining)?;
-    bind_delegated_runtime(cfg, name, owner, generation, None, false, observed)
-}
-
+/// Bind one observed status record to the recorded attempt. Every observation
+/// carries the attempt recorded in the project journal: a record without an
+/// `attempt_id` is a pre-attempt (legacy) record and is refused, never
+/// accepted — except the provider's deliberate dead marker (a `stopped` state
+/// with no live-process evidence), which exists only so the exact bound stop
+/// can validate its terminal receipt and finish cleanup.
 fn bind_delegated_runtime(
-    cfg: &Config,
     name: &str,
     owner: &str,
     generation: &str,
-    project_attempt: Option<&str>,
-    require_attempt: bool,
+    attempt_id: &str,
     observed: DelegatedStatusReply,
 ) -> Result<Option<DelegatedObservation>> {
     let value = observed.json;
@@ -1031,10 +987,9 @@ fn bind_delegated_runtime(
     if observed.exit_code == Some(EXIT_UNKNOWN_INSTANCE)
         && observed.state.as_deref() == Some("absent")
     {
-        if project_attempt.is_some()
-            && ["owner_run_id", "generation", "attempt_id", "disk_id"]
-                .iter()
-                .any(|key| value.get(key).is_some_and(|field| !field.is_null()))
+        if ["owner_run_id", "generation", "attempt_id", "disk_id"]
+            .iter()
+            .any(|key| value.get(key).is_some_and(|field| !field.is_null()))
         {
             bail!("runtime absence is inconsistent for project machine '{name}'");
         }
@@ -1049,18 +1004,11 @@ fn bind_delegated_runtime(
     {
         bail!("runtime owner or generation binding is unconfirmed for lease '{name}'");
     }
-    let expected_attempt = match project_attempt {
-        Some(attempt) => attempt.to_owned(),
-        None => read_instance(cfg, name)?
-            .get("ATTEMPT_ID")
-            .cloned()
-            .unwrap_or_else(|| generation.to_owned()),
-    };
     let observed_attempt = value.get("attempt_id").and_then(serde_json::Value::as_str);
     match observed_attempt {
-        Some(attempt) if attempt != expected_attempt => {
+        Some(attempt) if attempt != attempt_id => {
             bail!(
-                "runtime attempt binding is unconfirmed for lease '{name}' (expected {expected_attempt}, observed {attempt})"
+                "runtime attempt binding is unconfirmed for lease '{name}' (expected {attempt_id}, observed {attempt})"
             )
         }
         Some(_) => {}
@@ -1068,14 +1016,8 @@ fn bind_delegated_runtime(
         // marker. Preserve the stopped state so the exact bound stop can
         // validate its terminal receipt and finish cleanup. It cannot be
         // used for readiness or resume.
-        None if require_attempt && observed.state.as_deref() == Some("stopped") => {}
-        None if require_attempt => {
-            bail!("runtime status has no attempt binding for project machine '{name}'")
-        }
-        None if project_attempt.is_some() => {}
-        None => eprintln!(
-            "delegate: legacy status for '{name}' has no attempt_id; accepting the documented generation-bound compatibility path"
-        ),
+        None if observed.state.as_deref() == Some("stopped") => {}
+        None => bail!("runtime status has no attempt binding for project machine '{name}'"),
     }
     let agent = value.get("agent");
     let capabilities = agent
@@ -1164,12 +1106,10 @@ pub(crate) fn observe_starting_project_run(
     }
     Ok(ProjectStartObservation::Runtime(
         bind_delegated_runtime(
-            cfg,
             expected.name,
             expected.owner,
             expected.generation,
-            Some(expected.attempt_id),
-            true,
+            expected.attempt_id,
             observed,
         )?
         .map(|runtime| ProjectRunObservation {
@@ -1209,7 +1149,9 @@ pub(crate) fn stop_bound(
     attempt_id: &str,
     flush_guest: bool,
 ) -> Result<()> {
-    match observe_delegated(cfg, name, owner, generation, QUERY_TIMEOUT)?.as_deref() {
+    match observe_project_attempt(cfg, name, owner, generation, attempt_id, QUERY_TIMEOUT)?
+        .as_deref()
+    {
         None => {}
         Some("running" | "stopped" | "agent_unreachable") => {}
         other => bail!("runtime state is unconfirmed for lease '{name}': {other:?}"),
@@ -1233,15 +1175,13 @@ pub(crate) fn stop_bound(
     if !out.status.success() {
         bail!("{}", micro_exit_error("vmicro lease stop", &out));
     }
+    // A stop receipt that carries no attempt_id never confirms anything —
+    // not even when the recorded attempt happens to equal the generation.
+    // The teardown may have happened; the outcome stays unconfirmed.
     if String::from_utf8_lossy(&out.stderr).contains("legacy receipt") {
-        if attempt_id != generation {
-            bail!("micro stop: legacy receipt cannot confirm project attempt '{attempt_id}'");
-        }
-        crate::ui::warn(
-            "micro stop: provider accepted a legacy receipt through the documented generation-bound compatibility path",
-        );
+        bail!("micro stop: legacy receipt cannot confirm project attempt '{attempt_id}'");
     }
-    if observe_delegated(cfg, name, owner, generation, QUERY_TIMEOUT)?.is_some() {
+    if observe_project_attempt(cfg, name, owner, generation, attempt_id, QUERY_TIMEOUT)?.is_some() {
         bail!("runtime did not confirm absence for lease '{name}'");
     }
     Ok(())
