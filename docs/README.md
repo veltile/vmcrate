@@ -1,6 +1,6 @@
 # Documentation index
 
-Current documentation for the release candidate — one product surface:
+Current documentation for the release — one product surface:
 `vmcrate project …` over a `veltile.dev/v1alpha1` / `kind: Project` manifest.
 
 ## For users
@@ -21,7 +21,7 @@ Current documentation for the release candidate — one product surface:
   contract (authoritative copy in the vmicro repository).
 - [sbom.md](sbom.md) — offline SBOM and third-party licence reports
   (`scripts/sbom.py`, `scripts/check-licenses.sh`).
-- [rc-build.md](rc-build.md) — how the release-candidate artefact pair is built,
+- [rc-build.md](rc-build.md) — how the release artefact pair is built,
   checksummed and verified (`scripts/rc-build.sh`).
 - [kernel-source-verification.md](kernel-source-verification.md) — provenance
   procedure for the vmicro kernel artifact (`scripts/verify-kernel-source.py`).
@@ -31,8 +31,8 @@ Current documentation for the release candidate — one product surface:
 
 ## History and decisions
 
-- [releases/](releases/0.1.0-rc.1.md) — release notes; 0.1.0-rc.1 is the current
-  release candidate, earlier files are history. Release history lives in Git.
+- [releases/](releases/0.1.0.md) — release notes; 0.1.0 is the current release,
+  earlier files are history. Release history lives in Git.
 - [adr/](adr/) — architecture decision records. Some record decisions that later
   releases superseded; each file's status header is authoritative.
 
