@@ -1,33 +1,31 @@
-# Support matrix — 0.1.0-rc.1
+# Support matrix — 0.1.0
 
-One matrix for the release candidate. Evidence labels are used precisely; nothing is
+One matrix for the release. Evidence labels are used precisely; nothing is
 "supported" beyond what the evidence column states. The claimed tuples come from
 `src/application/profile.rs`; everything else is refused with a typed `unsupported`
 result (exit 3) before any provider is contacted.
 
 ## Claimed profiles
 
-| Profile | Host | Driver (runtime) | Guest target | What works in this candidate | Evidence |
+| Profile | Host | Driver (runtime) | Guest target | What works in this release | Evidence |
 |---|---|---|---|---|---|
 | `macos/arm64 full/tart` | macOS on Apple Silicon | `tart` (Tart 2.42.x) | `linux/arm64` only | `validate`, static `plan`, `apply` (clone from the local Tart cache, start, readiness), `status`, `exec` over the held channel, `stats`, `logs`, `tui`, `stop`, `destroy`; `policy.network: allow` rides Tart's shared NAT | **live-run 2026-12-19: PASS** — `vmcrate project` on a real VM (macOS 27.0, Apple M3 Max, Tart 2.42.0, bare metal), pair vmcrate `dbc9e7e` / vmicro `391b320`: `validate`, `plan`, `apply`, `status`, `exec` (fresh nonce marker and passed-through statuses), `stats`, `stop`, `stop --force`, `destroy`, receipts recorded — `logs` and `tui` were not exercised; plus the offline end-to-end test with a FAKE tart (`tests/project_tart.rs`) |
-| `macos/arm64 micro/micro` | macOS on Apple Silicon | `micro` (pinned `vmicro`, Apple Virtualization) | `linux/arm64` only | same command set; no network device — `policy.network: allow` is refused; image is a local `vmlinux` + `rootfs.ext4` bundle pinned by `imageDigest` | **live-run 2026-12-19: lifecycle PASS, nonce marker not verified** — same host and pair, Apple Virtualization through an ad hoc signed helper built from vmicro `391b320`: `validate`, `plan`, `apply` (4 s), `status`, `exec` (guest output and exit statuses carried), `stats`, `stop`, `destroy` with receipts — `logs` and `tui` were not exercised; the nonce echo was SKIP because the only bundle tried, the agent-only demo image, has no program that can print an argument; plus offline tests with a FAKE vmicro |
-| `linux/arm64 micro/micro` | arm64 Linux host | `micro` (pinned `vmicro`, Firecracker/KVM) | `linux/arm64` only | same command set as `macos/arm64 micro/micro` | cross-compiled only, never executed; live: NOT verified |
+| `macos/arm64 micro/micro` | macOS on Apple Silicon | `micro` (pinned `vmicro`, Apple Virtualization) | `linux/arm64` only | same command set; no network device — `policy.network: allow` is refused; image is a local `vmlinux` + `rootfs.ext4` bundle pinned by `imageDigest` | **live-run 2026-12-19: PASS (lifecycle)** and **live-run 2026-12-20: PASS (full recipe, nonce marker included)** — same host and pair (vmcrate `dbc9e7e` / vmicro `391b320`), Apple Virtualization through an ad hoc signed helper built from vmicro `391b320`: on 2026-12-19, `validate`, `plan`, `apply` (4 s), `status`, `exec` (guest output and exit statuses carried), `stats`, `stop`, `destroy` with receipts — `logs` and `tui` were not exercised; on 2026-12-20 the whole [e2e recipe](e2e.md) passed in one attempt with a disposable end-to-end bundle (the official kernel and rootfs plus one static `/busybox`, digest `sha256:da7182b9…`): `validate`, static `plan`, `apply` (2 s), `status`, nonce `exec` with stdout byte-exact `e2e-<nonce>` (exit 0), statuses passed through (`exit 42` → 42), `stats`, `stop` (`flush: confirmed`), `destroy` preview and `destroy --confirm` with receipts; plus offline tests with a FAKE vmicro |
+| `linux/arm64 micro/micro` | arm64 Linux host | `micro` (pinned `vmicro`, Firecracker/KVM) | `linux/arm64` only | same command set as `macos/arm64 micro/micro` | cross-compiled only, never executed; live: NOT verified. The first live attempt on 2026-12-20 (a disposable nested Linux VM, KVM) showed that the Firecracker path of 0.1.0-rc.1 did not run end to end; this release does not claim it |
 
-## Not verified in this candidate
+## Not verified in this release
 
-Two of the three profiles have a recorded live run from 2026-12-19; the Evidence column
-says exactly what passed. Still not verified:
+Two of the three profiles have recorded live runs (2026-12-19 and 2026-12-20); the
+Evidence column says exactly what passed. Still not verified:
 
-- `linux/arm64 micro/micro` — no Linux host was available; cross-compiled only.
-- The nonce marker of `macos/arm64 micro/micro` — no guest bundle with a shell was
-  available (see the Evidence column). Until a nonce PASS exists, that profile does not
-  carry a full PASS.
+- `linux/arm64 micro/micro` — no completed live run; cross-compiled only (see the
+  Evidence column).
 
 No profile may carry a "passed" label beyond what a recorded verdict supports
 (see [e2e.md](e2e.md)).
 
 Everything outside the three tuples above is refused with exit 3 before any effect
-and is **not claimed by this candidate**:
+and is **not claimed by this release**:
 
 - Windows hosts (any mode/driver) — not claimed.
 - x86-64 hosts — not claimed.
@@ -47,6 +45,9 @@ and is **not claimed by this candidate**:
   the artefact pair vmcrate `dbc9e7e` / vmicro `391b320`, with the recorded receipts.
   Carried by `macos/arm64 full/tart` (full PASS) and, for the lifecycle only, by
   `macos/arm64 micro/micro`.
+- **live-run-2026-12-20** — the same artefact pair on the same host, the full
+  [e2e recipe](e2e.md) of 2026-12-20 with the disposable `/busybox` guest bundle and
+  the recorded receipts. Carried by `macos/arm64 micro/micro`.
 - **cross-compile-only** — the target was compiled for the host OS/architecture and
   never executed.
 - **not claimed** — the tuple is refused by the profile factory; there is no code path
@@ -61,9 +62,14 @@ and is **not claimed by this candidate**:
   143 for SIGTERM). `vmicro` reserves 126..=130 for its own failures; Tart has no such
   contract.
 - A micro machine's control socket is `<state>/p/<owner>/micro/<vm>/rpc.sock`, and an
-  AF_UNIX path is capped at 104 bytes: a state directory longer than about 56 bytes is
-  refused with `project socket path is too long; choose a shorter VMCRATE_STATE_DIR`
-  before any effect.
+  AF_UNIX path is capped at 104 bytes: the rule is
+  `len(VMCRATE_STATE_DIR) ≤ 59 − len(longest micro machine name)` — about 56 bytes for
+  a machine named `dev`; a longer path is refused with
+  `project socket path is too long; choose a shorter VMCRATE_STATE_DIR` before any
+  effect.
+- On `micro` machines a guest status above 125 is reported as `125` with
+  `"signal": null`, and so is a guest process killed by a signal (observed live on
+  2026-12-20).
 - `stats` reports the host side as `unsupported` with no sample on both profiles; only
   the guest sample is recorded.
 
@@ -81,4 +87,4 @@ machine:
 
 A profile moves from "NOT verified" to a live-run label only through recorded PASS
 verdicts on the same vmcrate/vmicro artefact pair; release history lives in Git and in
-[docs/releases/](releases/0.1.0-rc.1.md).
+[docs/releases/](releases/0.1.0.md).
