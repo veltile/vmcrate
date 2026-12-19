@@ -367,11 +367,16 @@ directory names
 
 ## 7. Cross-cutting modules that remain
 
-- [src/config.rs](src/config.rs) — defaults → `~/.config/vmcrate/config.toml`
-  → `VMCRATE_*` environment. The RC keeps only the keys the project surface
-  and the adapters honour (`STATE_DIR`, `BACKEND`, `LOCALE`, `VM_NAME_PREFIX`,
-  `TART_BIN`, `MICRO_BIN`, the Hyper-V tool paths)
-  ([src/config.rs:1-11](src/config.rs)).
+- [src/config.rs](src/config.rs) — the `VMCRATE_*` environment over defaults,
+  and nothing else: there is no configuration file, the `config.toml` of the
+  removed manager is not read (pinned by
+  `a_config_file_in_the_home_directory_is_not_read`). The RC keeps only the
+  keys the project surface and the adapters honour (`STATE_DIR`, `BACKEND`,
+  `LOCALE`, `VM_NAME_PREFIX`, `TART_BIN`, `MICRO_BIN`, the Hyper-V tool paths)
+  ([src/config.rs:1-16](src/config.rs)). `load_with`
+  ([src/config.rs:257-261](src/config.rs)) is the whole loader — the
+  environment reader and the home directory (the anchor of defaults, never a
+  file to read) are injected, so the "no file" contract is testable.
 - [src/ctx.rs](src/ctx.rs) — `Ctx::from_env_read_only` loads configuration and
   a state handle without creating anything; state is created only by provider
   adapters under the exclusive lock ([src/ctx.rs:16-25](src/ctx.rs)).

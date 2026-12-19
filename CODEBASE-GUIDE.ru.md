@@ -233,7 +233,8 @@ transfer/tty, `routes` — отказ с типизированной причи
 
 ### Сквозные модули
 
-[src/config.rs](src/config.rs) (умолчания → config.toml → `VMCRATE_*`;
+[src/config.rs](src/config.rs) (`VMCRATE_*` поверх встроенных умолчаний и
+никакого файла конфигурации — `config.toml` старого менеджера не читается;
 в релизе оставлены только ключи поверхности проекта),
 [src/ctx.rs](src/ctx.rs), [src/state.rs](src/state.rs) (включая
 symlink-безопасное чтение записей, [50-119](src/state.rs)),
