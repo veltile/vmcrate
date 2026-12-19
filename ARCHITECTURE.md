@@ -46,7 +46,7 @@ module doc).
     `run_net_holder`);
   - `project` builds a read-only context with `Ctx::from_env_read_only`
     ([src/ctx.rs:21-25](src/ctx.rs)), fixes the interface locale once
-    ([src/i18n.rs](src/i18n) `init`), and dispatches
+    ([src/i18n.rs](src/i18n.rs) `init`), and dispatches
     ([src/main.rs:39-44](src/main.rs)).
 - **[src/cli.rs](src/cli.rs)** — the whole command surface as clap derive types:
   `Cli` (global `-v`/`-q` logging flags), `Cmd`, `ProjectAction`
