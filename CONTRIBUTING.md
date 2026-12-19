@@ -14,7 +14,7 @@ committed.
 
 - The product surface is exactly `vmcrate project
   <validate|plan|apply|status|exec|stats|logs|tui|stop|destroy>` over a
-  `bewray.dev/v1alpha1` / `kind: Project` manifest. Do not document or add any
+  `veltile.dev/v1alpha1` / `kind: Project` manifest. Do not document or add any
   other command; removed subcommands are refused at the parser level and are
   pinned there ([tests/legacy_removed.rs](tests/legacy_removed.rs)).
 - Fail closed: an unknown or unconfirmable state is a refusal, never a guess.

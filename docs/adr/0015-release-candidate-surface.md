@@ -27,13 +27,27 @@ native beta (ADR-0013) plus the full/tart profile.
 
 The rc ships exactly one product surface: `vmcrate project
 <validate|plan|apply|status|exec|stats|logs|tui|stop|destroy>` over a
-versioned manifest (`apiVersion: bewray.dev/v1alpha1`, `kind: Project`,
+versioned manifest (`apiVersion: veltile.dev/v1alpha1`, `kind: Project`,
 [ADR-0012](0012-project-config-schema.md)). Every other subcommand is refused
 by the argument parser before any state directory, log file or provider
 binary is touched; the refusal is pinned by the parser-level removal guard
 (`tests/legacy_removed.rs`). There is no second CLI, no hidden compatibility
 mode, no alias. The TUI is a view of the same project scope, reachable only as
 `project tui -f <manifest>`.
+
+### The API group and the document schemas are `veltile.dev/*`
+
+The organisation behind the product was renamed to `veltile`, and the release
+candidate carries the rename into the contract: the manifest API group is
+`veltile.dev/v1alpha1`, and every JSON document schema is `veltile.dev/…`
+(`veltile.dev/validate/v1`, `veltile.dev/plan/v1`, `veltile.dev/status/v1`,
+`veltile.dev/exec/v1`, `veltile.dev/stats/v1`, `veltile.dev/error/v1`).
+Product identifiers that the API group does not namespace keep their names:
+the default manifest file name `bewray.yaml`, the `bewray-p…` Tart registry
+prefix, and the `BEWRAY_*`/`BWRAY_*` build variables. The rename is a
+breaking change for manifests and tooling written against earlier builds
+(`bewray.dev/*`); it is accepted deliberately before the first release, while
+no manifests in the wild need migration.
 
 ### Claimed profiles
 
@@ -68,9 +82,9 @@ management code. Failure kinds travel inside the error value and survive
 ### The JSON documents
 
 With `-o json`, stdout carries exactly one versioned document:
-`bewray.dev/validate/v1`, `bewray.dev/plan/v1`, `bewray.dev/status/v1`,
-`bewray.dev/exec/v1`, `bewray.dev/stats/v1` — and a failure that produces no
-data document is itself one document, `bewray.dev/error/v1`, carrying the exit
+`veltile.dev/validate/v1`, `veltile.dev/plan/v1`, `veltile.dev/status/v1`,
+`veltile.dev/exec/v1`, `veltile.dev/stats/v1` — and a failure that produces no
+data document is itself one document, `veltile.dev/error/v1`, carrying the exit
 code, the failure kind and the message. Documents carry no host paths, no
 secret values, no data-bearing arguments. In the default mode the same facts
 render as terminal rows; nothing else is printed on stdout.
@@ -140,6 +154,12 @@ project manifest; there is no transition command and no conversion of legacy
 state — records that predate the attempt binding are refused, not migrated.
 The full/tart profile is bounded by what its driver evidences (verified Tart
 2.42.x, linux/arm64 guests, no host shares, no SSH).
+
+**Breaking by design.** The API group and the document schemas move from
+`bewray.dev/*` to `veltile.dev/*` with this candidate; manifests written
+against earlier builds must update `apiVersion`. Accepted before the first
+release; the product identifiers (`bewray.yaml`, the `bewray-p…` VM prefix,
+the `BEWRAY_*`/`BWRAY_*` variables) do not change.
 
 **Costs accepted.** No live run of any profile exists yet — the support matrix
 states this verbatim for all three profiles; the release notes carry the same

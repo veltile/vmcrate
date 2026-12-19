@@ -14,7 +14,7 @@ live-verified: the evidence labels of the support matrix are authoritative.
 
 The release candidate ships exactly one product surface: `vmcrate project
 <validate|plan|apply|status|exec|stats|logs|tui|stop|destroy>` over a
-`apiVersion: bewray.dev/v1alpha1` / `kind: Project` manifest
+`apiVersion: veltile.dev/v1alpha1` / `kind: Project` manifest
 ([src/cli.rs:52](src/cli.rs) — `ProjectAction`). Every other subcommand is
 rejected by the argument parser itself, before any state directory, log file
 or provider binary is touched ([src/cli.rs:2-6](src/cli.rs) module doc; pinned
@@ -57,10 +57,10 @@ module doc).
 - **[src/commands/project.rs](src/commands/project.rs)** — the project
   dispatcher ([src/commands/project.rs:135-146](src/commands/project.rs)).
   `validate` is implemented here directly: parse → redacted diagnostics →
-  `bewray.dev/validate/v1` document with `-o json`
+  `veltile.dev/validate/v1` document with `-o json`
   ([src/commands/project.rs:23-74](src/commands/project.rs)). `report_failure`
   ([src/commands/project.rs:103-114](src/commands/project.rs)) is the exit-code
-  contract at the boundary: a JSON request gets one `bewray.dev/error/v1`
+  contract at the boundary: a JSON request gets one `veltile.dev/error/v1`
   document and the typed code; `project exec` in the default mode reports
   management failures as `EXIT_MANAGEMENT` (200) with the message on stderr,
   so a guest status 1–7 can never be read as a management code.
@@ -121,7 +121,7 @@ Frontend-neutral modules shared by the CLI and the TUI
   ([Unsupported](src/application/profile.rs)) and the transports
   ([src/application/exit.rs:141-172](src/application/exit.rs)). With `-o json`
   a failure that produces no data document is rendered as one
-  `bewray.dev/error/v1` document
+  `veltile.dev/error/v1` document
   ([src/application/exit.rs:182-192](src/application/exit.rs)
   `error_document`).
 - **[out.rs](src/application/out.rs)** — the only stdout path. Rust ignores

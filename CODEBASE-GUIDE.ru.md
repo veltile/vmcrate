@@ -14,7 +14,7 @@
 vmcrate — Rust-CLI (с TUI-панелью) для декларативных VM-проектов. Релиз
 имеет **одну** поверхность: `vmcrate project
 <validate|plan|apply|status|exec|stats|logs|tui|stop|destroy>` поверх
-манифеста `apiVersion: bewray.dev/v1alpha1`, `kind: Project`
+манифеста `apiVersion: veltile.dev/v1alpha1`, `kind: Project`
 ([src/cli.rs:52](src/cli.rs), enum `ProjectAction`). Всё остальное
 (императивный менеджер ВМ, compose-совместимые алиасы, песочный маршрут)
 удалено ещё на уровне парсера аргументов — гвард: [tests/legacy_removed.rs](tests/legacy_removed.rs).
@@ -76,7 +76,7 @@ src/main.rs            — тонкий бинарник: разбор, дисп
 - [src/commands/project.rs](src/commands/project.rs) — диспетчер семейства
   ([src/commands/project.rs:135-146](src/commands/project.rs)); здесь же
   `validate` и `report_failure` — граница контрактных кодов: с `-o json`
-  неудача без документа это ровно один `bewray.dev/error/v1`
+  неудача без документа это ровно один `veltile.dev/error/v1`
   ([src/commands/project.rs:103-114](src/commands/project.rs)).
 - [src/commands/project/lifecycle.rs](src/commands/project/lifecycle.rs) —
   декларативный жизненный цикл: допуск машины (`decide_machine`,
@@ -274,7 +274,7 @@ closed), [src/platform.rs](src/platform.rs), [src/i18n.rs](src/i18n.rs)
    `lifecycle::run` ([src/commands/project/lifecycle.rs:1960](src/commands/project/lifecycle.rs)).
 3. Решить, участвует ли действие в `-o json` (`json_requested`,
    [src/commands/project.rs:82-95](src/commands/project.rs)); если да — один
-   версионированный документ и `bewray.dev/error/v1` при неудаче.
+   версионированный документ и `veltile.dev/error/v1` при неудаче.
 4. Золотые тесты и снапшоты — [tests/project_cli_ux.rs](tests/project_cli_ux.rs)
    и [tests/project_cli_ux_snapshots/](tests/project_cli_ux_snapshots).
 

@@ -5,7 +5,7 @@
 vmcrate is a Rust CLI (with a TUI dashboard) that operates declarative VM
 projects: one product surface, `vmcrate project
 <validate|plan|apply|status|exec|stats|logs|tui|stop|destroy>`, over a
-`bewray.dev/v1alpha1` / `kind: Project` manifest. The claimed profiles and
+`veltile.dev/v1alpha1` / `kind: Project` manifest. The claimed profiles and
 their evidence are in `docs/support-matrix.md`; nothing is supported beyond
 what that matrix records. Its sibling repository `../vmicro` hosts the
 micro-VM runner; the `micro` driver shells out to a pinned `vmicro` binary,
