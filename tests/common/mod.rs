@@ -23,69 +23,121 @@ pub struct Env {
     pub vm: String,
 }
 
-/// The fake tart: logs every call into calls.log and keeps the VM state in files.
+/// The fake `tart`: the 2.42 CLI surface the project driver relies on. Every
+/// argv is logged into calls.log; the registry lives in files —
+/// `$FAKE/images` (cached OCI references, what `clone` accepts), `$FAKE/names`
+/// (one local VM per line) and `$FAKE/state.<name>` (`running`; absent means
+/// `stopped`). `tart run` is the VM: it blocks until the guest "powers off"
+/// (the agent's power-off command touches `$FAKE/poweroff.<name>`) or the
+/// process is cut, so callers observe a real kernel identity that appears and
+/// disappears. The holder starts `tart run` with a cleared environment, so
+/// the directory is derived from this script's own path. `$FAKE/run-refuses`
+/// makes `run` exit at once (a VM that fails to start); `$FAKE/run-crashes`
+/// is a hung VM whose process dies two seconds in while its agent never
+/// answers; `$FAKE/procfs` is the guest's `/proc` sample the metrics probe
+/// answers.
 const SHIM: &str = r#"#!/bin/bash
-# Fake tart for the vmcrate integration tests.
-FAKE="${VMCRATE_FAKE_DIR:?}"
+FAKE="$(cd "$(dirname "$0")" && pwd -P)"
 LOG="$FAKE/calls.log"
-printf '%s\n' "$*" >> "$LOG"
-cmd="$1"; shift 2>/dev/null
 names="$FAKE/names"
+log() { printf '%s\n' "$*" >> "$LOG"; }
+log "$*"
+listed() { [ -f "$names" ] && grep -Fxq -- "$1" "$names"; }
+cached() { [ -f "$FAKE/images" ] && grep -Fxq -- "$1" "$FAKE/images"; }
 state_of() { if [ -f "$FAKE/state.$1" ]; then cat "$FAKE/state.$1"; else echo stopped; fi; }
+cmd="${1:-}"; shift 2>/dev/null
 case "$cmd" in
-  --version|-v) echo "tart 2.42-fake"; exit 0 ;;
+  --version|-v) echo "tart ${FAKE_TART_VERSION:-2.42.0}"; exit 0 ;;
   list)
     if [ "${1:-}" = "--quiet" ]; then [ -f "$names" ] && cat "$names"; exit 0; fi
-    echo "Source Name Disk Size Accessed State"
-    [ -f "$names" ] || exit 0
-    while IFS= read -r n; do
-      [ -n "$n" ] || continue
-      printf 'local  %s  4  4096MB  60GB  %s\n' "$n" "$(state_of "$n")"
-    done < "$names"
+    if [ "$*" != "--format json" ]; then echo "fake tart: only --format json and --quiet are listed" >&2; exit 2; fi
+    rows=""
+    if [ -f "$FAKE/images" ]; then
+      while IFS= read -r image; do
+        [ -n "$image" ] || continue
+        rows+="{\"Source\":\"OCI\",\"Name\":\"$image\",\"State\":\"stopped\",\"Running\":false},"
+      done < "$FAKE/images"
+    fi
+    if [ -f "$names" ]; then
+      while IFS= read -r n; do
+        [ -n "$n" ] || continue
+        state=$(state_of "$n"); running=false; [ "$state" = running ] && running=true
+        rows+="{\"Source\":\"local\",\"Name\":\"$n\",\"State\":\"$state\",\"Running\":$running,\"Disk\":20,\"Size\":10,\"Accessed\":\"2026-12-19T10:00:00Z\"},"
+      done < "$names"
+    fi
+    printf '[%s]\n' "${rows%,}"
     exit 0 ;;
-  ip)
-    s=$(state_of "$1"); [ "$s" = "running" ] && echo "192.168.64.2"
-    exit 0 ;;
-  pull) echo "$1" >> "$names"; exit 0 ;;
-  clone) echo "$2" >> "$names"; echo stopped > "$FAKE/state.$2"; exit 0 ;;
+  clone)
+    image="$1"; name="$2"
+    cached "$image" || { echo "fake tart: cannot clone $image: not in the local cache" >&2; exit 1; }
+    if listed "$name"; then echo "fake tart: VM $name already exists" >&2; exit 1; fi
+    echo "$name" >> "$names"; rm -f "$FAKE/state.$name"; exit 0 ;;
   set)
-    case "$*" in
-      *--disk-size*) [ "${FAKE_DISK_FAIL:-0}" = "1" ] && exit 1 ;;
-    esac
+    name="$1"; shift
+    listed "$name" || { echo "fake tart: VM $name not found" >&2; exit 1; }
+    for a in "$@"; do
+      case "$a" in
+        --cpu|--memory) ;;
+        -*) echo "fake tart: set: unsupported option $a" >&2; exit 1 ;;
+      esac
+    done
     exit 0 ;;
   run)
-    last=""; for a in "$@"; do last="$a"; done
-    n="$last"
-    echo running > "$FAKE/state.$n"
-    flags="gui"
-    for a in "$@"; do [ "$a" = "--no-graphics" ] && flags="--no-graphics"; done
-    nohup "$FAKE/tart run/runner" "$flags" 20 "$n" >/dev/null 2>&1 &
-    exit 0 ;;
-  stop)
-    if [ -n "${FAKE_TART_MUTATE_CONF:-}" ] && [ "$1" = "${FAKE_TART_MUTATE_ON_STOP:-}" ]; then
-      printf 'PROJECT_UID=foreign-during-operation\\n' > "$FAKE_TART_MUTATE_CONF"
-    fi
-    echo stopped > "$FAKE/state.$1"
-    # kill only this VM's runner: the cmdline ends with the VM name, so a
-    # trailing ERE anchor keeps sibling VMs alive (docker stop semantics)
-    pkill -f "tart run/runner.* $1$" 2>/dev/null
-    exit 0 ;;
+    name="${@: -1}"; count=$#; set -- "${@:1:count - 1}"
+    log "run-options[$name] $*"
+    [ -f "$FAKE/run-refuses" ] && { echo "fake tart: refusing to run $name" >&2; exit 1; }
+    [ "$(state_of "$name")" = stopped ] || { echo "fake tart: VM $name is already running" >&2; exit 1; }
+    for a in "$@"; do
+      case "$a" in
+        --no-graphics|--no-audio|--no-clipboard|--no-usb-accessories) ;;
+        --net-fd=*)
+          # the only network attachment: a live datagram socket in this child
+          python3 -c 'import socket,sys; s=socket.socket(fileno=int(sys.argv[1])); sys.exit(0 if s.getsockopt(socket.SOL_SOCKET, socket.SO_TYPE)==socket.SOCK_DGRAM else 3)' "${a#--net-fd=}" || { echo "fake tart: $a is not a datagram socket in this process" >&2; exit 1; } ;;
+        *) echo "fake tart: run: refusing $a" >&2; exit 1 ;;
+      esac
+    done
+    echo running > "$FAKE/state.$name"
+    exec "$FAKE/tart run/runner" "$name" ;;
+  exec)
+    [ "${1:-}" = -i ] || { echo "fake tart: exec needs -i <vm>" >&2; exit 2; }
+    name="$2"; shift 2
+    [ "$(state_of "$name")" = running ] || { echo "fake tart: VM $name is not running" >&2; exit 1; }
+    [ ! -f "$FAKE/run-crashes" ] || { echo "fake tart: VM $name: guest agent is unreachable" >&2; exit 1; }
+    log "guest[$name] $*"
+    case "$*" in
+      "/usr/bin/true") exit 0 ;;
+      "/bin/sh -c nohup /usr/bin/sudo -n /bin/systemctl poweroff >/dev/null 2>&1 &")
+        : > "$FAKE/poweroff.$name"; exit 0 ;;
+      "/bin/sh -c LC_ALL=C awk "*) cat "$FAKE/procfs"; exit 0 ;;
+    esac
+    # anything else is the caller's own guest command
+    exec "$@" ;;
   delete)
-    [ "${FAKE_DELETE_FAIL:-0}" = "1" ] && exit 1
-    if [ -f "$names" ]; then
-      grep -v "^$1$" "$names" > "$names.tmp" 2>/dev/null
-      mv "$names.tmp" "$names"
-    fi
-    rm -f "$FAKE/state.$1"
-    exit 0 ;;
-  *) echo "fake tart: unknown command: $cmd" >&2; exit 1 ;;
+    name="$1"
+    read -r answer; log "delete-answer[$name] $answer"
+    [ "$answer" = y ] || { echo "fake tart: delete needs y on stdin" >&2; exit 1; }
+    listed "$name" || { echo "fake tart: VM $name not found" >&2; exit 1; }
+    [ "$(state_of "$name")" = stopped ] || { echo "fake tart: VM $name is running" >&2; exit 1; }
+    grep -vFx -- "$name" "$names" > "$names.tmp"; mv "$names.tmp" "$names"
+    rm -f "$FAKE/state.$name"; exit 0 ;;
+  *) echo "fake tart: unknown command: $cmd $*" >&2; exit 2 ;;
 esac
 "#;
 
-/// The "live tart run process": the cmdline must contain "tart run" and end
-/// with the VM name — vm_run_mode finds the mode via ps, like the bash version.
-const RUNNER: &str =
-    "#!/bin/bash\n# args: <mode-flag> <seconds> <name>; keeps the process alive\nsleep \"$2\"\n";
+/// The VM behind `tart run`: lives until the guest powers off or the process
+/// is cut. A cut leaves the VM listed stopped, like a real Tart VM that was
+/// killed — which is what `project stop --force` waits for.
+const RUNNER: &str = r#"#!/bin/bash
+FAKE="$(cd "$(dirname "$0")/.." && pwd -P)"
+name="$1"
+trap 'echo stopped > "$FAKE/state.$name" 2>/dev/null; exit 143' TERM INT HUP
+# a hung VM: the process dies on its own and the registry never learns of it
+if [ -f "$FAKE/run-crashes" ]; then sleep 2; exit 1; fi
+while [ ! -f "$FAKE/poweroff.$name" ]; do sleep 0.05; done
+rm -f "$FAKE/poweroff.$name"
+echo stopped > "$FAKE/state.$name"
+exit 0
+"#;
 
 /// The fake `vmicro`: the micro backend's shim (M1.3), modeling the
 /// vmcrate↔vmicro contract (docs/micro/contract.md). Logs argv into
@@ -386,6 +438,41 @@ impl Env {
 
     pub fn calls_log(&self) -> String {
         fs::read_to_string(self.tmp.join("fake/calls.log")).unwrap_or_default()
+    }
+
+    /// Every fake tart argv, in order.
+    pub fn tart_calls(&self) -> Vec<String> {
+        self.calls_log().lines().map(str::to_owned).collect()
+    }
+
+    /// The local VMs the fake Tart registry lists, in order.
+    pub fn tart_registry(&self) -> Vec<String> {
+        fs::read_to_string(self.tmp.join("fake/names"))
+            .unwrap_or_default()
+            .lines()
+            .filter(|line| !line.is_empty())
+            .map(str::to_owned)
+            .collect()
+    }
+
+    /// List local VMs in the fake registry, as if the user had created them.
+    pub fn tart_register(&self, names: &[&str]) {
+        let path = self.tmp.join("fake/names");
+        let mut text = fs::read_to_string(&path).unwrap_or_default();
+        for name in names {
+            text.push_str(name);
+            text.push('\n');
+        }
+        fs::write(path, text).unwrap();
+    }
+
+    /// The cached OCI references `tart clone` accepts (apply never downloads).
+    pub fn tart_cache(&self, references: &[&str]) {
+        let text: String = references
+            .iter()
+            .map(|reference| format!("{reference}\n"))
+            .collect();
+        fs::write(self.tmp.join("fake/images"), text).unwrap();
     }
 
     /// The fake vmicro argv log — the micro backend analogue of `calls_log`.
