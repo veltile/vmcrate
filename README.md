@@ -185,6 +185,10 @@ cargo clippy --all-targets -- -D warnings
 cargo fmt --check
 ```
 
+SBOM and license release artifacts are generated under `dist/sbom/` via `scripts/check-licenses.sh`.
+The SBOM (CycloneDX 1.5 JSON) and third-party notices are regenerated from the locked
+dependency graph; see `docs/sbom.md` for details and regeneration instructions.
+
 The default suite uses fake hypervisor/SSH tools. The gated E2E test uses real Tart and requires a cached compatible image. See [test coverage](wiki/testing.md) and [live user cases](USER_CASES.md).
 
 ## License
