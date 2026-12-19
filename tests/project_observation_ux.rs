@@ -41,7 +41,7 @@ case "$3" in
     b-stalled) /bin/sleep 6 ;;
 esac
 case "$3" in
-    exact|foreign)
+    exact|foreign|unavailable|a-slow|b-stalled)
         attempt="$FIXTURE_ATTEMPT"
         [ "$3" != foreign ] || attempt=ffffffffffffffffffffffffffffffff
         printf '{"schema_version":2,"name":"%s","pid":123,"image":"fixture","state":"%s","generation":"%s","owner_run_id":"%s","attempt_id":"%s"}\n' \
@@ -49,7 +49,8 @@ case "$3" in
         exit 0 ;;
 esac
 # This compatibility peer has no observed attempt ID. Do not mistake a
-# matching owner/generation (or the registry's expected ID) for exact binding.
+# matching owner/generation (or the registry's expected ID) for exact binding;
+# the rc orchestrator refuses such a record outright.
 printf '{"schema_version":2,"name":"%s","pid":123,"image":"fixture","state":"%s","generation":"%s","owner_run_id":"%s"}\n' \
     "$3" "$state" "$FIXTURE_GENERATION" "$FIXTURE_OWNER"
 "#;
@@ -204,9 +205,22 @@ printf '{"schema_version":2,"name":"%s","pid":123,"image":"fixture","state":"%s"
         let rows = report["machines"].as_array().unwrap();
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0]["machine_id"], "running");
-        assert_eq!(rows[0]["runtime"], "running");
-        // Running, but the provider's attempt is not the recorded one.
-        assert_eq!(rows[0]["binding"], "unknown:binding_unconfirmed");
+        // The compatibility peer's record carries no attempt_id: it is
+        // refused at observation, not accepted as an unconfirmed runtime.
+        assert_eq!(rows[0]["runtime"], "unknown");
+        assert_eq!(rows[0]["binding"], "unknown:runtime_observation_failed");
+        assert_eq!(
+            rows[0]["diagnostics"][0]["code"],
+            "runtime_observation_failed"
+        );
+        assert!(
+            rows[0]["diagnostics"][0]["message"]
+                .as_str()
+                .unwrap()
+                .contains("no attempt binding"),
+            "{}",
+            rows[0]["diagnostics"]
+        );
         assert_eq!(rows[1]["machine_id"], "unavailable");
         assert_eq!(rows[1]["phase"], "ready");
         assert_eq!(rows[1]["runtime"], "agent_unreachable");
