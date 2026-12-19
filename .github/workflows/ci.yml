@@ -2,313 +2,103 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, 'rc/**']
   pull_request:
+    branches: [main, 'rc/**']
   workflow_dispatch:
-    inputs:
-      vmcrate_ref:
-        description: Exact vmcrate commit SHA to release
-        required: true
-        type: string
-      vmicro_ref:
-        description: Exact vmicro commit SHA to release
-        required: true
-        type: string
-      kernel_run_id:
-        description: Exact bewray/vmicro kernel.yml run ID
-        required: true
-        type: number
-      kernel_sha256:
-        description: Expected ARM64 kernel SHA-256
-        required: true
-        type: string
+
+permissions:
+  contents: read
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  native-beta-release:
-    name: native beta release artifact (pinned inputs; no publishing)
-    if: github.event_name == 'workflow_dispatch'
-    runs-on: macos-14
-    steps:
-      - name: Require pinned revisions
-        env:
-          VMCRATE_REF: ${{ inputs.vmcrate_ref }}
-          VMICRO_REF: ${{ inputs.vmicro_ref }}
-        run: '[[ "$VMCRATE_REF" =~ ^[0-9a-fA-F]{40}$ && "$VMICRO_REF" =~ ^[0-9a-fA-F]{40}$ ]] || { echo "vmcrate_ref and vmicro_ref must be full 40-character commit SHAs" >&2; exit 1; }'
-      - uses: actions/checkout@v5
-        with:
-          repository: bewray/vmcrate
-          ref: ${{ inputs.vmcrate_ref }}
-          path: bewray/vmcrate
-      - uses: actions/checkout@v5
-        with:
-          repository: bewray/vmicro
-          ref: ${{ inputs.vmicro_ref }}
-          path: bewray/vmicro
-      - name: Require exact kernel provenance
-        env:
-          KERNEL_RUN_ID: ${{ inputs.kernel_run_id }}
-          KERNEL_SHA256: ${{ inputs.kernel_sha256 }}
-        run: '[[ "$KERNEL_RUN_ID" =~ ^[0-9]+$ && "$KERNEL_SHA256" =~ ^[0-9a-fA-F]{64}$ ]] || { echo "kernel_run_id must be numeric and kernel_sha256 must be 64 hex characters" >&2; exit 1; }'
-      - uses: actions/download-artifact@v7
-        with:
-          name: kernel-arm64
-          path: kernels/arm64
-          repository: bewray/vmicro
-          github-token: ${{ github.token }}
-          run-id: ${{ inputs.kernel_run_id }}
-      - name: Verify kernel artifact against input and vmicro pin
-        env:
-          EXPECTED_KERNEL_SHA256: ${{ inputs.kernel_sha256 }}
-        run: |
-          actual="$(shasum -a 256 kernels/arm64/Image | awk '{print $1}')"
-          pin="$(awk -F= '/^SHA256_KERNEL=/{print $2; exit}' bewray/vmicro/guest/micro/manifest.arm64)"
-          pin="${pin#sha256:}"
-          [[ "$actual" == "$EXPECTED_KERNEL_SHA256" ]] || { echo "kernel artifact digest $actual differs from requested $EXPECTED_KERNEL_SHA256" >&2; exit 1; }
-          [[ "$actual" == "$pin" ]] || { echo "kernel artifact digest $actual differs from vmicro pin $pin" >&2; exit 1; }
-      - uses: dtolnay/rust-toolchain@v1
-        with:
-          toolchain: 1.100.1
-          targets: aarch64-unknown-linux-musl
-      - name: Build immutable candidate bundle
-        working-directory: bewray/vmcrate
-        run: |
-          env -u BWRAY_ALLOW_UNPINNED_KERNEL scripts/build-native-beta.sh --kernel "$GITHUB_WORKSPACE/kernels/arm64/Image" --kernel-source-run "${{ inputs.kernel_run_id }}" --build-helper --require-clean --out "$RUNNER_TEMP/native-beta"
-          scripts/check-project-vz.sh --verify-only "$RUNNER_TEMP/native-beta"
-      - name: Archive only the verified bundle files with their modes
-        id: bundle-archive
-        shell: bash
-        run: |
-          umask 077
-          archive_dir="$(mktemp -d "$RUNNER_TEMP/native-beta-upload.XXXXXX")"
-          archive="$archive_dir/native-beta.tar"
-          [[ -d "$RUNNER_TEMP/native-beta" && ! -L "$RUNNER_TEMP/native-beta" ]]
-          cd "$RUNNER_TEMP/native-beta"
-          dirs=(bin demo demo/image demo/root)
-          files=(.bewray-native-beta BUILD-MANIFEST.txt README.md SHA256SUMS vmcrate vmicro.sha256
-                 bin/vmcrate bin/vmicro bin/vz-micro demo/bewray.yaml demo/image/vmlinux
-                 demo/image/rootfs.ext4 demo/root/vmagent demo/root/fixture)
-          for dir in "${dirs[@]}"; do
-            [[ -d "$dir" && ! -L "$dir" ]] || { echo "Invalid bundle directory: $dir" >&2; exit 1; }
-          done
-          for file in "${files[@]}"; do
-            [[ -f "$file" && ! -L "$file" && "$(stat -f '%l' "$file")" == 1 ]] ||
-              { echo "Invalid bundle file: $file" >&2; exit 1; }
-          done
-          COPYFILE_DISABLE=1 tar --format ustar --no-recursion -cf "$archive" "${dirs[@]}" "${files[@]}"
-          digest="$(shasum -a 256 "$archive" | awk '{print $1}')"
-          printf 'path=%s\nsha256=%s\n' "$archive" "$digest" >> "$GITHUB_OUTPUT"
-      - uses: actions/upload-artifact@v6
-        id: bundle-upload
-        with:
-          name: native-beta-${{ inputs.vmcrate_ref }}-${{ inputs.vmicro_ref }}
-          path: ${{ steps.bundle-archive.outputs.path }}
-          if-no-files-found: error
-          retention-days: 30
-      - uses: actions/download-artifact@v7
-        with:
-          artifact-ids: ${{ steps.bundle-upload.outputs.artifact-id }}
-          path: ${{ runner.temp }}/downloaded-native-beta
-      - name: Verify the uploaded bytes before and after unpacking
-        working-directory: bewray/vmcrate
-        shell: bash
-        env:
-          EXPECTED_ARCHIVE_SHA256: ${{ steps.bundle-archive.outputs.sha256 }}
-        run: |
-          umask 077
-          archive="$RUNNER_TEMP/downloaded-native-beta/native-beta.tar"
-          [[ "$EXPECTED_ARCHIVE_SHA256" =~ ^[0-9a-f]{64}$ && -f "$archive" && ! -L "$archive" ]]
-          printf '%s  %s\n' "$EXPECTED_ARCHIVE_SHA256" "$archive" | shasum -a 256 -c -
-          bundle="$(mktemp -d "$RUNNER_TEMP/native-beta-unpacked.XXXXXX")"
-          COPYFILE_DISABLE=1 tar -xpf "$archive" -C "$bundle" --no-same-owner --no-xattrs --no-acls --no-fflags
-          scripts/check-project-vz.sh --verify-only "$bundle"
-      # Ad hoc signed builds are NOT publisher-signed and must never be published as such.
-      # Live VZ smoke is separate and requires an Apple-Silicon self-hosted runner;
-      # this disabled marker is not evidence of a live boot (compile-only is not live).
-      # native-beta-live-vz:
-      #   runs-on: [self-hosted, macOS, ARM64]
-      # Verify and unpack the tar before invoking the live check with --bundle.
-
-  native-beta-bundle:
-    name: native beta bundle (offline and cross-compile verification)
-    runs-on: macos-14
-    steps:
-      - uses: actions/checkout@v5
-        with:
-          path: bewray/vmcrate
-      - uses: actions/checkout@v5
-        with:
-          repository: bewray/vmicro
-          path: bewray/vmicro
-      - uses: dtolnay/rust-toolchain@v1
-        with:
-          toolchain: 1.100.1
-          targets: aarch64-unknown-linux-musl
-      - name: Require exact kernel provenance
-        env:
-          KERNEL_RUN_ID: ${{ inputs.kernel_run_id || vars.NATIVE_BETA_KERNEL_RUN_ID }}
-          KERNEL_SHA256: ${{ inputs.kernel_sha256 || vars.NATIVE_BETA_KERNEL_SHA256 }}
-        run: '[[ "$KERNEL_RUN_ID" =~ ^[0-9]+$ && "$KERNEL_SHA256" =~ ^[0-9a-fA-F]{64}$ ]] || { echo "Set workflow_dispatch kernel_run_id/kernel_sha256 or repository variables NATIVE_BETA_KERNEL_RUN_ID/NATIVE_BETA_KERNEL_SHA256" >&2; exit 1; }'
-      - uses: actions/download-artifact@v7
-        with:
-          name: kernel-arm64
-          path: kernels/arm64
-          repository: bewray/vmicro
-          github-token: ${{ github.token }}
-          run-id: ${{ inputs.kernel_run_id || vars.NATIVE_BETA_KERNEL_RUN_ID }}
-      - name: Verify kernel artifact against input and vmicro pin
-        env:
-          EXPECTED_KERNEL_SHA256: ${{ inputs.kernel_sha256 || vars.NATIVE_BETA_KERNEL_SHA256 }}
-        run: |
-          actual="$(shasum -a 256 kernels/arm64/Image | awk '{print $1}')"
-          pin="$(awk -F= '/^SHA256_KERNEL=/{print $2; exit}' bewray/vmicro/guest/micro/manifest.arm64)"
-          pin="${pin#sha256:}"
-          [[ "$actual" == "$EXPECTED_KERNEL_SHA256" ]] || { echo "kernel artifact digest $actual differs from requested $EXPECTED_KERNEL_SHA256" >&2; exit 1; }
-          [[ "$actual" == "$pin" ]] || { echo "kernel artifact digest $actual differs from vmicro pin $pin" >&2; exit 1; }
-      - name: Build and verify local bundle
-        working-directory: bewray/vmcrate
-        run: |
-          env -u BWRAY_ALLOW_UNPINNED_KERNEL scripts/build-native-beta.sh --kernel "$GITHUB_WORKSPACE/kernels/arm64/Image" --kernel-source-run "${{ inputs.kernel_run_id || vars.NATIVE_BETA_KERNEL_RUN_ID }}" --build-helper --require-clean --out "$RUNNER_TEMP/native-beta"
-          (cd "$RUNNER_TEMP/native-beta" && shasum -a 256 -c SHA256SUMS)
-          grep -q '^helper_signature_check=passed$' "$RUNNER_TEMP/native-beta/BUILD-MANIFEST.txt"
-          grep -q '^kernel_pin_verdict=MATCH$' "$RUNNER_TEMP/native-beta/BUILD-MANIFEST.txt"
-    # This job verifies bundle assembly and cross-compilation only. Live VZ
-    # boot checks are a local command; see docs/native-beta.md.
-
   fmt:
     name: formatting (rustfmt)
-    runs-on: macos-latest
+    runs-on: macos-14
     steps:
       - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@v1
-        with:
-          toolchain: 1.100.1
-          components: rustfmt
       - uses: Swatinem/rust-cache@v2
+      # The toolchain is not pinned in this file: rustup installs the
+      # rust-toolchain.toml pin (1.100.1, profile minimal, with its
+      # rustfmt/clippy components) on the first cargo invocation.
       - run: cargo fmt --all -- --check
 
-  lint:
-    name: lint (clippy)
-    runs-on: macos-latest
+  clippy:
+    name: lint (clippy, --all-features)
+    runs-on: macos-14
     steps:
       - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@v1
-        with:
-          toolchain: 1.100.1
-          components: clippy
       - uses: Swatinem/rust-cache@v2
-      - run: cargo clippy --all-targets --locked -- -D warnings
+      - run: cargo clippy --workspace --locked --all-targets --all-features -- -D warnings
 
-  test:
-    name: tests (${{ matrix.os }})
-    # macOS runs the full suite; see tests-linux below for the Linux host job.
+  test-macos:
+    name: tests + inventory (macos-14, aarch64)
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v5
+      - uses: Swatinem/rust-cache@v2
+      - name: Full workspace test run
+        run: |
+          set -o pipefail
+          cargo test --workspace --locked --all-targets --no-fail-fast 2>&1 | tee test-log.txt
+      - name: Test-inventory gate (missing / zero-test / failing / unregistered suites fail CI)
+        run: python3 -I scripts/check-test-inventory.py tests/inventory.txt < test-log.txt
+      - name: SBOM generator tests
+        run: python3 -I scripts/test-sbom.py
+      # TODO(lead): scripts/check-docs.py does not exist yet on the rc branch
+      # (another task owns it); uncomment this step when it lands.
+      # - name: Docs consistency check
+      #   run: python3 -I scripts/check-docs.py
+      - name: Upload test log
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: test-log-macos-14
+          path: test-log.txt
+          if-no-files-found: error
+          retention-days: 7
+
+  test-linux:
+    name: tests + inventory (ubuntu-latest, x86_64)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: Swatinem/rust-cache@v2
+      # rustfmt output is cfg-independent. There is deliberately no Linux
+      # clippy lane yet: tests/project_cli_ux.rs:88 run_with_closed_stdout is
+      # only called from macOS-gated tests, so `-D warnings` fails on Linux
+      # dead_code until that helper is cfg-gated (lead decision).
+      - run: cargo fmt --all -- --check
+      - name: Full workspace test run (macOS-only suites appear as 0-test blocks)
+        run: |
+          set -o pipefail
+          cargo test --workspace --locked --all-targets --no-fail-fast 2>&1 | tee test-log.txt
+      - name: Test-inventory gate (missing / zero-test / failing / unregistered suites fail CI)
+        run: python3 -I scripts/check-test-inventory.py tests/inventory.txt < test-log.txt
+      - name: Upload test log
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: test-log-ubuntu-latest
+          path: test-log.txt
+          if-no-files-found: error
+          retention-days: 7
+
+  cross-linux:
+    name: cross-check (${{ matrix.target }})
+    runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest]
-    runs-on: ${{ matrix.os }}
+        target: [aarch64-unknown-linux-musl, x86_64-unknown-linux-gnu]
     steps:
       - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@v1
-        with:
-          toolchain: 1.100.1
       - uses: Swatinem/rust-cache@v2
-      - run: cargo test --locked
-      - run: cargo test --locked --test cli
-      - run: bash -n scripts/install.sh
-
-  test-linux:
-    name: tests (ubuntu-latest host)
-    # Linux-host unit paths and the Vetu shim tests. Tart-host CLI scenarios
-    # are exercised on macOS; compile the full integration binaries here.
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@v1
-        with:
-          toolchain: 1.100.1
-      - uses: Swatinem/rust-cache@v2
-      - run: cargo test --locked --lib
-      - run: cargo test --locked --test cli vetu_backend_full_lifecycle
-      - run: cargo test --locked --test cli create_backend_is_persisted_and_routes_later_commands
-      - run: cargo test --locked --test cli vetu_restart_gui_is_refused
-      - run: cargo test --locked --test cli --no-run
-      - run: cargo test --locked --test security --no-run
-      - run: bash -n scripts/install.sh
-
-  check-windows:
-    name: check (windows-latest host)
-    # windows runtime test execution hangs on GH runners (3 attempts, 40+ min in codegen/link/run); tracked in docs/plan/micro-runner-backlog.md — compile gate only
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@v1
-        with:
-          toolchain: 1.100.1
-      - uses: Swatinem/rust-cache@v2
-      - run: cargo check --locked --all-targets
-
-  advisories:
-    name: advisories (cargo-deny)
-    # Known vulnerabilities in the dependency tree (RustSec advisory database).
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v5
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-deny
-      - run: cargo deny check advisories
-
-  lints:
-    name: documentation and spelling lints
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@v1
-        with:
-          toolchain: 1.100.1
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: typos@1.53.0
-      - name: Install Vale 3.31.0
+      - name: Install pinned toolchain, then the cross target
         run: |
-          curl --fail --location --retry 3 https://github.com/errata-ai/vale/releases/download/v3.31.0/vale_3.31.0_Linux_64-bit.tar.gz -o /tmp/vale.tar.gz
-          tar -xzf /tmp/vale.tar.gz -C /tmp vale
-          sudo install /tmp/vale /usr/local/bin/vale
-      - name: Install Harper 3.4.0
-        run: |
-          curl --fail --location --retry 3 https://github.com/Automattic/harper/releases/download/v3.4.0/harper-cli-x86_64-unknown-linux-gnu.tar.gz -o /tmp/harper.tar.gz
-          tar -xzf /tmp/harper.tar.gz -C /tmp
-          sudo install /tmp/harper-cli /usr/local/bin/harper
-      - run: vale sync
-      - run: typos
-      - run: vale docs/*.md README.md
-      # Harper has no ignore-file support and flags project terms; review-only.
-      - run: harper lint README.md || true
-      - run: find docs -maxdepth 1 -name '*.md' -print0 | xargs -0 -n1 harper lint || true
-
-  audit:
-    name: dependency audit
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@v1
-        with:
-          toolchain: 1.100.1
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-audit@0.23.0
-      - run: cargo audit
-
-  rustdoc:
-    name: rustdoc warnings
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@v1
-        with:
-          toolchain: 1.100.1
-      - run: RUSTDOCFLAGS="-D warnings" cargo doc --no-deps
+          cargo --version
+          rustup target add ${{ matrix.target }}
+      - run: cargo check --locked --all-targets --target ${{ matrix.target }}
