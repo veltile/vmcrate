@@ -573,7 +573,7 @@ fn interrupted_stop_requires_attempt_keyed_receipt_and_flush_confirmation() {
     );
     assert!(
         String::from_utf8_lossy(&out.stderr)
-            .contains("legacy receipt cannot confirm project attempt")
+            .contains("legacy stop receipt cannot confirm project attempt")
     );
     assert_eq!(fs::read(project_json(&f)).unwrap(), before);
 }
@@ -1227,7 +1227,7 @@ fn status_record_without_attempt_id_is_refused_never_accepted() {
 
 /// The degenerate case the old compatibility path ACCEPTED: the recorded
 /// attempt id equals the machine's generation, and the provider answers the
-/// bound stop with a legacy receipt (no `attempt_id`). The stop is never
+/// bound stop with a legacy stop receipt (no `attempt_id`). The stop is never
 /// confirmed — the outcome is Uncertain, the machine stays `stopping`, and
 /// the registry is byte-identical.
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
