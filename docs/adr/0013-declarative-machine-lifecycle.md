@@ -1,12 +1,16 @@
 # ADR 0013: Нативный декларативный проект Bewray
 
 Статус: принято для локальной беты на Apple Silicon. Версионированный формат
-— `bewray.yaml` (`bewray.dev/v1alpha1`, `kind: Project`). Публичный Compose CLI
+— `bewray.yaml` (`bewray.dev/v1alpha1` — the former API group, renamed to
+`veltile.dev/v1alpha1` in the release candidate (ADR-0015); `kind: Project`).
+Публичный Compose CLI
 убран без периода совместимости. Поддерживаемый сценарий: `project plan`,
 `apply`, `status`, `exec`, `stats`, `tui`, `logs`, `stop` и
 `destroy --confirm`. Подробности: [Native projects beta](../native-beta.md).
 Примечание (release-кандидат): профиль full/tart теперь заявлен как
 поддерживаемый — поверхность кандидата зафиксирована в ADR-0015.
+Amended 2026-12-20 in the release candidate: the API group and the document
+schemas are `veltile.dev/*`; see ADR-0015.
 
 - Project принадлежит каноническому пути manifest и имеет своё пространство
   состояния; не усыновляет прежние записи Compose или одиночные ВМ.

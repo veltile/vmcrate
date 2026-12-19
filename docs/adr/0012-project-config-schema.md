@@ -4,8 +4,10 @@ Status: accepted; the loader and the declarative lifecycle have landed
 (`src/project.rs`, `src/commands/project/lifecycle.rs`; schema fixtures and
 negative tests in `docs/project-schema.md`). The rc admits a narrower subset
 than the schema — `profile`, `ttl`, `disk_gb`, non-agent readiness, transfer/
-tty and `routes` are refused at admission — and the API group is renamed to
-`veltile.dev/v1alpha1` (ADR-0015).
+tty and `routes` are refused at admission (ADR-0015).
+
+Amended 2026-12-20 in the release candidate: the API group and the document
+schemas are `veltile.dev/*`; see ADR-0015.
 
 ## Context
 
@@ -18,8 +20,10 @@ into a permission extension.
 
 ## Decision
 
-Introduce a versioned project document (`apiVersion: bewray.dev/v1alpha1`,
-`kind: Project`) as a strict, additive-evolution schema that names machines
+Introduce a versioned project document
+(`apiVersion: bewray.dev/v1alpha1` — the former API group, renamed to
+`veltile.dev/v1alpha1` in the release candidate (ADR-0015); `kind: Project`)
+as a strict, additive-evolution schema that names machines
 with `mode`, `driver`, `profile`, digest-pinned `image`/`imageDigest`,
 `resources`, per-machine `readiness` (`ssh` / `agent` / `process` /
 `healthcheck`), per-machine `policy` (`network`, `transfer`, `exec`, `tty`)

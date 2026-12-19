@@ -46,8 +46,8 @@ Product identifiers that the API group does not namespace keep their names:
 the default manifest file name `bewray.yaml`, the `bewray-p…` Tart registry
 prefix, and the `BEWRAY_*`/`BWRAY_*` build variables. The rename is a
 breaking change for manifests and tooling written against earlier builds
-(`bewray.dev/*`); it is accepted deliberately before the first release, while
-no manifests in the wild need migration.
+(the former name `bewray.dev/*`); it is accepted deliberately before the
+first release, while no manifests in the wild need migration.
 
 ### Claimed profiles
 
@@ -155,11 +155,11 @@ state — records that predate the attempt binding are refused, not migrated.
 The full/tart profile is bounded by what its driver evidences (verified Tart
 2.42.x, linux/arm64 guests, no host shares, no SSH).
 
-**Breaking by design.** The API group and the document schemas move from
-`bewray.dev/*` to `veltile.dev/*` with this candidate; manifests written
-against earlier builds must update `apiVersion`. Accepted before the first
-release; the product identifiers (`bewray.yaml`, the `bewray-p…` VM prefix,
-the `BEWRAY_*`/`BWRAY_*` variables) do not change.
+**Breaking by design.** The API group and the document schemas move from the
+former `bewray.dev/*` to `veltile.dev/*` with this candidate; manifests
+written against earlier builds must update `apiVersion`. Accepted before the
+first release; the product identifiers (`bewray.yaml`, the `bewray-p…` VM
+prefix, the `BEWRAY_*`/`BWRAY_*` variables) do not change.
 
 **Costs accepted.** No live run of any profile exists yet — the support matrix
 states this verbatim for all three profiles; the release notes carry the same
