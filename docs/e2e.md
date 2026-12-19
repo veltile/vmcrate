@@ -1,0 +1,122 @@
+# End-to-end verification recipe — 0.1.0-rc.1
+
+One recipe for a verifier performing the live runs that this candidate still lacks.
+It produces the evidence a profile needs to move from "NOT verified" to a
+live-run-date in the [support matrix](support-matrix.md).
+
+## Safety rules — read first
+
+- **Never run this against a working project.** The commands start, stop and (in a
+  disposable lab) delete machines. Use a throwaway manifest in a throwaway directory.
+- **Never run this against someone else's VMs.** A project addresses only machines it
+  created itself (Tart VMs named `bewray-p<project hash>-<machine>`), but the lab
+  still runs real hypervisors on a real host — get exclusive use of the machine first.
+- **`destroy` only in a disposable lab.** In a control run on shared infrastructure,
+  end the recipe at `stop`; never run `vmcrate project destroy --confirm`.
+- **A timeout after an effect is FAIL/Quarantined.** If a command times out after it
+  could have had an effect (exit 6), the outcome is unknown: record it as FAIL,
+  quarantine the lab (stop by hand if and only if you own the machines), and do not
+  retry the run on the same state. There is no force-first shortcut: `--force` and
+  `--confirm` are never used to make a red run green.
+- Use fresh state per attempt: a separate `VMCRATE_STATE_DIR` per run, a fresh nonce
+  per attempt, disposable VMs only.
+
+## Preconditions
+
+1. A claimed profile host: Apple Silicon Mac with Tart 2.42.x, Apple Silicon Mac with
+   the pinned `vmicro`, or an arm64 Linux host with the pinned `vmicro` — see the
+   [requirements](../README.md#requirements).
+2. The release artefacts under test: the `vmcrate` binary, and for micro machines the
+   exact `vmicro` binary and image bundle named in the manifest.
+3. For `full/tart`: the pinned image already in the local Tart cache
+   (`tart pull <repository@sha256:…>`). `apply` never downloads.
+4. A scratch directory with a disposable manifest (one machine is enough; the examples
+   below use `dev`, `mode: full`, `driver: tart` — substitute the profile you verify).
+
+```bash
+export VMCRATE_STATE_DIR="$PWD/.e2e-state"   # separate state root for this run
+mkdir -p "$VMCRATE_STATE_DIR"
+cat > bewray.yaml <<'EOF'
+apiVersion: bewray.dev/v1alpha1
+kind: Project
+machines:
+  - name: dev
+    mode: full
+    driver: tart
+    image: ghcr.io/example/bewray-ubuntu@sha256:<64 hex>
+    imageDigest: sha256:<64 hex>
+    resources:
+      cpu: 2
+      memory_mib: 2048
+    policy:
+      exec: { mode: allow }
+EOF
+```
+
+## The command sequence
+
+One attempt, in this order. Record the exit status and a timestamp of every command.
+
+```bash
+date -u +%Y-%m-%dT%H:%M:%SZ
+vmcrate project validate bewray.yaml          # expect 0
+vmcrate project plan -f bewray.yaml           # expect 0; static: nothing contacted
+vmcrate project apply -f bewray.yaml          # expect 0
+vmcrate project status -f bewray.yaml         # expect 0
+```
+
+Then the guest proof. Generate a fresh nonce per attempt, send it through the held
+channel, and expect the exact marker back:
+
+```bash
+NONCE="$(openssl rand -hex 16)"
+date -u +%Y-%m-%dT%H:%M:%SZ
+vmcrate project exec -f bewray.yaml dev -- printf "e2e-%s\n" "$NONCE"
+# expected stdout: e2e-<NONCE>   (exit 0 — the guest status passes through)
+vmcrate project stats -f bewray.yaml dev      # expect 0 (or a typed refusal on record)
+```
+
+Close the run:
+
+```bash
+date -u +%Y-%m-%dT%H:%M:%SZ
+vmcrate project stop -f bewray.yaml           # expect 0
+vmcrate project status -f bewray.yaml         # expect 0: stopped and absent rows
+```
+
+Only in a disposable lab, remove the disks as well:
+
+```bash
+vmcrate project destroy -f bewray.yaml            # preview: lists owned disks
+vmcrate project destroy -f bewray.yaml --confirm  # removes the stopped disks
+```
+
+## Verdict
+
+- Every exit code in the sequence as expected, the marker `e2e-<NONCE>` returned over
+  the held channel, and the final `status` proves the terminal receipt within the
+  deadline: **PASS**.
+- A precondition missing before any effect (image not cached, vmicro binary absent,
+  no KVM): **SKIP** that attempt — fix the precondition and start a fresh attempt with
+  a fresh nonce and a fresh state root.
+- Any effect whose outcome is unknown — in particular a timeout after apply/exec
+  started (exit 6), or an unconfirmed stop: **FAIL/Quarantined**. No retry on the same
+  state, no force.
+
+## Evidence to record
+
+A PASS is only a live-run-date when the record is complete. Save one file per attempt:
+
+- revision pair: `vmcrate --version` and `vmicro --version` output;
+- artefact hashes: SHA-256 of the vmcrate binary, the vmicro binary and the image
+  bundle bytes (must equal the manifest's `imageDigest`);
+- host facts: OS and version, CPU architecture, hypervisor name and version
+  (`tart --version` for the Tart profile);
+- per-command exit statuses with UTC timestamps;
+- the nonce and the exact guest output (redact nothing but secrets — there are none
+  in this recipe);
+- the redacted receipt of the final stop/destroy as recorded by the project state, plus
+  the `status` rows showing stopped machines.
+
+Store the record next to the release notes draft (`docs/releases/0.1.0-rc.1.md`) in
+the release feed; the lead folds PASS records into the support matrix.
