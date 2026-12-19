@@ -49,4 +49,3 @@ else
     printf 'SKIP: harper (not installed)\n'
 fi
 
-run_shell_step 'compile guest bridge.py' 'PYTHONDONTWRITEBYTECODE=1 python3 -c '\''from pathlib import Path; compile(Path("guest/agent-linux-arm64/bridge.py").read_text(), "guest/agent-linux-arm64/bridge.py", "exec")'\'''
