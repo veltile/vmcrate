@@ -19,7 +19,7 @@ HASH = "0123456789abcdef"
 
 # A realistic two-target log slice (lib unit tests + one integration suite).
 OK_LOG = f"""\
-   Compiling vmcrate v0.1.0-beta.2
+   Compiling vmcrate v0.1.0-rc.1
      Running unittests src/lib.rs (target/debug/deps/vmcrate-{HASH})
 running 2 tests
 test one ... ok
