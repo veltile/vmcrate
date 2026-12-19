@@ -263,4 +263,5 @@ python3 -I scripts/check-docs.py
 
 ## Лицензия
 
-Распространяется под MIT OR Apache-2.0, как заявлено в `Cargo.toml`.
+Распространяется под MIT OR Apache-2.0, как заявлено в `Cargo.toml`; полные
+тексты — в [LICENSE-MIT](LICENSE-MIT) и [LICENSE-APACHE](LICENSE-APACHE).
