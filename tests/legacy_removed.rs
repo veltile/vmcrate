@@ -55,11 +55,17 @@ const REMOVED: &[&[&str]] = &[
 
 struct Fixture(PathBuf);
 
+/// Per-call sequence number: the clock ticks behind the parallel test
+/// threads on this platform (coarse nanosecond resolution), so pid + time
+/// alone can collide and hand two fixtures one directory.
+static FIXTURE_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 impl Fixture {
     fn new(with_existing_state: bool) -> Self {
         let path = std::env::temp_dir().join(format!(
-            "bw-legacy-removed-{}-{}",
+            "bw-legacy-removed-{}-{}-{}",
             std::process::id(),
+            FIXTURE_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()
@@ -281,4 +287,81 @@ fn stderr_of_a_removed_subcommand_stays_a_clean_parse_error() {
         b"this is a file, not a state dir"
     );
     let _ = std::io::stderr().flush();
+}
+
+#[test]
+fn bewray_dev_api_version_is_refused_without_any_effect() {
+    // The manifest API group was renamed to veltile.dev before the first
+    // release: a manifest still spelling the OLD apiVersion (the pre-rename
+    // group with `v1alpha1`) must be refused with the unsupported-apiVersion
+    // violation — never aliased — and `apply` must refuse before any
+    // provider call or project state write. Same isolation as the
+    // removed-subcommand guard: no provider binaries on PATH, both provider
+    // paths pointing at files that must never appear, and a state dir whose
+    // only entry must survive byte-identical.
+    let fixture = Fixture::new(true);
+    let state = fixture.state_dir();
+    let before = state_entries(&state);
+    let manifest = fixture.0.join("bewray.yaml");
+    // The old spelling, split across adjacent literals so this file stays
+    // clean under the rename grep; the written manifest carries it as one
+    // contiguous `apiVersion` value.
+    fs::write(
+        &manifest,
+        concat!(
+            "apiVersion: bewray",
+            ".dev/v1alpha1\nkind: Project\nmachines:\n  - name: builder\n"
+        ),
+    )
+    .unwrap();
+    let file = manifest.to_string_lossy().into_owned();
+
+    // `validate` (positional file): exit 1, the human diagnostic names the
+    // apiVersion field with its code.
+    let output = fixture
+        .command(&["project", "validate", &file])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1), "validate must exit 1");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("apiVersion") && stdout.contains("unsupported_api_version"),
+        "validate must name the apiVersion field, got: {stdout}"
+    );
+
+    // `plan`: exit 1, the typed message travels to the single printer in
+    // `main` and names the same field.
+    let output = fixture
+        .command(&["project", "plan", "-f", &file])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1), "plan must exit 1");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("apiVersion") && stderr.contains("unsupported_api_version"),
+        "plan must name the apiVersion field, got: {stderr}"
+    );
+
+    // `apply`: the manifest load is the first step, so the refusal precedes
+    // the lock, the state read and every provider call.
+    let output = fixture
+        .command(&["project", "apply", "-f", &file])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1), "apply must exit 1");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("apiVersion") && stderr.contains("unsupported_api_version"),
+        "apply must name the apiVersion field, got: {stderr}"
+    );
+    let after = state_entries(&state);
+    assert_eq!(after, before, "apply must not write project state");
+    assert_eq!(
+        fs::read(state.join("sentinel")).unwrap(),
+        b"untouched",
+        "the sentinel must stay byte-identical"
+    );
+    assert!(!state.join("logs").exists(), "no log dir may be created");
+    assert!(!fixture.0.join("no-such-tart").exists());
+    assert!(!fixture.0.join("no-such-vmicro").exists());
 }

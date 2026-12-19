@@ -6,6 +6,6 @@ stdout:
     "kind": "invalid",
     "message": "ghost: machine is not admitted in this project"
   },
-  "schema": "bewray.dev/error/v1"
+  "schema": "veltile.dev/error/v1"
 }
 stderr:

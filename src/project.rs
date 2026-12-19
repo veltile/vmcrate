@@ -1,4 +1,4 @@
-//! `apiVersion: bewray.dev/v1alpha1`, `kind: Project` — the versioned,
+//! `apiVersion: veltile.dev/v1alpha1`, `kind: Project` — the versioned,
 //! strict project document (ADR-0012). The pipeline is read-only:
 //! parse → normalize → validate. Validation never mutates state, reads no
 //! secrets, and launches no provider (review §15); every diagnostic names
@@ -11,7 +11,7 @@ use yaml_rust2::Yaml;
 
 /// The only accepted apiVersion; additive minor versions arrive as new
 /// constants, never as relaxed parsing.
-pub const API_VERSION: &str = "bewray.dev/v1alpha1";
+pub const API_VERSION: &str = "veltile.dev/v1alpha1";
 
 /// The policy layer that produced a violation (review §15 layering):
 /// immutable host denials → profile ceilings → narrowing project rules →
@@ -1178,7 +1178,7 @@ mod tests {
     #[test]
     fn golden_document_parses_with_every_documented_field() {
         let parsed = doc(r#"
-apiVersion: bewray.dev/v1alpha1
+apiVersion: veltile.dev/v1alpha1
 kind: Project
 machines:
   - name: builder
@@ -1219,7 +1219,7 @@ machines:
         // Unknown field: the strict decoder refuses the whole document and
         // names the field and its location.
         let LoadError::Parse(message) = doc(
-            "apiVersion: bewray.dev/v1alpha1\nkind: Project\nmachines:\n  - name: a\n    nickname: a\n",
+            "apiVersion: veltile.dev/v1alpha1\nkind: Project\nmachines:\n  - name: a\n    nickname: a\n",
         )
         .expect_err("unknown fields must fail") else {
             panic!("expected Parse");
@@ -1228,7 +1228,7 @@ machines:
         assert!(message.contains("machines[0]"), "{message}");
         // Wrong apiVersion: a Project-layer violation with the field path.
         let LoadError::Invalid(violations) =
-            doc("apiVersion: bewray.dev/v1beta9\nkind: Project\nmachines:\n  - name: a\n")
+            doc("apiVersion: veltile.dev/v1beta9\nkind: Project\nmachines:\n  - name: a\n")
                 .expect_err("unsupported apiVersion must fail")
         else {
             panic!("expected Invalid");
@@ -1239,13 +1239,13 @@ machines:
                 .any(|v| v.code == "unsupported_api_version")
         );
         // Wrong kind.
-        assert!(doc("apiVersion: bewray.dev/v1alpha1\nkind: Cluster\nmachines: []\n").is_err());
+        assert!(doc("apiVersion: veltile.dev/v1alpha1\nkind: Cluster\nmachines: []\n").is_err());
     }
 
     #[test]
     fn document_level_violations_name_field_paths_and_codes() {
         let LoadError::Invalid(violations) = doc(r#"
-apiVersion: bewray.dev/v1alpha1
+apiVersion: veltile.dev/v1alpha1
 kind: Project
 machines:
   - name: a
@@ -1330,7 +1330,7 @@ machines:
     #[test]
     fn target_dependencies_services_and_routes_parse_and_roundtrip() {
         let parsed = doc(
-            "apiVersion: bewray.dev/v1alpha1\nkind: Project\nmachines:\n  \
+            "apiVersion: veltile.dev/v1alpha1\nkind: Project\nmachines:\n  \
              - name: cache\n  \
              - name: api\n    dependsOn: [db, cache]\n    target: { os: linux, arch: arm64 }\n  \
              - name: db\n    services: [{ name: http, port: 8080, protocol: tcp }]\nroutes:\n  - { from: api, to: db, service: http }\n",
@@ -1351,7 +1351,7 @@ machines:
     #[test]
     fn dependency_faults_name_the_field_and_code() {
         let codes = codes_of(
-            "apiVersion: bewray.dev/v1alpha1\nkind: Project\nmachines:\n  \
+            "apiVersion: veltile.dev/v1alpha1\nkind: Project\nmachines:\n  \
              - name: a\n    dependsOn: [a, a, ghost, bad/name]\n  \
              - name: b\n    dependsOn: [a]\n    target: { os: windows, arch: riscv }\n",
         );
@@ -1366,20 +1366,20 @@ machines:
     #[test]
     fn dependency_cycles_are_refused() {
         assert!(codes_of(
-            "apiVersion: bewray.dev/v1alpha1\nkind: Project\nmachines:\n  - name: a\n    dependsOn: [c]\n  \
+            "apiVersion: veltile.dev/v1alpha1\nkind: Project\nmachines:\n  - name: a\n    dependsOn: [c]\n  \
              - name: b\n    dependsOn: [a]\n  - name: c\n    dependsOn: [b]\n"
         )
         .contains(&("dependency_cycle", "machines.dependsOn".into())));
         // A self-dependency is reported precisely, not as a cycle.
         assert!(!codes_of(
-            "apiVersion: bewray.dev/v1alpha1\nkind: Project\nmachines:\n  - name: a\n    dependsOn: [a]\n"
+            "apiVersion: veltile.dev/v1alpha1\nkind: Project\nmachines:\n  - name: a\n    dependsOn: [a]\n"
         )
         .contains(&("dependency_cycle", "machines.dependsOn".into())));
     }
 
     #[test]
     fn routes_are_directional_registered_and_unique() {
-        let base = "apiVersion: bewray.dev/v1alpha1\nkind: Project\nmachines:\n  \
+        let base = "apiVersion: veltile.dev/v1alpha1\nkind: Project\nmachines:\n  \
                     - name: a\n  - name: b\n    services: [{ name: http, port: 80, protocol: tcp }]\n";
         // A route is refused unless the destination owner registered the service.
         assert_eq!(
@@ -1399,7 +1399,7 @@ machines:
         assert!(codes.contains(&("route_not_directional", "routes[2]".into())));
         assert!(codes.contains(&("unknown_route_machine", "routes[3].from".into())));
         let codes = codes_of(concat!(
-            "apiVersion: bewray.dev/v1alpha1\nkind: Project\nmachines:\n  - name: a\n  - name: b\n",
+            "apiVersion: veltile.dev/v1alpha1\nkind: Project\nmachines:\n  - name: a\n  - name: b\n",
             "    services: [{ name: http, port: 80, protocol: tcp }, { name: http, port: 81, protocol: tcp }, ",
             "{ name: dns, port: 53, protocol: udp }, { name: Bad_Name, port: 1, protocol: tcp }, ",
             "{ name: db, port: 0, protocol: tcp }]\n"
@@ -1439,7 +1439,7 @@ machines:
 
     #[test]
     fn start_order_refuses_a_cycle_instead_of_looping() {
-        let text = "apiVersion: bewray.dev/v1alpha1\nkind: Project\nmachines:\n  - name: a\n    dependsOn: [b]\n  \
+        let text = "apiVersion: veltile.dev/v1alpha1\nkind: Project\nmachines:\n  - name: a\n    dependsOn: [b]\n  \
                     - name: b\n    dependsOn: [a]\n";
         let mut docs = yaml_rust2::YamlLoader::load_from_str(text).unwrap();
         let raw = decode_document(&docs.pop().unwrap()).unwrap();

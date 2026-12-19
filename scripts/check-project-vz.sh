@@ -153,7 +153,7 @@ print("sha256:" + hasher.hexdigest())
 PY
 )
 if [[ -n "$bundle" ]]; then cp "$demo/bewray.yaml" bewray.yaml; else cat > bewray.yaml <<YAML
-apiVersion: bewray.dev/v1alpha1
+apiVersion: veltile.dev/v1alpha1
 kind: Project
 machines:
   - name: smoke

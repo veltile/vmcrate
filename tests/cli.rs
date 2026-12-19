@@ -15,7 +15,7 @@ use std::fs;
 /// `project validate` is the read-only admission surface: a valid
 /// document exits 0, schema violations and parse refusals exit 1 with
 /// redacted field paths and codes (the layer that bound them included);
-/// `-o json` carries the same facts in one `bewray.dev/validate/v1`
+/// `-o json` carries the same facts in one `veltile.dev/validate/v1`
 /// document (review §15).
 #[test]
 fn project_validate_reports_redacted_diagnostics() {
@@ -23,7 +23,7 @@ fn project_validate_reports_redacted_diagnostics() {
     let good = env.tmp.join("good-project.yaml");
     fs::write(
         &good,
-        "apiVersion: bewray.dev/v1alpha1\nkind: Project\nmachines:\n  - name: builder\n    mode: micro\n    driver: micro\n",
+        "apiVersion: veltile.dev/v1alpha1\nkind: Project\nmachines:\n  - name: builder\n    mode: micro\n    driver: micro\n",
     )
     .unwrap();
     let out = env.run(&["project", "validate", good.to_str().unwrap()], &[]);
@@ -36,7 +36,7 @@ fn project_validate_reports_redacted_diagnostics() {
     );
 
     let multi = env.tmp.join("multi-project.yaml");
-    fs::write(&multi, "apiVersion: bewray.dev/v1alpha1\nkind: Project\nmachines: []\n---\napiVersion: bewray.dev/v1alpha1\nkind: Project\nmachines: []\n").unwrap();
+    fs::write(&multi, "apiVersion: veltile.dev/v1alpha1\nkind: Project\nmachines: []\n---\napiVersion: veltile.dev/v1alpha1\nkind: Project\nmachines: []\n").unwrap();
     let out = env.run(&["project", "validate", multi.to_str().unwrap()], &[]);
     // the rc project surface reports refusals through the process error
     // channel with one exit code (1); the text still names the parse problem
@@ -48,7 +48,7 @@ fn project_validate_reports_redacted_diagnostics() {
     );
 
     let null_rule = env.tmp.join("null-rule.yaml");
-    fs::write(&null_rule, "apiVersion: bewray.dev/v1alpha1\nkind: Project\nmachines:\n  - name: builder\n    policy:\n      network: null\n").unwrap();
+    fs::write(&null_rule, "apiVersion: veltile.dev/v1alpha1\nkind: Project\nmachines:\n  - name: builder\n    policy:\n      network: null\n").unwrap();
     let out = env.run(&["project", "validate", null_rule.to_str().unwrap()], &[]);
     assert_eq!(out.status.code(), Some(1));
     assert!(
@@ -59,7 +59,7 @@ fn project_validate_reports_redacted_diagnostics() {
     let bad = env.tmp.join("bad-project.yaml");
     fs::write(
         &bad,
-        "apiVersion: bewray.dev/v1alpha1\nkind: Project\nmachines:\n  - name: builder\n    driver: avf\n    ttl: 90x\n  - name: builder\n",
+        "apiVersion: veltile.dev/v1alpha1\nkind: Project\nmachines:\n  - name: builder\n    driver: avf\n    ttl: 90x\n  - name: builder\n",
     )
     .unwrap();
     let out = env.run(&["project", "validate", bad.to_str().unwrap()], &[]);
@@ -85,7 +85,7 @@ fn project_validate_reports_redacted_diagnostics() {
     );
     assert_eq!(out.status.code(), Some(1));
     let document: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(document["schema"], "bewray.dev/validate/v1");
+    assert_eq!(document["schema"], "veltile.dev/validate/v1");
     assert_eq!(document["valid"], false);
     let violations = document["violations"].as_array().unwrap();
     assert!(
@@ -104,7 +104,7 @@ fn project_validate_reports_redacted_diagnostics() {
     let unknown = env.tmp.join("unknown-field.yaml");
     fs::write(
         &unknown,
-        "apiVersion: bewray.dev/v1alpha1\nkind: Project\nmachines:\n  - name: a\n    nickname: a\n",
+        "apiVersion: veltile.dev/v1alpha1\nkind: Project\nmachines:\n  - name: a\n    nickname: a\n",
     )
     .unwrap();
     let out = env.run(&["project", "validate", unknown.to_str().unwrap()], &[]);

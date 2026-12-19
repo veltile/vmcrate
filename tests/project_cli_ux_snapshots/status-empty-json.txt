@@ -4,7 +4,7 @@ stdout:
   "machines": [],
   "observed_at": "<TIMESTAMP>",
   "project": "<MANIFEST>",
-  "schema": "bewray.dev/status/v1",
+  "schema": "veltile.dev/status/v1",
   "source": "project_registry_and_provider",
   "steady": true
 }

@@ -48,13 +48,13 @@ pub enum Cmd {
 #[derive(Subcommand)]
 /// Actions for a native Bewray project. Read-only actions take no operation
 /// lock and write nothing; with `-o json` stdout carries exactly one versioned
-/// document and a failure is reported as `bewray.dev/error/v1`.
+/// document and a failure is reported as `veltile.dev/error/v1`.
 pub enum ProjectAction {
-    /// Validate `apiVersion: bewray.dev/v1alpha1` / `kind: Project`; no provider is contacted.
+    /// Validate `apiVersion: veltile.dev/v1alpha1` / `kind: Project`; no provider is contacted.
     Validate {
         /// Path to the project document.
         file: String,
-        /// `human` (default): one line per violation; `json`: one `bewray.dev/validate/v1` document.
+        /// `human` (default): one line per violation; `json`: one `veltile.dev/validate/v1` document.
         #[arg(short = 'o', long, value_enum)]
         output: Option<ProjectOutput>,
     },
@@ -64,7 +64,7 @@ pub enum ProjectAction {
         /// Path to the project manifest.
         #[arg(short, long, default_value = "bewray.yaml")]
         file: String,
-        /// Default: `machine<TAB>action` rows; `human`: the same with a header; `json`: one `bewray.dev/plan/v1` document.
+        /// Default: `machine<TAB>action` rows; `human`: the same with a header; `json`: one `veltile.dev/plan/v1` document.
         #[arg(short = 'o', long, value_enum)]
         output: Option<ProjectOutput>,
     },
@@ -79,7 +79,7 @@ pub enum ProjectAction {
         /// Path to the project manifest.
         #[arg(short, long, default_value = "bewray.yaml")]
         file: String,
-        /// Default: `machine<TAB>state<TAB>phase` rows; `human`: a table with conditions; `json`: one `bewray.dev/status/v1` document.
+        /// Default: `machine<TAB>state<TAB>phase` rows; `human`: a table with conditions; `json`: one `veltile.dev/status/v1` document.
         #[arg(short = 'o', long, value_enum)]
         output: Option<ProjectOutput>,
     },
@@ -95,21 +95,21 @@ pub enum ProjectAction {
         /// Guest command time limit in seconds.
         #[arg(long, default_value_t = 30, value_parser = clap::value_parser!(u64).range(1..=300))]
         timeout: u64,
-        /// `json`: guest streams and status in one `bewray.dev/exec/v1` document; the exit status is still the guest command's own status.
+        /// `json`: guest streams and status in one `veltile.dev/exec/v1` document; the exit status is still the guest command's own status.
         #[arg(short = 'o', long, value_enum)]
         output: Option<ProjectOutput>,
         /// Literal command arguments after --.
         #[arg(last = true, required = true)]
         command: Vec<String>,
     },
-    /// Read guest-agent metrics for one machine (one `bewray.dev/stats/v1` document).
+    /// Read guest-agent metrics for one machine (one `veltile.dev/stats/v1` document).
     Stats {
         /// Path to the project manifest.
         #[arg(short, long, default_value = "bewray.yaml")]
         file: String,
         /// Name of the admitted machine.
         machine: String,
-        /// Default and `json`: one document — `bewray.dev/stats/v1`, or `bewray.dev/error/v1` when the command is refused; `human`: the same sample as text.
+        /// Default and `json`: one document — `veltile.dev/stats/v1`, or `veltile.dev/error/v1` when the command is refused; `human`: the same sample as text.
         #[arg(short = 'o', long, value_enum)]
         output: Option<ProjectOutput>,
     },

@@ -72,7 +72,7 @@ fn snapshot(name: &str, output: &Output, root: &std::path::Path) {
     assert_eq!(actual, expected, "snapshot {name}");
 }
 
-const EMPTY: &str = "apiVersion: bewray.dev/v1alpha1\nkind: Project\nmachines: []\n";
+const EMPTY: &str = "apiVersion: veltile.dev/v1alpha1\nkind: Project\nmachines: []\n";
 fn one_machine(env: &Env) -> String {
     let bundle = env.tmp.join("image");
     fs::create_dir_all(&bundle).unwrap();
@@ -80,7 +80,7 @@ fn one_machine(env: &Env) -> String {
     fs::write(bundle.join("rootfs.ext4"), b"disk").unwrap();
     let digest = common::canonical_bundle_digest(&bundle);
     format!(
-        "apiVersion: bewray.dev/v1alpha1\nkind: Project\nmachines:\n  - name: builder\n    mode: micro\n    driver: micro\n    image: ./image\n    imageDigest: {digest}\n"
+        "apiVersion: veltile.dev/v1alpha1\nkind: Project\nmachines:\n  - name: builder\n    mode: micro\n    driver: micro\n    image: ./image\n    imageDigest: {digest}\n"
     )
 }
 
@@ -122,7 +122,7 @@ fn golden_project_cases_and_exit_codes() {
     let invalid = manifest(&env, "not: [valid");
     let violations = manifest(
         &env,
-        "apiVersion: bewray.dev/v1alpha1\nkind: Project\nmachines:\n  - name: terminals\n",
+        "apiVersion: veltile.dev/v1alpha1\nkind: Project\nmachines:\n  - name: terminals\n",
     );
     let mut cases: Vec<(&str, Vec<String>)> = vec![
         (
@@ -262,7 +262,7 @@ fn unsupported_profile_is_exit_3_without_a_provider_call() {
         let file = manifest(
             &env,
             &format!(
-                "apiVersion: bewray.dev/v1alpha1\nkind: Project\nmachines:\n  - name: builder\n    mode: {mode}\n    driver: {driver}\n    image: ./image\n    imageDigest: {digest}\n{tail}"
+                "apiVersion: veltile.dev/v1alpha1\nkind: Project\nmachines:\n  - name: builder\n    mode: {mode}\n    driver: {driver}\n    image: ./image\n    imageDigest: {digest}\n{tail}"
             ),
         );
         if !refused {
@@ -275,7 +275,7 @@ fn unsupported_profile_is_exit_3_without_a_provider_call() {
             assert_eq!(output.status.code(), Some(3), "{}", out_str(&output));
             if format.is_some() {
                 let document: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-                assert_eq!(document["schema"], "bewray.dev/error/v1");
+                assert_eq!(document["schema"], "veltile.dev/error/v1");
                 assert_eq!(document["error"]["kind"], "unsupported");
                 assert_eq!(document["error"]["exit_code"], 3);
             } else {
@@ -320,7 +320,7 @@ fn json_documents_are_versioned_and_legacy_json_is_gone() {
     );
     assert_success(&plan, "JSON plan");
     let plan: serde_json::Value = serde_json::from_slice(&plan.stdout).unwrap();
-    assert_eq!(plan["schema"], "bewray.dev/plan/v1");
+    assert_eq!(plan["schema"], "veltile.dev/plan/v1");
     assert_eq!(plan["static"], true);
     assert_eq!(
         plan["project"].as_str().unwrap(),
@@ -448,7 +448,7 @@ fn exec_management_failure_is_200_or_a_typed_document() {
     );
     assert_eq!(json.status.code(), Some(1), "{}", out_str(&json));
     let document: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
-    assert_eq!(document["schema"], "bewray.dev/error/v1");
+    assert_eq!(document["schema"], "veltile.dev/error/v1");
     assert_eq!(document["error"]["kind"], "invalid");
     assert_eq!(document["error"]["exit_code"], 1);
 }

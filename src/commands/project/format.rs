@@ -65,7 +65,7 @@ pub(super) fn status_human(machines: &[StatusFacts]) -> Result<()> {
     Ok(())
 }
 
-/// The `bewray.dev/status/v1` document. No host path and no debug rendering
+/// The `veltile.dev/status/v1` document. No host path and no debug rendering
 /// travels in it: names, states and codes only.
 pub(super) fn status_json(
     project: &str,
@@ -77,7 +77,7 @@ pub(super) fn status_json(
         .map(|timestamp| timestamp.to_string())
         .unwrap_or_else(|_| "unknown".to_owned());
     serde_json::json!({
-        "schema": "bewray.dev/status/v1",
+        "schema": "veltile.dev/status/v1",
         "project": project,
         "steady": machines.iter().all(StatusFacts::is_steady),
         "machines": machines.iter().map(|facts| serde_json::json!({

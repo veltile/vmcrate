@@ -24,7 +24,7 @@ fn reservations_is_a_reserved_project_machine_name() {
     fs::write(
         &manifest,
         format!(
-            "apiVersion: bewray.dev/v1alpha1\nkind: Project\nmachines:\n  - name: reservations\n    mode: micro\n    driver: micro\n    image: ./image\n    imageDigest: {digest}\n"
+            "apiVersion: veltile.dev/v1alpha1\nkind: Project\nmachines:\n  - name: reservations\n    mode: micro\n    driver: micro\n    image: ./image\n    imageDigest: {digest}\n"
         ),
     )
     .unwrap();
@@ -76,7 +76,7 @@ fn exec_allow_requires_status_agent_exec2_capability() {
         fs::write(bundle.join("rootfs.ext4"), b"rootfs").unwrap();
         let digest = canonical_bundle_digest(&bundle);
         let manifest = env.tmp.join("project.yaml");
-        fs::write(&manifest, format!("apiVersion: bewray.dev/v1alpha1\nkind: Project\nmachines:\n  - name: worker\n    mode: micro\n    driver: micro\n    image: ./image\n    imageDigest: {digest}\n    policy: {{exec: {{mode: allow}}}}\n")).unwrap();
+        fs::write(&manifest, format!("apiVersion: veltile.dev/v1alpha1\nkind: Project\nmachines:\n  - name: worker\n    mode: micro\n    driver: micro\n    image: ./image\n    imageDigest: {digest}\n    policy: {{exec: {{mode: allow}}}}\n")).unwrap();
         let out = env.run(
             &["project", "apply", "-f", manifest.to_str().unwrap()],
             &[("VMCRATE_MICRO_BIN", micro_shim.to_str().unwrap())],
@@ -140,7 +140,7 @@ fn fixture_inner(tag: &str, machines: &[&str], exec: bool) -> Fixture {
         .collect::<String>();
     fs::write(
         &manifest,
-        format!("apiVersion: bewray.dev/v1alpha1\nkind: Project\nmachines:\n{rows}"),
+        format!("apiVersion: veltile.dev/v1alpha1\nkind: Project\nmachines:\n{rows}"),
     )
     .unwrap();
     let owner = format!(
@@ -1210,7 +1210,7 @@ fn status_record_without_attempt_id_is_refused_never_accepted() {
         out_str_of(&exec_json)
     );
     let document: serde_json::Value = serde_json::from_slice(&exec_json.stdout).unwrap();
-    assert_eq!(document["schema"], "bewray.dev/error/v1");
+    assert_eq!(document["schema"], "veltile.dev/error/v1");
     assert_eq!(document["error"]["exit_code"], 1);
     assert!(
         !f.env
@@ -1297,7 +1297,7 @@ fn post_spawn_status_failure_is_uncertain_not_invalid() {
     fs::write(
         &manifest,
         format!(
-            "apiVersion: bewray.dev/v1alpha1\nkind: Project\nmachines:\n  - name: w\n    mode: micro\n    driver: micro\n    image: ./image\n    imageDigest: {digest}\n"
+            "apiVersion: veltile.dev/v1alpha1\nkind: Project\nmachines:\n  - name: w\n    mode: micro\n    driver: micro\n    image: ./image\n    imageDigest: {digest}\n"
         ),
     )
     .unwrap();

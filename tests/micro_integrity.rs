@@ -22,7 +22,7 @@ fn project_runs_only_a_vmicro_matching_the_configured_digest() {
     fs::write(
         &manifest,
         format!(
-            "apiVersion: bewray.dev/v1alpha1\nkind: Project\nmachines:\n  - name: builder\n    mode: micro\n    driver: micro\n    image: ./image\n    imageDigest: {digest}\n"
+            "apiVersion: veltile.dev/v1alpha1\nkind: Project\nmachines:\n  - name: builder\n    mode: micro\n    driver: micro\n    image: ./image\n    imageDigest: {digest}\n"
         ),
     )
     .unwrap();

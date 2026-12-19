@@ -80,7 +80,7 @@ printf '{"schema_version":2,"name":"%s","pid":123,"image":"fixture","state":"%s"
             let manifest = scratch.join("project.yaml");
             fs::write(
                 &manifest,
-                "apiVersion: bewray.dev/v1alpha1\nkind: Project\nmachines: []\n",
+                "apiVersion: veltile.dev/v1alpha1\nkind: Project\nmachines: []\n",
             )
             .unwrap();
             let owner = format!(
@@ -185,7 +185,7 @@ printf '{"schema_version":2,"name":"%s","pid":123,"image":"fixture","state":"%s"
             String::from_utf8_lossy(&output.stderr)
         );
         let report: Value = serde_json::from_slice(&output.stdout).unwrap();
-        assert_eq!(report["schema"], "bewray.dev/status/v1");
+        assert_eq!(report["schema"], "veltile.dev/status/v1");
         report
     }
 
