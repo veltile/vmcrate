@@ -9,7 +9,7 @@
 //!
 //! The release candidate ships ONE product surface: the declarative `project`
 //! subcommands (`project validate|plan|apply|status|exec|stats|logs|tui|stop|
-//! destroy`) over the `bewray.dev/v1alpha1` `Project` schema. The legacy
+//! destroy`) over the `veltile.dev/v1alpha1` `Project` schema. The legacy
 //! Docker/Compose-compatible VM manager was removed with the rc branch.
 
 pub mod api;

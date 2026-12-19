@@ -96,7 +96,7 @@ esac
     f
 }
 
-const HEADER: &str = "apiVersion: bewray.dev/v1alpha1\nkind: Project\nmachines:\n";
+const HEADER: &str = "apiVersion: veltile.dev/v1alpha1\nkind: Project\nmachines:\n";
 
 #[test]
 fn reserved_names_fail_before_project_state_creation() {

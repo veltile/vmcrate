@@ -1,7 +1,7 @@
 exit: 1
 stdout:
 {
-  "schema": "bewray.dev/validate/v1",
+  "schema": "veltile.dev/validate/v1",
   "valid": false,
   "violations": [
     {

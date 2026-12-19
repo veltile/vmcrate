@@ -1645,7 +1645,7 @@ fn plan_command(scope: &ProjectScope, output: Option<ProjectOutput>) -> Result<i
     match output {
         Some(ProjectOutput::Human) => format::plan_human(rows())?,
         Some(ProjectOutput::Json) => emit_json(&serde_json::json!({
-            "schema": "bewray.dev/plan/v1",
+            "schema": "veltile.dev/plan/v1",
             "project": project_name(scope)?,
             "fingerprint": plan.fingerprint,
             "static": true,
@@ -1869,7 +1869,7 @@ fn exec_command(
     let code = result.exit.pass_through();
     if json {
         emit_json(&serde_json::json!({
-            "schema": "bewray.dev/exec/v1",
+            "schema": "veltile.dev/exec/v1",
             "machine_id": machine,
             "exit": match result.exit {
                 GuestExit::Code(code) => serde_json::json!({"code": code, "signal": null}),
@@ -1889,7 +1889,7 @@ fn exec_command(
     Ok(code)
 }
 
-/// `project stats`: one `bewray.dev/stats/v1` document by default and with
+/// `project stats`: one `veltile.dev/stats/v1` document by default and with
 /// `-o json`; `-o human` renders the same sample as text.
 fn stats(scope: &ProjectScope, machine: &str, output: Option<ProjectOutput>) -> Result<i32> {
     check_name(machine)?;
@@ -1928,7 +1928,7 @@ fn stats(scope: &ProjectScope, machine: &str, output: Option<ProjectOutput>) -> 
         }
     };
     let document = serde_json::json!({
-        "schema": "bewray.dev/stats/v1",
+        "schema": "veltile.dev/stats/v1",
         "machine_id": machine,
         "guest": {"sampled_at_ms":sampled_at,"age_ms":sampled_at.map(|_| 0_u64),"status":guest_status,"observation":guest},
         "host": {"sampled_at_ms":null,"age_ms":null,"status":"unsupported","sample":null}

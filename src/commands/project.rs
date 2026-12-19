@@ -8,7 +8,7 @@
 //!
 //! By default the facts are printed for a terminal. With `-o json` stdout
 //! carries exactly one versioned document, and a failure that produces no
-//! document is reported as `bewray.dev/error/v1` with the typed management
+//! document is reported as `veltile.dev/error/v1` with the typed management
 //! code instead of bare text.
 
 use crate::application::exit::{self, Failure, FailureContext as _};
@@ -26,7 +26,7 @@ fn validate(_ctx: &Ctx, file: &str, output: Option<ProjectOutput>) -> Result<i32
         Err(LoadError::Invalid(violations)) => {
             match output {
                 Some(ProjectOutput::Json) => emit_json(&serde_json::json!({
-                    "schema": "bewray.dev/validate/v1",
+                    "schema": "veltile.dev/validate/v1",
                     "valid": false,
                     "violations": violations.iter().map(|violation| serde_json::json!({
                         "field": violation.field_path,
@@ -60,7 +60,7 @@ fn validate(_ctx: &Ctx, file: &str, output: Option<ProjectOutput>) -> Result<i32
     };
     match output {
         Some(ProjectOutput::Json) => emit_json(&serde_json::json!({
-            "schema": "bewray.dev/validate/v1",
+            "schema": "veltile.dev/validate/v1",
             "valid": true,
             "machines": document.machines.len(),
             "violations": [],
@@ -86,7 +86,7 @@ fn json_requested(action: &ProjectAction) -> bool {
         | ProjectAction::Status { output, .. }
         | ProjectAction::Exec { output, .. } => matches!(output, Some(ProjectOutput::Json)),
         // `stats` is a document command in its default mode too: a refusal
-        // is a `bewray.dev/error/v1` document unless the sample was asked
+        // is a `veltile.dev/error/v1` document unless the sample was asked
         // for as text.
         ProjectAction::Stats { output, .. } => !matches!(output, Some(ProjectOutput::Human)),
         ProjectAction::Apply { .. }
@@ -98,7 +98,7 @@ fn json_requested(action: &ProjectAction) -> bool {
 }
 
 /// Report a failed command under the exit-code contract. A JSON request gets
-/// exactly one `bewray.dev/error/v1` document and the typed management code.
+/// exactly one `veltile.dev/error/v1` document and the typed management code.
 /// Otherwise the error travels to the single printer in `main` — except for
 /// `project exec`, whose guest statuses occupy the ordinary range: its
 /// management failures are `EXIT_MANAGEMENT`, with the typed message on

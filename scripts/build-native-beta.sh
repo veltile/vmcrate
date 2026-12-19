@@ -125,7 +125,7 @@ print("sha256:"+h.hexdigest())
 PY
 )
 cat > "$tmp/demo/bewray.yaml" <<EOF
-apiVersion: bewray.dev/v1alpha1
+apiVersion: veltile.dev/v1alpha1
 kind: Project
 machines:
   - name: smoke

@@ -66,7 +66,7 @@ impl Project {
         let file = env.tmp.join("bewray.yaml");
         fs::write(
             &file,
-            format!("apiVersion: bewray.dev/v1alpha1\nkind: Project\nmachines:\n{machines}"),
+            format!("apiVersion: veltile.dev/v1alpha1\nkind: Project\nmachines:\n{machines}"),
         )
         .unwrap();
         let owner = format!("p{:x}", Sha256::digest(file.as_os_str().as_encoded_bytes()));
@@ -327,7 +327,7 @@ fn apply_creates_runs_observes_stops_and_destroys_an_isolated_machine() {
     }
     let out = p.run(&["plan", "-o", "json"], &[]);
     let doc = document(&out);
-    assert_eq!(doc["schema"], "bewray.dev/plan/v1");
+    assert_eq!(doc["schema"], "veltile.dev/plan/v1");
     assert_eq!(doc["static"], true);
     assert_eq!(doc["profiles"], json!([PROFILE]));
     assert_eq!(
@@ -421,7 +421,7 @@ fn apply_creates_runs_observes_stops_and_destroys_an_isolated_machine() {
     }
     let out = p.run(&["status", "-o", "json"], &[]);
     let doc = document(&out);
-    assert_eq!(doc["schema"], "bewray.dev/status/v1");
+    assert_eq!(doc["schema"], "veltile.dev/status/v1");
     assert_eq!(doc["steady"], true);
     let web = &doc["machines"][0];
     assert_eq!(web["profile"], PROFILE);
@@ -473,7 +473,7 @@ fn apply_creates_runs_observes_stops_and_destroys_an_isolated_machine() {
     assert_eq!(
         document(&out),
         json!({
-            "schema": "bewray.dev/exec/v1",
+            "schema": "veltile.dev/exec/v1",
             "machine_id": "web",
             "exit": {"code": 7, "signal": null},
             "stdout": "out\n",
@@ -485,7 +485,7 @@ fn apply_creates_runs_observes_stops_and_destroys_an_isolated_machine() {
     let out = p.run(&["stats", "web"], &[]);
     assert_success(&out, "stats");
     let doc = document(&out);
-    assert_eq!(doc["schema"], "bewray.dev/stats/v1");
+    assert_eq!(doc["schema"], "veltile.dev/stats/v1");
     assert_eq!(doc["machine_id"], "web");
     assert_eq!(doc["guest"]["status"], "ok");
     assert_eq!(doc["guest"]["observation"]["status"], "ok");
@@ -904,7 +904,7 @@ fn exec_reports_management_failures_apart_from_guest_statuses() {
     // stats on an unknown machine is a refusal too, not an empty sample.
     let out = p.run(&["stats", "nobody"], &[]);
     assert_eq!(code(&out), Some(1));
-    assert_eq!(document(&out)["schema"], "bewray.dev/error/v1");
+    assert_eq!(document(&out)["schema"], "veltile.dev/error/v1");
 }
 
 /// The VM fails to start: the holder reports it, nothing runs, nothing is

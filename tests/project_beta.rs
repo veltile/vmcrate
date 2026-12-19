@@ -120,7 +120,7 @@ fn native_project_binds_runtime_previews_destroy_and_enforces_exec() {
     fs::write(bundle.join("rootfs.ext4"), b"disk").unwrap();
     let digest = canonical_bundle_digest(&bundle);
     let body = format!(
-        "apiVersion: bewray.dev/v1alpha1\nkind: Project\nmachines:\n  - name: builder\n    mode: micro\n    driver: micro\n    image: ./image\n    imageDigest: {digest}\n    policy: {{exec: {{mode: allow}}}}\n"
+        "apiVersion: veltile.dev/v1alpha1\nkind: Project\nmachines:\n  - name: builder\n    mode: micro\n    driver: micro\n    image: ./image\n    imageDigest: {digest}\n    policy: {{exec: {{mode: allow}}}}\n"
     );
     let manifest = env.tmp.join("bewray.yaml");
     fs::write(&manifest, &body).unwrap();
@@ -134,7 +134,7 @@ fn native_project_binds_runtime_previews_destroy_and_enforces_exec() {
     let planned = invoke("plan", &["-o", "json"]);
     assert_success(&planned, "read-only native plan");
     let planned_json: serde_json::Value = serde_json::from_slice(&planned.stdout).unwrap();
-    assert_eq!(planned_json["schema"], "bewray.dev/plan/v1");
+    assert_eq!(planned_json["schema"], "veltile.dev/plan/v1");
     assert_eq!(planned_json["static"], true);
     assert_eq!(planned_json["machines"][0]["machine_id"], "builder");
     assert_eq!(planned_json["machines"][0]["action"], "create");
@@ -167,7 +167,7 @@ fn native_project_binds_runtime_previews_destroy_and_enforces_exec() {
     assert_success(&status, "read-only project status");
     let status_output = String::from_utf8_lossy(&status.stdout).to_string();
     let status_json: serde_json::Value = serde_json::from_str(&status_output).unwrap();
-    assert_eq!(status_json["schema"], "bewray.dev/status/v1");
+    assert_eq!(status_json["schema"], "veltile.dev/status/v1");
     assert_eq!(status_json["steady"], true);
     assert_eq!(status_json["machines"][0]["machine_id"], "builder");
     assert_eq!(status_json["machines"][0]["phase"], "ready");

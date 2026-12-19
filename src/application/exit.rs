@@ -8,7 +8,7 @@
 //! default output mode `project exec` reports it as [`EXIT_MANAGEMENT`] so
 //! that a guest status 1–7 can never be mistaken for one of them; with
 //! `-o json` the management code is used and stdout carries the
-//! `bewray.dev/error/v1` document that disambiguates it.
+//! `veltile.dev/error/v1` document that disambiguates it.
 //!
 //! | code | meaning |
 //! |---|---|
@@ -24,7 +24,7 @@
 //! | other | `project exec` only: the guest command's own exit status |
 //!
 //! With `-o json` stdout carries exactly one document: the command's own
-//! schema on success, `bewray.dev/error/v1` otherwise.
+//! schema on success, `veltile.dev/error/v1` otherwise.
 
 use std::fmt;
 
@@ -181,7 +181,7 @@ pub(crate) fn is_deadline(error: &anyhow::Error) -> bool {
 /// The single error-document shape emitted with `-o json` instead of data.
 pub(crate) fn error_document(code: i32, message: &str) -> serde_json::Value {
     serde_json::json!({
-        "schema": "bewray.dev/error/v1",
+        "schema": "veltile.dev/error/v1",
         "error": {
             "exit_code": code,
             "kind": Failure::from_code(code)
@@ -232,7 +232,7 @@ mod tests {
     #[test]
     fn error_document_names_the_kind() {
         let document = error_document(6, "stop deadline elapsed");
-        assert_eq!(document["schema"], "bewray.dev/error/v1");
+        assert_eq!(document["schema"], "veltile.dev/error/v1");
         assert_eq!(document["error"]["kind"], "uncertain");
         assert_eq!(document["error"]["exit_code"], 6);
         assert_eq!(error_document(99, "x")["error"]["kind"], "internal");

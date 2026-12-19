@@ -27,7 +27,7 @@ impl Fixture {
         fs::create_dir(fixture.0.join("home")).unwrap();
         fs::write(
             fixture.0.join("bewray.yaml"),
-            "apiVersion: bewray.dev/v1alpha1\nkind: Project\nmachines:\n  - name: demo\n    mode: micro\n    driver: micro\n",
+            "apiVersion: veltile.dev/v1alpha1\nkind: Project\nmachines:\n  - name: demo\n    mode: micro\n    driver: micro\n",
         )
         .unwrap();
         fixture
