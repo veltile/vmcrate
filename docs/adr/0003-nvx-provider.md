@@ -1,11 +1,14 @@
 # ADR 0003: Optional NVX microVM provider
 
+Status: historical — the surface this ADR describes was removed in the release candidate (see [ADR-0015](0015-release-candidate-surface.md)).
+
 > **Superseded historical decision.** OpenVMM has been removed from vmcrate.
 > MicroVM runtime now belongs to the separate `vmicro` repository, consumed as
-> a pinned binary. Full-VM tracks are Tart (macOS), vetu (Linux), and Hyper-V
-> (Windows). The proposal below records prior research only.
+> a pinned binary (ADR-0006). The release candidate has one full-VM track,
+> Tart on macOS; `vetu` was removed and Hyper-V is not a project driver
+> (ADR-0015). The proposal below records prior research only.
 
-Status: accepted design addition; no selectable or installed NVX backend yet.
+Status at the time: accepted design addition; no selectable or installed NVX backend yet.
 
 ## Context
 

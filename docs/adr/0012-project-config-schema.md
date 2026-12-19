@@ -1,9 +1,10 @@
 # ADR 0012: Versioned project configuration schema
 
-Status: accepted; the read-only loader landed (`src/project.rs`,
-`vmcrate project validate`, schema fixtures + negative tests in
-`docs/project-schema.md`). The guarded `apply` remains future work
-(review PR 11).
+Status: accepted; the loader and the declarative lifecycle have landed
+(`src/project.rs`, `src/commands/project/lifecycle.rs`; schema fixtures and
+negative tests in `docs/project-schema.md`). The rc admits a narrower subset
+than the schema — `profile`, `ttl`, `disk_gb`, non-agent readiness, transfer/
+tty and `routes` are refused at admission (ADR-0015).
 
 ## Context
 

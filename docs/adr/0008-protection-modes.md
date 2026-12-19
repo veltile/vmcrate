@@ -1,6 +1,11 @@
 # ADR 0008: Protection modes for v1
 
 Status: accepted.
+Note (release candidate): the rc claims platform profiles (`macos/arm64
+full/tart`, `macos/arm64 micro/micro`, `linux/arm64 micro/micro`) instead of
+the named trust postures; the posture lives on as the manifest policy —
+deny by default, and the project refuses what its profile cannot enforce
+(ADR-0015).
 
 ## Context
 

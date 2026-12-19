@@ -1,6 +1,7 @@
 # ADR 0009: Observability — three distinct sources, versioned samples
 
-Status: accepted; the typed guest sample is `src/metrics.rs` + `vmcrate stats`.
+Status: accepted; the typed guest sample is `src/metrics.rs`, surfaced by
+`project stats` (in the rc the host section is reported `unsupported`).
 
 ## Context
 

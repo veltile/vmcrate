@@ -1,6 +1,8 @@
 # ADR 0004: Guarded local Compose apply
 
-Status: proposed. The plan and its confirmation check are advisory. A matching
+Status: historical — the Compose surface this ADR describes was removed in the release candidate (see [ADR-0015](0015-release-candidate-surface.md)); its guarded-apply boundary lives on in the declarative project lifecycle, not in Compose.
+
+Status at the time: proposed. The plan and its confirmation check are advisory. A matching
 plan ID does not authorize lifecycle mutations.
 
 ## Decision
