@@ -5,7 +5,8 @@
 use super::roster_table::{parse_list_state, parse_list_state_checked};
 use super::{Backend, BackendKind, RunMode};
 #[cfg(unix)]
-use crate::application::exit::{self, Failure, FailureContext as _};
+use crate::application::exit::FailureContext as _;
+use crate::application::exit::{self, Failure};
 use crate::config::Config;
 use crate::fsx::which;
 use crate::platform::GuestOs;
@@ -697,6 +698,22 @@ pub(crate) fn launch_isolated(
     }
 }
 
+/// Non-Unix hosts have no process-group detachment or kernel-verified
+/// identity, so an isolated launch cannot meet its guarantees there: the
+/// seam fails closed instead of dropping either guarantee.
+#[cfg(not(unix))]
+pub(crate) fn launch_isolated(
+    _exe: &Path,
+    _holder_config: &Path,
+    _runtime_path: &Path,
+    _log_file: &Path,
+) -> Result<ProcessIdentity> {
+    Err(exit::error(
+        Failure::Unsupported,
+        "Tart machines run on macOS/arm64 hosts only",
+    ))
+}
+
 /// Launch a project VM with Tart's default shared (NAT) networking. Used
 /// only for a machine whose manifest explicitly allows network access.
 #[cfg(unix)]
@@ -719,6 +736,19 @@ pub(crate) fn launch_shared_network(
         ])
         .arg(vm_name);
     spawn_detached(command, log_file).kind_with(Failure::Provider, || "Tart launch".to_owned())
+}
+
+/// Non-Unix counterpart: no process-group detachment, no Tart — fail closed.
+#[cfg(not(unix))]
+pub(crate) fn launch_shared_network(
+    _cfg: &Config,
+    _vm_name: &str,
+    _log_file: &Path,
+) -> Result<ProcessIdentity> {
+    Err(exit::error(
+        Failure::Unsupported,
+        "Tart machines run on macOS/arm64 hosts only",
+    ))
 }
 
 /// Ask the guest to power itself off through the guest agent. The request is
@@ -754,6 +784,16 @@ pub(crate) fn power_cut(identity: ProcessIdentity) -> Result<()> {
         return Err(std::io::Error::last_os_error()).context("cannot signal the Tart process");
     }
     Ok(())
+}
+
+/// Non-Unix counterpart: there is no verified process to signal, so a power
+/// cut is refused — it must never guess.
+#[cfg(not(unix))]
+pub(crate) fn power_cut(_identity: ProcessIdentity) -> Result<()> {
+    Err(exit::error(
+        Failure::Unsupported,
+        "Tart machines run on macOS/arm64 hosts only",
+    ))
 }
 
 /// Wait until the Tart process is gone from the kernel. `false` at the
@@ -816,6 +856,18 @@ pub(crate) fn guest_stats(
         );
     }
     crate::metrics::GuestStats::parse_ssh(&output.stdout, machine)
+}
+
+/// Non-Unix counterpart: no guest agent transport, no metrics — fail closed.
+#[cfg(not(unix))]
+pub(crate) fn guest_stats(
+    _transport: &crate::guest_transport::TartGuestTransport,
+    _machine: &str,
+) -> Result<crate::metrics::GuestStats> {
+    Err(exit::error(
+        Failure::Unsupported,
+        "Tart machines run on macOS/arm64 hosts only",
+    ))
 }
 
 /// The hidden subcommand that runs the isolated-network holder process.

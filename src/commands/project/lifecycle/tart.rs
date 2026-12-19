@@ -10,6 +10,7 @@ use super::*;
 use crate::application::exit::{Failure, FailureContext as _, fail};
 use crate::backends::tart::{self, ProcessIdentity};
 use crate::guest_transport::TartGuestTransport;
+#[cfg(unix)]
 use crate::isolated_network::{HolderConfig, read_published_identity};
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -17,7 +18,11 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 const RECORD_FILE: &str = "instance.conf";
+/// Runtime artifacts of the Unix-only launch machinery (holder config,
+/// published child identity); the names move with that seam.
+#[cfg(unix)]
 const RUNTIME_FILE: &str = "runtime.json";
+#[cfg(unix)]
 const HOLDER_FILE: &str = "holder.conf";
 const TART_LOG: &str = "tart.log";
 
@@ -96,6 +101,7 @@ fn write_record(scope: &ProjectScope, name: &str, fields: &BTreeMap<String, Stri
         .with_context(|| format!("cannot write the record of '{name}'"))
 }
 
+#[cfg(unix)]
 fn read_record(scope: &ProjectScope, name: &str) -> Result<Option<BTreeMap<String, String>>> {
     let path = slot(scope, name).join(RECORD_FILE);
     match fs::symlink_metadata(&path) {
@@ -124,6 +130,19 @@ struct Held {
     vm_name: String,
 }
 
+/// The runtime identity a record points at is published by the Unix-only
+/// holder machinery; without it no Tart lifecycle step is verifiable, so on
+/// other hosts every step that reads a record fails closed before any
+/// effect (same seam as `src/backends/tart.rs`).
+#[cfg(not(unix))]
+fn held(_scope: &ProjectScope, _name: &str, _run: &MachineRun) -> Result<Option<Held>> {
+    Err(exit::error(
+        Failure::Unsupported,
+        "Tart machines run on macOS/arm64 hosts only",
+    ))
+}
+
+#[cfg(unix)]
 fn held(scope: &ProjectScope, name: &str, run: &MachineRun) -> Result<Option<Held>> {
     let Some(fields) = read_record(scope, name)? else {
         return Ok(None);
@@ -275,6 +294,18 @@ pub(super) fn create(scope: &ProjectScope, name: &str, run: &MachineRun) -> Resu
 /// network attachment is a discard-only socket held by a dedicated holder
 /// process; the launch is refused when that holder cannot publish the child's
 /// identity. With an explicit `network: allow` the VM gets Tart's shared NAT.
+///
+/// The holder protocol, process groups and kernel identities are Unix-only,
+/// so other hosts fail closed before touching any state or provider.
+#[cfg(not(unix))]
+pub(super) fn launch(_scope: &ProjectScope, _name: &str, _run: &MachineRun) -> Result<()> {
+    Err(exit::error(
+        Failure::Unsupported,
+        "Tart machines run on macOS/arm64 hosts only",
+    ))
+}
+
+#[cfg(unix)]
 pub(super) fn launch(scope: &ProjectScope, name: &str, run: &MachineRun) -> Result<()> {
     let held = held(scope, name, run)?
         .with_context(|| format!("{name}: no Tart record; the machine was never created"))?;

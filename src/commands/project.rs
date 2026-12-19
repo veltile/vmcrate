@@ -116,6 +116,16 @@ fn report_failure(error: anyhow::Error, json: bool, exec: bool) -> Result<i32> {
     Err(error)
 }
 
+/// Non-Unix counterpart: the holder exists to serve an isolated Tart launch
+/// and cannot run without the Unix process machinery, so it fails closed.
+#[cfg(not(unix))]
+pub fn run_net_holder(_config: &Path) -> Result<i32> {
+    exit::fail(
+        Failure::Unsupported,
+        "Tart machines run on macOS/arm64 hosts only",
+    )
+}
+
 /// Entry point of the detached network holder process
 /// (`vmcrate __net-holder --config <path>`). It owns exactly one Tart child
 /// and never touches the state directory, the logs or the configuration.
