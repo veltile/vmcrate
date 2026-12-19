@@ -810,7 +810,15 @@ fn plan(
                         "'{name}' has a changed machine specification; stop and destroy before replacing it"
                     );
                 }
-                let observed = tart::observe(scope, &name, run)?;
+                // The machine already has a record, so a failed observation
+                // leaves the outcome of its earlier effects unknown: that
+                // error is Uncertain, never a pre-effect Invalid. A
+                // successful observation apply cannot act on keeps its
+                // refusal in the match below.
+                let observed = tart::observe(scope, &name, run)
+                    .kind_with(Failure::Uncertain, || {
+                        format!("{name}: apply could not observe the recorded machine")
+                    })?;
                 match (run.phase, observed) {
                     (Phase::Ready, Some("running")) if run.desired.exec != spec.exec => {
                         Action::UpdatePolicy
@@ -842,7 +850,15 @@ fn plan(
                         "'{name}' has a changed machine specification; stop and destroy before replacing it"
                     );
                 }
-                let observed = scope.observe(&name, run)?;
+                // Same as the Tart arm: the recorded machine's state could
+                // not be confirmed, so the outcome of its earlier effects
+                // is unknown (exit 6), while the refusals on a successful
+                // observation below stay Invalid.
+                let observed = scope
+                    .observe(&name, run)
+                    .kind_with(Failure::Uncertain, || {
+                        format!("{name}: apply could not observe the recorded machine")
+                    })?;
                 match (run.phase, observed.as_deref()) {
                     (Phase::Stopping, None) => {
                         bail!("'{name}' has no matching stop receipt; refusing resume")

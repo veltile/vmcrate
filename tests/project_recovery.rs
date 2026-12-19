@@ -1075,9 +1075,12 @@ print(json.dumps(dict(schema_version=2, name=spec["name"], state="process_unknow
 }
 
 /// A status record without `attempt_id` for a machine with a recorded attempt
-/// is refused everywhere, never accepted: `apply` refuses before any effect,
-/// `status` reports the refusal as an unknown binding and exits 1, and `exec`
-/// is refused as a management failure without any provider exec.
+/// is refused everywhere, never accepted: `apply` reports the unconfirmed
+/// observation as Uncertain (exit 6) before any effect — the machine already
+/// has a record whose earlier effects cannot be confirmed, so the refusal is
+/// not a pre-effect Invalid — `status` reports the refusal as an unknown
+/// binding and exits 1, and `exec` is refused as a management failure
+/// without any provider exec.
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 #[test]
 fn status_record_without_attempt_id_is_refused_never_accepted() {
@@ -1096,8 +1099,8 @@ fn status_record_without_attempt_id_is_refused_never_accepted() {
     );
     assert_eq!(
         applied.status.code(),
-        Some(1),
-        "unbound record must refuse apply before any effect: {}",
+        Some(6),
+        "unbound record must leave apply uncertain (6) before any effect: {}",
         out_str_of(&applied)
     );
     assert!(
