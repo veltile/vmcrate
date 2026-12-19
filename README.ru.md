@@ -21,15 +21,15 @@ vmcrate project <validate|plan|apply|status|exec|stats|tui|logs|stop|destroy>
 
 - **Декларируйте машины, а не скрипты.** Манифест задаёт каждой машине режим, драйвер,
   пиннированный образ, ресурсы и политику. `project apply` запускает ровно то, что
-  манифест допустил, в порядке `dependsOn` — без неявных подмен и без усыновления
-  чужих VM.
+  манифест допустил, в порядке `dependsOn` (машины, не зависящие друг от друга,
+  стартуют в порядке имён) — без неявных подмен и без усыновления чужих VM.
 - **Запрещено по умолчанию.** Машина не может ничего делать с хостом, пока манифест
   явно это не разрешит. `policy.exec: allow` — единственное, что открывает
   `project exec`; всё остальное — передача файлов на хост, TTY, гостевая сеть —
   в этом релизе запрещено или отклоняется.
-- **Типизированные результаты.** Каждая команда завершается одним из десяти
-  документированных кодов выхода и умеет печатать один версионированный JSON-документ
-  вместо текста.
+- **Типизированные результаты.** Каждая команда завершается одним из
+  документированных ниже кодов выхода и умеет печатать один версионированный
+  JSON-документ вместо текста.
 - **Статичное планирование.** `project plan` показывает, что сделает apply, не обращаясь
   к провайдеру, не пиша состояние и ничего не скачивая.
 
@@ -81,8 +81,8 @@ machines:
   - name: dev
     mode: full
     driver: tart
-    image: ghcr.io/example/bewray-ubuntu@sha256:04cbad81b6c9f7b5608c8aeecddff57a3a836601169405847dc90f9aa03d6e3f
-    imageDigest: sha256:04cbad81b6c9f7b5608c8aeecddff57a3a836601169405847dc90f9aa03d6e3f
+    image: ghcr.io/cirruslabs/ubuntu
+    imageDigest: sha256:9e9d40768b0ebc54a2f63077bfd248c69c9f9bf0246539aa3d8668f5d0b35723
     resources:
       cpu: 2
       memory_mib: 2048
@@ -90,11 +90,12 @@ machines:
       exec: { mode: allow }
 ```
 
-Ссылка на образ должна нести точный дайджест, который вы допускаете. `project apply`
-ничего не скачивает: сначала сами положите образ в локальный кеш Tart.
+Имя репозитория не несёт тега; пин — поле `imageDigest`, и это должен быть дайджест,
+который вы реально допускаете. `project apply` ничего не скачивает: сначала сами
+положите пиннированную ссылку в локальный кеш Tart.
 
 ```bash
-tart pull ghcr.io/example/bewray-ubuntu@sha256:04cbad81b6c9f7b5608c8aeecddff57a3a836601169405847dc90f9aa03d6e3f
+tart pull ghcr.io/cirruslabs/ubuntu@sha256:9e9d40768b0ebc54a2f63077bfd248c69c9f9bf0246539aa3d8668f5d0b35723
 ```
 
 Затем запустите проект:
@@ -142,7 +143,13 @@ vmcrate project apply -f bewray.yaml
 vmcrate project exec -f bewray.yaml sandbox -- /path/to/program
 ```
 
-У микромашины нет сетевого устройства; `network: { mode: allow }` для неё отклоняется.
+`imageDigest` в этом примере — иллюстрация; замените его дайджестом того бандла,
+который вы реально запускаете. У vmcrate нет команды, вычисляющей дайджест бандла:
+микробандлы публикуются content-addressed средствами vmicro
+(`vmicro image add` / `vmicro image resolve`, см.
+[контракт vmicro](docs/micro/contract.md)), поэтому берите дайджест у производителя
+бандла или из записи о его публикации. У микромашины нет сетевого устройства;
+`network: { mode: allow }` для неё отклоняется.
 
 ## Команды
 
@@ -150,7 +157,7 @@ vmcrate project exec -f bewray.yaml sandbox -- /path/to/program
 |---|---|
 | `vmcrate project validate FILE` | Проверить манифест по схеме; без провайдера и без записи состояния. |
 | `vmcrate project plan` | Показать действия, которые выполнил бы локальный apply. Статичен по контракту. |
-| `vmcrate project apply` | Запустить допущенные машины в порядке `dependsOn`. |
+| `vmcrate project apply` | Запустить допущенные машины в порядке `dependsOn`; машины, не зависящие друг от друга, стартуют в порядке имён. |
 | `vmcrate project status` | Наблюдаемое состояние машин проекта. |
 | `vmcrate project exec MACHINE -- ARGV…` | Выполнить argv внутри допущенного гостя. Без shell-интерполяции. |
 | `vmcrate project stats MACHINE` | Метрики гостевого агента одной машины. |
@@ -162,15 +169,17 @@ vmcrate project exec -f bewray.yaml sandbox -- /path/to/program
 `plan`, `apply`, `status`, `exec`, `stats`, `tui`, `logs`, `stop` и `destroy` принимают
 `-f FILE` (по умолчанию `bewray.yaml`). `exec` принимает `--timeout N` (секунды, 1–300,
 по умолчанию 30) перед `--`. Глобальные флаги: `-v`/`-vv` поднимают уровень логов
-на stderr, `-q` заглушает их. Каждая читающая команда принимает также `-o human`
-(явный текст) или `-o json`.
+на stderr, `-q` заглушает их. `validate`, `plan`, `status`, `exec` и `stats` принимают
+`-o human` (явный текст) или `-o json`; `apply`, `stop`, `destroy`, `logs` и `tui`
+не принимают `-o`.
 
 ## Вывод: строки или один JSON-документ
 
 Без `-o json` команды печатают для терминала строки с табуляцией: `plan` — строки
-`машина<TAB>действие`, `status` — `машина<TAB>runtime<TAB>фаза`, `stats` — строки
-`имя<TAB>значение`, `validate` — одну строку-вердикт или по строке
-`поле: код (слой)` на нарушение.
+`машина<TAB>действие`, `status` — `машина<TAB>runtime<TAB>фаза`, `validate` — одну
+строку-вердикт или по строке `поле: код (слой)` на нарушение. Исключение — `stats`:
+по умолчанию он печатает тот же JSON-документ `bewray.dev/stats/v1`, что и с `-o json`;
+только `-o human` выводит выборку строками `имя<TAB>значение`.
 
 С `-o json` на stdout попадает ровно один версионированный документ:
 
@@ -181,7 +190,7 @@ vmcrate project exec -f bewray.yaml sandbox -- /path/to/program
 | `bewray.dev/status/v1` | `status -o json` |
 | `bewray.dev/exec/v1` | `exec -o json` |
 | `bewray.dev/stats/v1` | `stats` (по умолчанию и с `-o json`) |
-| `bewray.dev/error/v1` | любая команда, упавшая с `-o json` |
+| `bewray.dev/error/v1` | любая команда, падающая под `-o json`, и `stats` всегда, когда его вывод не `human` (включая режим по умолчанию) |
 
 ## Коды выхода
 

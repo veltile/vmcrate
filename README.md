@@ -21,12 +21,13 @@ and Hyper-V drivers were removed; release history lives in Git.
 
 - **Declare machines, not scripts.** The manifest names each machine's mode, driver,
   pinned image, resources and policy. `project apply` starts exactly what the manifest
-  admits, in `dependsOn` order — no implicit replacement, no adoption of foreign VMs.
+  admits, in `dependsOn` order (machines that do not depend on each other start in
+  name order) — no implicit replacement, no adoption of foreign VMs.
 - **Deny by default.** A machine can do nothing to the host unless the manifest grants
   it. `policy.exec: allow` is what enables `project exec`; everything else — host
   transfer, TTY, guest networking — is denied or refused by this release.
-- **Typed results.** Every command exits with one of ten documented codes and can print
-  one versioned JSON document instead of text.
+- **Typed results.** Every command exits with one of the documented codes below and can
+  print one versioned JSON document instead of text.
 - **Static planning.** `project plan` shows what an apply would do without contacting
   a provider, writing state, or downloading anything.
 
@@ -76,8 +77,8 @@ machines:
   - name: dev
     mode: full
     driver: tart
-    image: ghcr.io/example/bewray-ubuntu@sha256:04cbad81b6c9f7b5608c8aeecddff57a3a836601169405847dc90f9aa03d6e3f
-    imageDigest: sha256:04cbad81b6c9f7b5608c8aeecddff57a3a836601169405847dc90f9aa03d6e3f
+    image: ghcr.io/cirruslabs/ubuntu
+    imageDigest: sha256:9e9d40768b0ebc54a2f63077bfd248c69c9f9bf0246539aa3d8668f5d0b35723
     resources:
       cpu: 2
       memory_mib: 2048
@@ -85,11 +86,12 @@ machines:
       exec: { mode: allow }
 ```
 
-The image reference must carry the exact digest you admit. `project apply` never
-downloads: pull the image into the local Tart cache yourself first.
+The repository name carries no tag; the `imageDigest` is the pin, and it must be the
+digest you actually admit. `project apply` never downloads: pull the pinned
+reference into the local Tart cache yourself first.
 
 ```bash
-tart pull ghcr.io/example/bewray-ubuntu@sha256:04cbad81b6c9f7b5608c8aeecddff57a3a836601169405847dc90f9aa03d6e3f
+tart pull ghcr.io/cirruslabs/ubuntu@sha256:9e9d40768b0ebc54a2f63077bfd248c69c9f9bf0246539aa3d8668f5d0b35723
 ```
 
 Then run the project:
@@ -136,7 +138,13 @@ vmcrate project apply -f bewray.yaml
 vmcrate project exec -f bewray.yaml sandbox -- /path/to/program
 ```
 
-A micro machine has no network device; `network: { mode: allow }` is refused for it.
+The `imageDigest` in this example is an illustration — replace it with the digest of
+the bundle you actually run. There is no vmcrate command that computes a bundle
+digest: micro bundles are published content-addressed by the vmicro tooling
+(`vmicro image add` / `vmicro image resolve`, see the
+[vmicro contract](docs/micro/contract.md)), so take the digest from the bundle's
+producer or publishing record. A micro machine has no network device;
+`network: { mode: allow }` is refused for it.
 
 ## Commands
 
@@ -144,7 +152,7 @@ A micro machine has no network device; `network: { mode: allow }` is refused for
 |---|---|
 | `vmcrate project validate FILE` | Check the manifest against the schema; no provider, no state. |
 | `vmcrate project plan` | Show the actions a local apply would take. Static by contract. |
-| `vmcrate project apply` | Start the admitted machines in `dependsOn` order. |
+| `vmcrate project apply` | Start the admitted machines in `dependsOn` order; machines that do not depend on each other start in name order. |
 | `vmcrate project status` | Observed state of the project's machines. |
 | `vmcrate project exec MACHINE -- ARGV…` | Run argv inside an admitted guest. No shell interpolation. |
 | `vmcrate project stats MACHINE` | Guest-agent metrics for one machine. |
@@ -156,14 +164,17 @@ A micro machine has no network device; `network: { mode: allow }` is refused for
 `plan`, `apply`, `status`, `exec`, `stats`, `tui`, `logs`, `stop` and `destroy` take
 `-f FILE` (default `bewray.yaml`). `exec` takes `--timeout N` (seconds, 1–300, default
 30) before `--`. Global flags: `-v`/`-vv` raise stderr log levels, `-q` silences them.
-Every read-only command also accepts `-o human` (explicit text) or `-o json`.
+`validate`, `plan`, `status`, `exec` and `stats` accept `-o human` (explicit text) or
+`-o json`; `apply`, `stop`, `destroy`, `logs` and `tui` take no `-o`.
 
 ## Output: rows or one JSON document
 
 Without `-o json`, commands print tab-separated rows for a terminal: `plan` prints
-`machine<TAB>action` rows, `status` prints `machine<TAB>runtime<TAB>phase` rows,
-`stats` prints `name<TAB>value` lines, `validate` prints one verdict line or one
-`field: code (layer)` line per violation.
+`machine<TAB>action` rows, `status` prints `machine<TAB>runtime<TAB>phase` rows, and
+`validate` prints one verdict line or one `field: code (layer)` line per violation.
+`stats` is the exception: it prints the `bewray.dev/stats/v1` JSON document by
+default, exactly as with `-o json`; only `-o human` renders the sample as
+`name<TAB>value` lines.
 
 With `-o json`, stdout carries exactly one versioned document:
 
@@ -174,7 +185,7 @@ With `-o json`, stdout carries exactly one versioned document:
 | `bewray.dev/status/v1` | `status -o json` |
 | `bewray.dev/exec/v1` | `exec -o json` |
 | `bewray.dev/stats/v1` | `stats` (default and `-o json`) |
-| `bewray.dev/error/v1` | any command that fails with `-o json` |
+| `bewray.dev/error/v1` | any command that fails under `-o json`, and `stats` whenever its output is not `human` (default included) |
 
 ## Exit codes
 
