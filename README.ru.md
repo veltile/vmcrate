@@ -233,23 +233,28 @@ vmcrate project exec -f bewray.yaml sandbox -- /path/to/program
 
 | Профиль | Свидетельства |
 |---|---|
-| `macos/arm64 full/tart` | офлайн end-to-end тест с ФЕЙКОВЫМ tart (`tests/project_tart.rs`); живой прогон через `vmcrate project` на реальной VM: НЕ проверено в этом кандидате |
-| `macos/arm64 micro/micro` | только офлайн-тесты с ФЕЙКОВЫМ vmicro; живой прогон: НЕ проверено |
+| `macos/arm64 full/tart` | живой прогон 2026-12-19: **PASS** на macOS 27.0 / Apple M3 Max (без вложенности) с vmcrate `dbc9e7e` + vmicro `391b320` — свежий nonce по гостевому каналу, коды выхода `exec`, `stats`, `stop`, `stop --force`, `destroy`; плюс офлайн end-to-end тест с ФЕЙКОВЫМ tart (`tests/project_tart.rs`) |
+| `macos/arm64 micro/micro` | живой прогон 2026-12-19, та же пара и тот же хост (Apple Virtualization): `apply`, `status`, `exec`, `stats`, `stop`, `destroy` прошли; маркер-nonce **не проверен** — единственный опробованный гостевой образ, демо-образ только с агентом, не имеет shell; плюс офлайн-тесты с ФЕЙКОВЫМ vmicro |
 | `linux/arm64 micro/micro` | только кросс-компиляция, никогда не исполнялось; живой прогон: НЕ проверено |
 | Хосты Windows и x86-64 | не заявлены этим кандидатом |
 
-Ни одна проверка в этом кандидате пока не живая. Читайте метки точно:
+Один профиль имеет полный живой PASS, один — частичный, один — ничего. Читайте метки точно:
 [матрица поддержки](docs/support-matrix.md), [E2E-рецепт](docs/e2e.md) и
-[черновик заметок о релизе](docs/releases/0.1.0-rc.1.md).
+[заметки о релизе](docs/releases/0.1.0-rc.1.md).
 
 ## Разработка
 
 ```bash
+set -o pipefail
 cargo fmt --all -- --check
 cargo clippy --workspace --locked --all-targets --all-features -- -D warnings
-cargo test --workspace --locked --all-targets
+cargo test --workspace --locked --all-targets --no-fail-fast 2>&1 | tee test-log.txt
+python3 -I scripts/check-test-inventory.py tests/inventory.txt < test-log.txt
+cargo check --locked --all-targets --target x86_64-pc-windows-msvc
 python3 -I scripts/check-docs.py
 ```
+
+Это гейт CI строка в строку; каждая строка объяснена в [CONTRIBUTING.md](CONTRIBUTING.md).
 
 Тесты используют фиктивные бинарники провайдеров и временные каталоги состояния;
 ни один тест не запускает настоящую VM. SBOM и отчёты о сторонних лицензиях

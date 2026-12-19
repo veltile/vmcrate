@@ -6,13 +6,19 @@
 
 use super::exit::{Failure, error};
 
-/// How the guest process ended.
+/// How the guest command ended, as the runtime reported it to the host.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum GuestExit {
-    /// The guest process exited with a status; a runtime only reports
-    /// `0..=125`, so anything else is a management failure.
+    /// The guest command's own exit status, passed on by the runtime.
+    /// `vmicro` keeps `126..=130` for its own failures, and those are typed
+    /// before this value is built. Tart has no such contract: whatever its
+    /// `tart exec` child exited with arrives here, including the
+    /// `128 + signal` of a guest process that was killed by a signal
+    /// (observed live: 143 for SIGTERM).
     Code(i32),
-    /// The guest process was terminated by a signal.
+    /// The runtime's own exec process on the host died from a signal, so the
+    /// guest command's outcome is unknown. A signalled guest process is never
+    /// reported this way — that arrives as [`Self::Code`].
     Signal(i32),
 }
 

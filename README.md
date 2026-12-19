@@ -227,23 +227,28 @@ fields `profile`, `ttl` and `disk_gb` are refused by this release, as are `route
 
 | Profile | Evidence |
 |---|---|
-| `macos/arm64 full/tart` | offline end-to-end test with a FAKE tart (`tests/project_tart.rs`); live run through `vmcrate project` on a real VM: NOT verified in this candidate |
-| `macos/arm64 micro/micro` | offline tests with a FAKE vmicro only; live: NOT verified |
+| `macos/arm64 full/tart` | live-run 2026-12-19: **PASS** on macOS 27.0 / Apple M3 Max (bare metal) with vmcrate `dbc9e7e` + vmicro `391b320` — a fresh nonce over the guest channel, `exec` statuses, `stats`, `stop`, `stop --force`, `destroy`; plus the offline end-to-end test with a FAKE tart (`tests/project_tart.rs`) |
+| `macos/arm64 micro/micro` | live-run 2026-12-19, same pair and host (Apple Virtualization): `apply`, `status`, `exec`, `stats`, `stop`, `destroy` passed; the nonce marker is **not verified** — the only guest bundle tried is the agent-only demo image, which has no shell; plus offline tests with a FAKE vmicro |
 | `linux/arm64 micro/micro` | cross-compiled only, never executed; live: NOT verified |
 | Windows and x86-64 hosts | not claimed by this candidate |
 
-Nothing in this candidate is live-verified yet. Read the labels precisely:
-[support matrix](docs/support-matrix.md), [E2E recipe](docs/e2e.md), and the
-[release notes draft](docs/releases/0.1.0-rc.1.md).
+One profile carries a full live PASS, one a partial one, and one none. Read the labels
+precisely: [support matrix](docs/support-matrix.md), [E2E recipe](docs/e2e.md), and the
+[release notes](docs/releases/0.1.0-rc.1.md).
 
 ## Development
 
 ```bash
+set -o pipefail
 cargo fmt --all -- --check
 cargo clippy --workspace --locked --all-targets --all-features -- -D warnings
-cargo test --workspace --locked --all-targets
+cargo test --workspace --locked --all-targets --no-fail-fast 2>&1 | tee test-log.txt
+python3 -I scripts/check-test-inventory.py tests/inventory.txt < test-log.txt
+cargo check --locked --all-targets --target x86_64-pc-windows-msvc
 python3 -I scripts/check-docs.py
 ```
+
+This is the CI gate, lane for lane; [CONTRIBUTING.md](CONTRIBUTING.md) explains each line.
 
 The test suite uses fake provider binaries and temporary state directories only; no
 test starts a real VM. SBOM and third-party licence reports are generated offline by

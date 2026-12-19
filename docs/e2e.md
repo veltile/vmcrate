@@ -1,8 +1,10 @@
 # End-to-end verification recipe — 0.1.0-rc.1
 
-One recipe for a verifier performing the live runs that this candidate still lacks.
-It produces the evidence a profile needs to move from "NOT verified" to a
-live-run-date in the [support matrix](support-matrix.md).
+One recipe for a verifier performing live runs. The recorded run of 2026-12-19 covered
+`macos/arm64 full/tart` and the lifecycle of `macos/arm64 micro/micro`; a verifier repeats
+the recipe to reproduce those results or to extend the evidence (the microVM nonce marker,
+`linux/arm64 micro/micro`). It produces the evidence a profile needs to carry a live-run
+label in the [support matrix](support-matrix.md).
 
 ## Safety rules — read first
 
@@ -20,6 +22,10 @@ live-run-date in the [support matrix](support-matrix.md).
   `--confirm` are never used to make a red run green.
 - Use fresh state per attempt: a separate `VMCRATE_STATE_DIR` per run, a fresh nonce
   per attempt, disposable VMs only.
+- Keep `VMCRATE_STATE_DIR` short when a `micro` machine is in the manifest — 56 bytes at
+  most. Its control socket is `<state>/p/<owner>/micro/<vm>/rpc.sock`, an AF_UNIX path is
+  capped at 104 bytes, and a longer path is refused before any effect with "project socket
+  path is too long; choose a shorter VMCRATE_STATE_DIR".
 
 ## Preconditions
 
@@ -105,7 +111,7 @@ vmcrate project destroy -f bewray.yaml --confirm  # removes the stopped disks
 
 ## Evidence to record
 
-A PASS is only a live-run-date when the record is complete. Save one file per attempt:
+A PASS carries a live-run label only when the record is complete. Save one file per attempt:
 
 - revision pair: `vmcrate --version` and `vmicro --version` output;
 - artefact hashes: SHA-256 of the vmcrate binary, the vmicro binary and the image
@@ -118,5 +124,5 @@ A PASS is only a live-run-date when the record is complete. Save one file per at
 - the redacted receipt of the final stop/destroy as recorded by the project state, plus
   the `status` rows showing stopped machines.
 
-Store the record next to the release notes draft (`docs/releases/0.1.0-rc.1.md`) in
+Store the record next to the release notes (`docs/releases/0.1.0-rc.1.md`) in
 the release feed; the lead folds PASS records into the support matrix.

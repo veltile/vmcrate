@@ -7,8 +7,8 @@ user-facing behaviour — quickstarts, manifest guide, troubleshooting — read
 for the claimed profiles and their evidence, [docs/support-matrix.md](docs/support-matrix.md).
 The decision record for this surface is
 [ADR-0015](docs/adr/0015-release-candidate-surface.md); how to build, test and
-contribute is [CONTRIBUTING.md](CONTRIBUTING.md). Nothing in this tree is
-live-verified: the evidence labels of the support matrix are authoritative.
+contribute is [CONTRIBUTING.md](CONTRIBUTING.md). What is live-verified is recorded per
+profile in the support matrix; its evidence labels are authoritative.
 
 ## 1. The one surface
 
@@ -102,7 +102,7 @@ module doc).
   status probe, the spawn and the child wait; the runtime's reserved statuses
   126..=130 map to typed failures
   ([src/commands/remote.rs:30-56](src/commands/remote.rs),
-  [src/application/exec.rs:44-86](src/application/exec.rs) `reserved_failure`).
+  [src/application/exec.rs:50-92](src/application/exec.rs) `reserved_failure`).
 
 ## 3. The contract layer — `src/application/`
 
@@ -144,11 +144,14 @@ Frontend-neutral modules shared by the CLI and the TUI
   (reserved), unset axes, and any guest target other than linux/arm64
   ([src/application/profile.rs:132-205](src/application/profile.rs)).
 - **[exec.rs](src/application/exec.rs)** — one result type for `project exec`:
-  `GuestExit` is the guest's own status (code, or `128 + signal`), management
-  failures are separate; statuses `126..=130` are the runtime's reserved range
-  and are mapped to named failures
-  ([src/application/exec.rs:11-32](src/application/exec.rs),
-  [44-86](src/application/exec.rs)).
+  `GuestExit` is the status the runtime passed on — the guest's code, or `128 + signal`
+  for a guest process killed by a signal (observed live with Tart: code 143 for SIGTERM);
+  `Signal` is reserved for a runtime exec process that itself died from a signal.
+  Management failures are separate. `vmicro` reserves `126..=130` for its own failures and
+  those are mapped to named failures; the Tart driver passes its `tart exec` child's status
+  through unreserved
+  ([src/application/exec.rs:10-23](src/application/exec.rs),
+  [50-92](src/application/exec.rs)).
 - **[project.rs](src/application/project.rs)** — the read-only query port and
   frontend-neutral observation DTOs: `ProjectScopeKey`, `MachineKey`, `RunKey`,
   the `Binding` verdicts (`Verified` / `Missing` / `Invalid` / `Unknown`), the

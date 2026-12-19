@@ -104,7 +104,7 @@ src/main.rs            — тонкий бинарник: разбор, дисп
 - [src/commands/remote.rs](src/commands/remote.rs) — `project exec` micro-ветки:
   один монотонный `Deadline` на всю команду, зарезервированные коды 126–130
   отображаются в именованные отказы
-  ([30-56](src/commands/remote.rs), [src/application/exec.rs:44-86](src/application/exec.rs)).
+  ([30-56](src/commands/remote.rs), [src/application/exec.rs:50-92](src/application/exec.rs)).
 
 ### Контрактный слой `src/application/`
 
@@ -366,7 +366,7 @@ python3 -I scripts/check-docs.py
 
 - **Fail closed.** Неопределённость — это отказ, а не «как получится».
   Метки свидетельств точны: `implemented (shim-tested)`, `offline-fake`,
-  `live-run-date`; шим-тест никогда не живое доказательство
+  `live-run-<дата>`; шим-тест никогда не живое доказательство
   ([docs/support-matrix.md](docs/support-matrix.md)).
 - **Строгие структуры.** Всё, что разбирается из файлов/JSON, объявляет
   `deny_unknown_fields` и отказывает незнакомые ключи: реестр проекта

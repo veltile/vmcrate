@@ -164,10 +164,11 @@ against earlier builds must update `apiVersion`. Accepted before the first
 release; the product identifiers (`bewray.yaml`, the `bewray-p…` VM prefix,
 the `BEWRAY_*`/`BWRAY_*` variables) do not change.
 
-**Costs accepted.** No live run of any profile exists yet — the support matrix
-states this verbatim for all three profiles; the release notes carry the same
-warning. Nothing in this ADR is live-verified; the evidence labels of
-[../support-matrix.md](../support-matrix.md) are authoritative.
+**Costs accepted.** When this ADR was written, no profile had a live run. The recorded
+run of 2026-12-19 gave `macos/arm64 full/tart` a full PASS and `macos/arm64 micro/micro`
+a lifecycle-only PASS (its nonce marker was skipped: no guest bundle with a shell was
+available); `linux/arm64 micro/micro` has none. The evidence labels of
+[../support-matrix.md](../support-matrix.md) are authoritative and say so per profile.
 
 ## Removal list
 
