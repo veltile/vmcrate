@@ -1,4 +1,11 @@
 exit: 1
 stdout:
+{
+  "error": {
+    "exit_code": 1,
+    "kind": "invalid",
+    "message": "ghost: machine is not admitted in this project"
+  },
+  "schema": "bewray.dev/error/v1"
+}
 stderr:
-ERROR: ghost: machine is not admitted in this project
