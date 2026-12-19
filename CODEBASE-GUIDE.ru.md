@@ -83,12 +83,12 @@ src/main.rs            — тонкий бинарник: разбор, дисп
 - [src/commands/project/lifecycle.rs](src/commands/project/lifecycle.rs) —
   декларативный жизненный цикл: допуск машины (`decide_machine`,
   [551](src/commands/project/lifecycle.rs)), статичный план
-  (`static_plan`, [2081](src/commands/project/lifecycle.rs)), apply/stop/destroy
-  ([1022](src/commands/project/lifecycle.rs), [1406](src/commands/project/lifecycle.rs),
-  [1523](src/commands/project/lifecycle.rs)), наблюдение и status
-  ([1762](src/commands/project/lifecycle.rs)), exec/stats/logs
-  ([1875](src/commands/project/lifecycle.rs), [1910](src/commands/project/lifecycle.rs),
-  [1963](src/commands/project/lifecycle.rs)).
+  (`static_plan`, [2088](src/commands/project/lifecycle.rs)), apply/stop/destroy
+  ([1029](src/commands/project/lifecycle.rs), [1413](src/commands/project/lifecycle.rs),
+  [1530](src/commands/project/lifecycle.rs)), наблюдение и status
+  ([1769](src/commands/project/lifecycle.rs)), exec/stats/logs
+  ([1882](src/commands/project/lifecycle.rs), [1917](src/commands/project/lifecycle.rs),
+  [1970](src/commands/project/lifecycle.rs)).
 - [src/commands/project/lifecycle/tart.rs](src/commands/project/lifecycle/tart.rs) —
   ветка полного профиля: собственная запись машины `instance.conf`,
   производное имя в реестре Tart, идентичность процесса в ядре, бюджеты фаз
@@ -102,11 +102,11 @@ src/main.rs            — тонкий бинарник: разбор, дисп
   `project tui -f <манифест>` ([src/commands/tui.rs:320-325](src/commands/tui.rs)).
   Превью реестра рисуется до любых обращений к провайдеру, число проб и
   размер чтения ограничены
-  ([src/commands/project/lifecycle.rs:2211-2252](src/commands/project/lifecycle.rs)).
+  ([src/commands/project/lifecycle.rs:2218-2259](src/commands/project/lifecycle.rs)).
 - [src/commands/remote.rs](src/commands/remote.rs) — `project exec` micro-ветки:
   один монотонный `Deadline` на всю команду, зарезервированные коды 126–130
   отображаются в именованные отказы
-  ([30-56](src/commands/remote.rs), [src/application/exec.rs:50-92](src/application/exec.rs)).
+  ([30-56](src/commands/remote.rs), [src/application/exec.rs:53-95](src/application/exec.rs)).
 
 ### Контрактный слой `src/application/`
 
@@ -274,7 +274,7 @@ closed), [src/platform.rs](src/platform.rs), [src/i18n.rs](src/i18n.rs)
    станет текстом `--help`.
 2. Развилка в `commands::project::dispatch`
    ([src/commands/project.rs:148-159](src/commands/project.rs)) и в
-   `lifecycle::run` ([src/commands/project/lifecycle.rs:1989](src/commands/project/lifecycle.rs)).
+   `lifecycle::run` ([src/commands/project/lifecycle.rs:1996](src/commands/project/lifecycle.rs)).
 3. Решить, участвует ли действие в `-o json` (`json_requested`,
    [src/commands/project.rs:82-95](src/commands/project.rs)); если да — один
    версионированный документ и `veltile.dev/error/v1` при неудаче.
@@ -286,10 +286,10 @@ closed), [src/platform.rs](src/platform.rs), [src/i18n.rs](src/i18n.rs)
 Документы собираются на месте через `serde_json::json!`: validate
 ([src/commands/project.rs:28-36](src/commands/project.rs),
 [62-67](src/commands/project.rs)), plan
-([src/commands/project/lifecycle.rs:1663-1675](src/commands/project/lifecycle.rs)),
+([src/commands/project/lifecycle.rs:1670-1682](src/commands/project/lifecycle.rs)),
 status ([src/commands/project/format.rs:70-101](src/commands/project/format.rs)),
-exec ([src/commands/project/lifecycle.rs:1887-1896](src/commands/project/lifecycle.rs)),
-stats ([1946-1951](src/commands/project/lifecycle.rs)), ошибка
+exec ([src/commands/project/lifecycle.rs:1894-1903](src/commands/project/lifecycle.rs)),
+stats ([1953-1958](src/commands/project/lifecycle.rs)), ошибка
 ([src/application/exit.rs:182-192](src/application/exit.rs)).
 Правила: поле не раскрывает хост-пути, значения секретов или «сырые»
 структуры; обнови золотой тест/снапшот; потребители документов описаны в
@@ -438,7 +438,7 @@ python3 -I scripts/check-docs.py
 5. **Ограниченные операции как идиома**: дедлайны передаются параметром и не
    продлеваются (`ProbeBudget`, `Deadline`, `wait_for_starting_guest` —
    «отложенный ответ не перезапускает бюджет»,
-   [src/commands/project/lifecycle.rs:929-989](src/commands/project/lifecycle.rs)).
+   [src/commands/project/lifecycle.rs:936-996](src/commands/project/lifecycle.rs)).
 
 Удачной прогулки. Почти у каждого файла есть `//!`-комментарий в первой
 строке — compiler и `cargo doc` покажут их разом.

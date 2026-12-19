@@ -67,17 +67,17 @@ module doc).
 - **[src/commands/project/lifecycle.rs](src/commands/project/lifecycle.rs)** —
   the declarative lifecycle: admission
   (`decide_machine`, [src/commands/project/lifecycle.rs:551](src/commands/project/lifecycle.rs)),
-  the static plan (`static_plan`, [src/commands/project/lifecycle.rs:2081](src/commands/project/lifecycle.rs)),
+  the static plan (`static_plan`, [src/commands/project/lifecycle.rs:2088](src/commands/project/lifecycle.rs)),
   apply/stop/destroy
-  ([src/commands/project/lifecycle.rs:1022](src/commands/project/lifecycle.rs),
-  [1406](src/commands/project/lifecycle.rs),
-  [1523](src/commands/project/lifecycle.rs)),
+  ([src/commands/project/lifecycle.rs:1029](src/commands/project/lifecycle.rs),
+  [1413](src/commands/project/lifecycle.rs),
+  [1530](src/commands/project/lifecycle.rs)),
   observation and status
-  ([src/commands/project/lifecycle.rs:1762](src/commands/project/lifecycle.rs)),
+  ([src/commands/project/lifecycle.rs:1769](src/commands/project/lifecycle.rs)),
   exec/stats/logs
-  ([src/commands/project/lifecycle.rs:1875](src/commands/project/lifecycle.rs),
-  [1910](src/commands/project/lifecycle.rs),
-  [1963](src/commands/project/lifecycle.rs)).
+  ([src/commands/project/lifecycle.rs:1882](src/commands/project/lifecycle.rs),
+  [1917](src/commands/project/lifecycle.rs),
+  [1970](src/commands/project/lifecycle.rs)).
 - **[src/commands/project/lifecycle/tart.rs](src/commands/project/lifecycle/tart.rs)** —
   the `macos/arm64 full/tart` branch: the vmcrate-owned record
   (`instance.conf`), the derived Tart registry name, the kernel identity, and
@@ -95,14 +95,14 @@ module doc).
   registry preview is emitted before any provider work, probes are bounded by
   a shared budget and a 64-row cap, and the registry read is limited to 2 MiB
   with no lock taken
-  ([src/commands/project/lifecycle.rs:2211-2252](src/commands/project/lifecycle.rs),
-  `tui_report` at [2256](src/commands/project/lifecycle.rs)).
+  ([src/commands/project/lifecycle.rs:2218-2259](src/commands/project/lifecycle.rs),
+  `tui_report` at [2263](src/commands/project/lifecycle.rs)).
 - **[src/commands/remote.rs](src/commands/remote.rs)** — `project exec` for the
   microVM profiles: one monotonic `Deadline` computed at entry covers the
   status probe, the spawn and the child wait; the runtime's reserved statuses
   126..=130 map to typed failures
   ([src/commands/remote.rs:30-56](src/commands/remote.rs),
-  [src/application/exec.rs:50-92](src/application/exec.rs) `reserved_failure`).
+  [src/application/exec.rs:53-95](src/application/exec.rs) `reserved_failure`).
 
 ## 3. The contract layer — `src/application/`
 
@@ -151,7 +151,7 @@ Frontend-neutral modules shared by the CLI and the TUI
   those are mapped to named failures; the Tart driver passes its `tart exec` child's status
   through unreserved
   ([src/application/exec.rs:10-23](src/application/exec.rs),
-  [50-92](src/application/exec.rs)).
+  [53-95](src/application/exec.rs)).
 - **[project.rs](src/application/project.rs)** — the read-only query port and
   frontend-neutral observation DTOs: `ProjectScopeKey`, `MachineKey`, `RunKey`,
   the `Binding` verdicts (`Verified` / `Missing` / `Invalid` / `Unknown`), the
@@ -396,7 +396,7 @@ directory names
   and the audit trail; every written line passes the redaction filter.
 - [src/secrets.rs](src/secrets.rs) — the process-wide redaction registry used
   by the project log tail
-  ([src/commands/project/lifecycle.rs:1976](src/commands/project/lifecycle.rs)).
+  ([src/commands/project/lifecycle.rs:1983](src/commands/project/lifecycle.rs)).
   The legacy host-side secret store is gone; production writers return with
   the first module that produces secrets again
   ([src/secrets.rs:1-11](src/secrets.rs)).
@@ -457,14 +457,14 @@ Each of these is a decision, not a gap — see
 | I9 | Records without a valid attempt binding are refused, not converted; a foreign binding is never adopted | [src/commands/project/lifecycle.rs:428-439](src/commands/project/lifecycle.rs), [src/commands/project/lifecycle/tart.rs:146-172](src/commands/project/lifecycle/tart.rs) | [tests/project_recovery.rs:288](tests/project_recovery.rs), [392](tests/project_recovery.rs) |
 | I10 | A Tart machine is the kernel identity of its `tart run` process; kernel/provider disagreement is an error | [src/backends/tart.rs:377-444](src/backends/tart.rs), [src/commands/project/lifecycle/tart.rs:187-218](src/commands/project/lifecycle/tart.rs) | the offline lifecycle suites [tests/cli.rs](tests/cli.rs), [tests/project_recovery.rs](tests/project_recovery.rs) (the fake `tart run` is a real process whose kernel identity appears and disappears) |
 | I11 | Every provider call is bounded (30 s query / 120 s mutation) and killed with its process group | [src/backends/mod.rs:233-237](src/backends/mod.rs), [263-378](src/backends/mod.rs) | `run_bounded` deadlines in the same unit; harness asserts argv/logs in [tests/common/mod.rs:39-125](tests/common/mod.rs) |
-| I12 | Read-only commands contact no provider and write nothing | [src/commands/project.rs:3-7](src/commands/project.rs), [src/commands/project/lifecycle.rs:1649-1654](src/commands/project/lifecycle.rs) | [tests/project_cli_ux.rs:236](tests/project_cli_ux.rs), [tests/project_admission_fence.rs:201](tests/project_admission_fence.rs) |
-| I13 | Admission of the whole mutable set happens before the first effect, under the project lock | [src/commands/project/lifecycle.rs:1022-1031](src/commands/project/lifecycle.rs) (apply), [1406-1451](src/commands/project/lifecycle.rs) (stop), [1523-1537](src/commands/project/lifecycle.rs) (destroy) | [tests/project_admission_fence.rs:120](tests/project_admission_fence.rs), [201](tests/project_admission_fence.rs), [338](tests/project_admission_fence.rs) |
+| I12 | Read-only commands contact no provider and write nothing | [src/commands/project.rs:3-7](src/commands/project.rs), [src/commands/project/lifecycle.rs:1656-1661](src/commands/project/lifecycle.rs) | [tests/project_cli_ux.rs:236](tests/project_cli_ux.rs), [tests/project_admission_fence.rs:201](tests/project_admission_fence.rs) |
+| I13 | Admission of the whole mutable set happens before the first effect, under the project lock | [src/commands/project/lifecycle.rs:1029-1038](src/commands/project/lifecycle.rs) (apply), [1413-1458](src/commands/project/lifecycle.rs) (stop), [1530-1544](src/commands/project/lifecycle.rs) (destroy) | [tests/project_admission_fence.rs:120](tests/project_admission_fence.rs), [201](tests/project_admission_fence.rs), [338](tests/project_admission_fence.rs) |
 | I14 | An interrupted phase is reconciled, never guessed: `reconciliation_required`, attempt-keyed receipts, disk-identity proofs | [src/commands/project/lifecycle.rs:835-873](src/commands/project/lifecycle.rs), [src/backends/micro.rs:1143-1197](src/backends/micro.rs) | [tests/project_recovery.rs:315](tests/project_recovery.rs), [416](tests/project_recovery.rs), [528](tests/project_recovery.rs), [648](tests/project_recovery.rs) |
 | I15 | Apply never downloads; images come from the local cache / local bundle verified by digest | [src/commands/project/lifecycle/tart.rs:242-250](src/commands/project/lifecycle/tart.rs), [src/commands/project/lifecycle.rs:897-911](src/commands/project/lifecycle.rs) | fake-cache behaviour in [tests/common/mod.rs:46-47](tests/common/mod.rs), [70-74](tests/common/mod.rs); digest recipe [tests/common/mod.rs:515-525](tests/common/mod.rs) |
 | I16 | Network is deny by default; `allow` exists only on the Tart profile; deny means a discard-only holder-held socket | [src/commands/project/lifecycle.rs:571-597](src/commands/project/lifecycle.rs), [src/isolated_network.rs:1-5](src/isolated_network.rs) | admission refusals in [src/commands/project/lifecycle.rs:591-597](src/commands/project/lifecycle.rs); holder contract [src/isolated_network.rs:57-117](src/isolated_network.rs) |
 | I17 | Cross-process mutations exclude each other; a timeout is the typed `Busy` (exit 5) | [src/operation_lock.rs:17-51](src/operation_lock.rs), [71-115](src/operation_lock.rs) | [tests/operation_locks.rs](tests/operation_locks.rs) |
-| I18 | Destroy requires a confirmed-stopped machine and a disk-ownership proof; `--confirm` separates preview from deletion | [src/commands/project/lifecycle.rs:1511-1565](src/commands/project/lifecycle.rs), [1567-1585](src/commands/project/lifecycle.rs) | [tests/project_beta.rs:115](tests/project_beta.rs) (`native_project_binds_runtime_previews_destroy_and_enforces_exec`) |
-| I19 | `status` exits 0 only when every admitted machine is in a confirmed steady state | [src/commands/project/lifecycle.rs:1762-1790](src/commands/project/lifecycle.rs), [src/commands/project/format.rs:29-39](src/commands/project/format.rs) | golden status cases [tests/project_cli_ux.rs:114](tests/project_cli_ux.rs), [tests/project_cli_ux_snapshots/](tests/project_cli_ux_snapshots) |
+| I18 | Destroy requires a confirmed-stopped machine and a disk-ownership proof; `--confirm` separates preview from deletion | [src/commands/project/lifecycle.rs:1518-1572](src/commands/project/lifecycle.rs), [1574-1592](src/commands/project/lifecycle.rs) | [tests/project_beta.rs:115](tests/project_beta.rs) (`native_project_binds_runtime_previews_destroy_and_enforces_exec`) |
+| I19 | `status` exits 0 only when every admitted machine is in a confirmed steady state | [src/commands/project/lifecycle.rs:1769-1797](src/commands/project/lifecycle.rs), [src/commands/project/format.rs:29-39](src/commands/project/format.rs) | golden status cases [tests/project_cli_ux.rs:114](tests/project_cli_ux.rs), [tests/project_cli_ux_snapshots/](tests/project_cli_ux_snapshots) |
 | I20 | The vmicro binary is digest-pinned before any invocation; the project contract is probed before first use | [src/backends/micro.rs:165-241](src/backends/micro.rs), [839-887](src/backends/micro.rs) | [tests/micro_integrity.rs](tests/micro_integrity.rs), [tests/project_recovery.rs:41](tests/project_recovery.rs) |
 
 ## 10. Testing the tree
