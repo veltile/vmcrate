@@ -896,7 +896,10 @@ fn plan(
 
 fn verify_images(desired: &BTreeMap<String, DesiredMachine>) -> Result<()> {
     let mut hashes = BTreeMap::new();
-    for spec in desired.values().filter(|spec| !tart::is_tart_backend(spec)) {
+    for (name, spec) in desired
+        .iter()
+        .filter(|&(_, spec)| !tart::is_tart_backend(spec))
+    {
         let actual = match hashes.entry(spec.image.as_str()) {
             std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
             std::collections::btree_map::Entry::Vacant(entry) => {
@@ -904,7 +907,11 @@ fn verify_images(desired: &BTreeMap<String, DesiredMachine>) -> Result<()> {
             }
         };
         if actual != &spec.digest {
-            bail!("project image digest mismatch; refusing to start any machines");
+            bail!(
+                "project image digest mismatch for '{name}': the manifest pins {}, the bundle at {} hashes to {actual}; refusing to start any machines",
+                spec.digest,
+                spec.image
+            );
         }
     }
     Ok(())
