@@ -33,6 +33,9 @@ machines:
     services: [{ name: http, port: 8080, protocol: tcp }]
 ```
 
+The image path and digest above are illustrations (they mirror the schema's own test
+fixture); admission requires the digest of the bundle or image you actually run.
+
 ## Fields
 
 | Field | Values | Notes |

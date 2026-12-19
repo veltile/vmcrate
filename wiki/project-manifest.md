@@ -13,8 +13,8 @@ machines:
   - name: dev
     mode: full
     driver: tart
-    image: ghcr.io/example/bewray-ubuntu@sha256:<64 hex>
-    imageDigest: sha256:<64 hex>
+    image: ghcr.io/cirruslabs/ubuntu
+    imageDigest: sha256:9e9d40768b0ebc54a2f63077bfd248c69c9f9bf0246539aa3d8668f5d0b35723
     resources:
       cpu: 2
       memory_mib: 2048
