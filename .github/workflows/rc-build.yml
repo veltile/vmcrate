@@ -1,0 +1,64 @@
+name: rc-build
+
+# Builds the release-candidate artefact pair (vmcrate + vmicro) from pinned
+# SHAs with scripts/rc-build.sh and uploads the output directory as a build
+# artefact. This workflow NEVER publishes a release.
+
+on:
+  workflow_dispatch:
+    inputs:
+      vmcrate_sha:
+        description: Exact vmcrate commit SHA to build (full 40 hex)
+        required: true
+        type: string
+      vmicro_sha:
+        description: Exact vmicro commit SHA to build (full 40 hex)
+        required: true
+        type: string
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  rc-build:
+    name: rc artefact pair from pinned SHAs (no publishing)
+    runs-on: macos-14
+    env:
+      # On workflow_dispatch both SHAs are inputs. On a v* tag push the vmcrate
+      # SHA is the tagged commit and the vmicro SHA comes from the
+      # VMICRO_RC_SHA repository variable (checked by the guard step).
+      VMCRATE_SHA: ${{ inputs.vmcrate_sha || github.sha }}
+      VMICRO_SHA: ${{ inputs.vmicro_sha || vars.VMICRO_RC_SHA }}
+      RC_OUT: ${{ runner.temp }}/rc-out
+    steps:
+      - name: Require pinned revisions
+        run: '[[ "$VMCRATE_SHA" =~ ^[0-9a-f]{40}$ && "$VMICRO_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "vmcrate_sha must be the full 40-hex commit to build and vmicro_sha must be a full 40-hex commit (set the vmicro_sha input, or the VMICRO_RC_SHA repository variable for tag pushes)" >&2; exit 1; }'
+      - uses: actions/checkout@v5
+        with:
+          repository: bewray/vmcrate
+          ref: ${{ inputs.vmcrate_sha || github.sha }}
+          path: bewray/vmcrate
+      - uses: actions/checkout@v5
+        with:
+          repository: bewray/vmicro
+          ref: ${{ inputs.vmicro_sha || vars.VMICRO_RC_SHA }}
+          path: bewray/vmicro
+      - name: Build the RC artefact pair
+        run: |
+          cd bewray/vmcrate
+          bash scripts/rc-build.sh \
+            --vmcrate . --vmcrate-sha "$VMCRATE_SHA" \
+            --vmicro ../vmicro --vmicro-sha "$VMICRO_SHA" \
+            --out "$RC_OUT"
+      - name: Upload the RC output directory (never a release)
+        uses: actions/upload-artifact@v6
+        with:
+          name: bewray-rc-${{ inputs.vmcrate_sha || github.sha }}
+          path: ${{ runner.temp }}/rc-out/bewray-rc-*/
+          if-no-files-found: error
