@@ -256,4 +256,5 @@ test starts a real VM. SBOM and third-party licence reports are generated offlin
 
 ## License
 
-Distributed under MIT OR Apache-2.0, as declared in `Cargo.toml`.
+Distributed under MIT OR Apache-2.0, as declared in `Cargo.toml`; the full
+texts are [LICENSE-MIT](LICENSE-MIT) and [LICENSE-APACHE](LICENSE-APACHE).
