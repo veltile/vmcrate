@@ -12,7 +12,7 @@ vmcrate project <validate|plan|apply|status|exec|stats|tui|logs|stop|destroy>
 
 > [Русская версия](README.ru.md) · [User wiki](wiki/README.md) · [Documentation index](docs/README.md)
 
-The release candidate (0.1.0-rc.1) ships this surface only. The earlier imperative
+The release (0.1.0) ships this surface only. The earlier imperative
 VM manager and its commands (`create`, `start`, `rm`, `compose`, `run`, `init`, …),
 GUI desktop mode, host mounts, secrets, OAuth, sandboxes, Sandboxfile, and the vetu
 driver were removed; release history lives in Git. Hyper-V is not a project driver:
@@ -231,13 +231,13 @@ fields `profile`, `ttl` and `disk_gb` are refused by this release, as are `route
 | Profile | Evidence |
 |---|---|
 | `macos/arm64 full/tart` | live-run 2026-12-19: **PASS** on macOS 27.0 / Apple M3 Max (bare metal) with vmcrate `dbc9e7e` + vmicro `391b320` — a fresh nonce over the guest channel, `exec` statuses, `stats`, `stop`, `stop --force`, `destroy`; plus the offline end-to-end test with a FAKE tart (`tests/project_tart.rs`) |
-| `macos/arm64 micro/micro` | live-run 2026-12-19, same pair and host (Apple Virtualization): `apply`, `status`, `exec`, `stats`, `stop`, `destroy` passed; the nonce marker is **not verified** — the only guest bundle tried is the agent-only demo image, which has no shell; plus offline tests with a FAKE vmicro |
+| `macos/arm64 micro/micro` | live-run 2026-12-19, same pair and host (Apple Virtualization): `apply`, `status`, `exec`, `stats`, `stop`, `destroy` passed; live-run 2026-12-20: the full E2E recipe passed in one attempt — a fresh nonce marker byte-exact over the guest channel, statuses passed through, the `stop` receipt `flush: confirmed`; plus offline tests with a FAKE vmicro |
 | `linux/arm64 micro/micro` | cross-compiled only, never executed; live: NOT verified |
-| Windows and x86-64 hosts | not claimed by this candidate |
+| Windows and x86-64 hosts | not claimed by this release |
 
-One profile carries a full live PASS, one a partial one, and one none. Read the labels
+Two profiles carry a full live PASS, and one none. Read the labels
 precisely: [support matrix](docs/support-matrix.md), [E2E recipe](docs/e2e.md), and the
-[release notes](docs/releases/0.1.0-rc.1.md).
+[release notes](docs/releases/0.1.0.md).
 
 ## Development
 

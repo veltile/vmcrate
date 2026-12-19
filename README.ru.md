@@ -12,7 +12,7 @@ vmcrate project <validate|plan|apply|status|exec|stats|tui|logs|stop|destroy>
 
 > [English version](README.md) · [Вики пользователя](wiki/README.md) · [Оглавление документации](docs/README.md)
 
-Релиз-кандидат (0.1.0-rc.1) поставляет только эту поверхность. Прежний императивный
+Релиз (0.1.0) поставляет только эту поверхность. Прежний императивный
 менеджер VM и его команды (`create`, `start`, `rm`, `compose`, `run`, `init`, …),
 режим GUI-десктопа, хост-маунты, секреты, OAuth, песочницы, Sandboxfile, а также
 драйвер vetu удалены; история релизов живёт в Git. Hyper-V — не драйвер проекта:
@@ -237,13 +237,13 @@ vmcrate project exec -f bewray.yaml sandbox -- /path/to/program
 | Профиль | Свидетельства |
 |---|---|
 | `macos/arm64 full/tart` | живой прогон 2026-12-19: **PASS** на macOS 27.0 / Apple M3 Max (без вложенности) с vmcrate `dbc9e7e` + vmicro `391b320` — свежий nonce по гостевому каналу, коды выхода `exec`, `stats`, `stop`, `stop --force`, `destroy`; плюс офлайн end-to-end тест с ФЕЙКОВЫМ tart (`tests/project_tart.rs`) |
-| `macos/arm64 micro/micro` | живой прогон 2026-12-19, та же пара и тот же хост (Apple Virtualization): `apply`, `status`, `exec`, `stats`, `stop`, `destroy` прошли; маркер-nonce **не проверен** — единственный опробованный гостевой образ, демо-образ только с агентом, не имеет shell; плюс офлайн-тесты с ФЕЙКОВЫМ vmicro |
+| `macos/arm64 micro/micro` | живой прогон 2026-12-19, та же пара и тот же хост (Apple Virtualization): `apply`, `status`, `exec`, `stats`, `stop`, `destroy` прошли; живой прогон 2026-12-20: весь E2E-рецепт прошёл с первой попытки — свежий маркер-nonce байт-в-байт по гостевому каналу, коды выхода переданы как есть, квитанция `stop` `flush: confirmed`; плюс офлайн-тесты с ФЕЙКОВЫМ vmicro |
 | `linux/arm64 micro/micro` | только кросс-компиляция, никогда не исполнялось; живой прогон: НЕ проверено |
-| Хосты Windows и x86-64 | не заявлены этим кандидатом |
+| Хосты Windows и x86-64 | не заявлены этим релизом |
 
-Один профиль имеет полный живой PASS, один — частичный, один — ничего. Читайте метки точно:
+Два профиля имеют полный живой PASS, один — ничего. Читайте метки точно:
 [матрица поддержки](docs/support-matrix.md), [E2E-рецепт](docs/e2e.md) и
-[заметки о релизе](docs/releases/0.1.0-rc.1.md).
+[заметки о релизе](docs/releases/0.1.0.md).
 
 ## Разработка
 
