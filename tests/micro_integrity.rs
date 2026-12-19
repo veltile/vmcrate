@@ -73,3 +73,70 @@ fn project_runs_only_a_vmicro_matching_the_configured_digest() {
     assert_success(&stats, "authenticated vmicro stats");
     assert!(env.micro_calls_log().contains("stats"));
 }
+
+/// The bundle-digest gate must tell the operator which machine refused, which
+/// bundle it read, and both sides of the mismatch — before any effect, for
+/// the whole set, in the static plan as well as in apply.
+#[test]
+fn image_digest_refusal_names_the_machine_the_bundle_and_both_digests() {
+    let env = setup("dg");
+    let bundle = env.tmp.join("image");
+    fs::create_dir_all(&bundle).unwrap();
+    fs::write(bundle.join("vmlinux"), b"kernel").unwrap();
+    fs::write(bundle.join("rootfs.ext4"), b"disk").unwrap();
+    let actual = common::canonical_bundle_digest(&bundle);
+    let pinned = format!("sha256:{}", "11".repeat(32));
+    let manifest = env.tmp.join("bewray.yaml");
+    fs::write(
+        &manifest,
+        format!(
+            "apiVersion: veltile.dev/v1alpha1\nkind: Project\nmachines:\n  - name: probe\n    mode: micro\n    driver: micro\n    image: ./image\n    imageDigest: {pinned}\n"
+        ),
+    )
+    .unwrap();
+    let file = manifest.to_string_lossy().into_owned();
+    let bin = env.micro_shim.to_str().unwrap();
+    let trusted = format!("{:x}", Sha256::digest(fs::read(bin).unwrap()));
+    let run = |args: &[&str]| {
+        env.run(
+            args,
+            &[
+                ("VMCRATE_MICRO_BIN", bin),
+                ("VMCRATE_MICRO_SHA256", trusted.as_str()),
+            ],
+        )
+    };
+
+    for output in [
+        run(&["project", "plan", "-f", &file]),
+        run(&["project", "apply", "-f", &file]),
+    ] {
+        assert_fail(&output, "a pinned digest the bundle does not hash to");
+        let text = common::out_str(&output);
+        assert!(
+            text.contains("project image digest mismatch for 'probe'"),
+            "{text}"
+        );
+        assert!(
+            text.contains(&format!("the manifest pins {pinned}")),
+            "{text}"
+        );
+        assert!(
+            text.contains(&format!(
+                "the bundle at {} hashes to {actual}",
+                env.tmp.join("image").display()
+            )),
+            "{text}"
+        );
+        assert!(text.contains("refusing to start any machines"), "{text}");
+    }
+    assert!(
+        !env.micro_calls_log().contains("spawn"),
+        "a refused digest still created a machine: {}",
+        env.micro_calls_log()
+    );
+    assert!(
+        !env.state_dir().join("p").exists(),
+        "a refused digest still wrote state"
+    );
+}
