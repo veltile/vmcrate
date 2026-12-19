@@ -1,12 +1,11 @@
 //! vmcrate configuration.
 //!
-//! Source priority (weakest to strongest):
-//!   defaults → config.toml (~/.config/vmcrate/config.toml)
-//!          → VMCRATE_* environment variables (on top of everything).
+//! There is no configuration file: settings are the `VMCRATE_*` environment
+//! variables over built-in defaults. `~/.config/vmcrate/config.toml`, the
+//! configuration file of the removed imperative manager, is not read.
 //!
-//! Config keys are UPPER_SNAKE internally (TOML is snake_case, flattened one
-//! level: `[image] linux = …` → IMAGE_LINUX); environment variables carry the
-//! `VMCRATE_` prefix (VMCRATE_BACKEND, VMCRATE_STATE_DIR, VMCRATE_LOCALE, …).
+//! Config keys are UPPER_SNAKE internally and every key is addressable as
+//! `VMCRATE_<KEY>` (VMCRATE_BACKEND, VMCRATE_STATE_DIR, VMCRATE_LOCALE, …).
 //! The state dir is `~/.vmcrate` (overridable via VMCRATE_STATE_DIR).
 //!
 //! The release candidate keeps the keys the declarative `project` surface and
@@ -17,10 +16,10 @@
 
 use crate::backends::BackendKind;
 use crate::i18n::Locale;
-use anyhow::{Context, Result, bail};
+use anyhow::{Result, bail};
 use std::collections::BTreeMap;
+use std::env;
 use std::path::{Path, PathBuf};
-use std::{env, fs};
 
 /// Default values.
 const DEF_TART_BIN: &str = "tart";
@@ -50,7 +49,7 @@ pub enum SecretPolicy {
     Warn,
 }
 
-/// Resolved vmcrate settings from defaults, file configuration, and environment.
+/// Resolved vmcrate settings: the environment over defaults.
 #[derive(Debug, Clone)]
 pub struct Config {
     /// Tart executable path or name.
@@ -112,9 +111,9 @@ pub struct Config {
     pub ssh_config_sync: bool,
     /// Directory for vmcrate state and private credentials.
     pub state_dir: PathBuf,
-    /// Raw `OAUTH_*` keys collected from config.toml and the environment.
-    /// Always empty now: the legacy OAuth provider feature was removed with
-    /// the rc surface; the field stays for state-struct compatibility.
+    /// Raw `OAUTH_*` keys of the removed OAuth broker. Always empty now: the
+    /// legacy OAuth provider feature was removed with the rc surface; the
+    /// field stays for state-struct compatibility.
     pub oauth_raw: BTreeMap<String, String>,
 }
 
@@ -134,7 +133,7 @@ pub fn normalize_name(prefix: &str, raw: &str) -> String {
     }
 }
 
-/// Untyped config values, filled layer by layer.
+/// Untyped config values: whatever the `VMCRATE_*` environment set.
 #[derive(Default)]
 struct RawConfig {
     tart_bin: Option<String>,
@@ -163,14 +162,6 @@ impl RawConfig {
         }
     }
 
-    fn apply_map(&mut self, m: &BTreeMap<String, String>) {
-        for (k, v) in m {
-            if !v.is_empty() {
-                self.set_by_key(k, v.clone());
-            }
-        }
-    }
-
     fn apply_env(&mut self, getenv: &dyn Fn(&str) -> Option<String>) {
         const KEYS: &[&str] = &[
             "TART_BIN",
@@ -188,9 +179,11 @@ impl RawConfig {
         }
     }
 
-    fn resolve(self) -> Result<Config> {
+    /// Defaults that live under the home directory are derived from `home`;
+    /// it is a default's anchor, never a file to read.
+    fn resolve_in(self, home: &Path) -> Result<Config> {
         let v = |o: &Option<String>, d: &str| o.clone().unwrap_or_else(|| d.to_string());
-        let home = crate::platform::home_dir().to_string_lossy().to_string();
+        let home = home.to_string_lossy();
         // Reserved kinds parse fine here and fail closed at the first backend
         // call (the same pattern as the reserved `windows` guest OS). The
         // names removed with the microVM runtime (R0.4c) fail closed right
@@ -251,82 +244,75 @@ impl RawConfig {
     }
 }
 
-/// Config loading: config.toml → VMCRATE_* environment → defaults.
+/// Config loading: the `VMCRATE_*` environment over defaults. Nothing is read
+/// from the filesystem — there is no configuration file.
 pub fn load() -> Result<Config> {
     let getenv = |k: &str| env::var(k).ok().filter(|v| !v.is_empty());
-    let home = crate::platform::home_dir().to_string_lossy().to_string();
+    load_with(&getenv, &crate::platform::home_dir())
+}
+
+/// The whole loader behind [`load`], with the environment reader and the home
+/// directory injected, so a test can prove that a configuration file in that
+/// home directory has no effect.
+fn load_with(getenv: &dyn Fn(&str) -> Option<String>, home: &Path) -> Result<Config> {
     let mut raw = RawConfig::default();
-
-    let toml_path = Path::new(&home).join(".config/vmcrate/config.toml");
-    if toml_path.is_file() {
-        raw.apply_map(&read_toml(&toml_path)?);
-    }
-
-    raw.apply_env(&getenv);
-    raw.resolve()
-}
-
-fn read_toml(p: &Path) -> Result<BTreeMap<String, String>> {
-    let src = fs::read_to_string(p).with_context(|| format!("cannot read {}", p.display()))?;
-    let doc: BTreeMap<String, toml::Value> =
-        toml::from_str(&src).with_context(|| format!("invalid TOML: {}", p.display()))?;
-    Ok(toml_to_map(doc))
-}
-
-/// Top-level scalars and one-level tables: `[image] linux = …` → IMAGE_LINUX.
-fn toml_to_map(doc: BTreeMap<String, toml::Value>) -> BTreeMap<String, String> {
-    let mut out = BTreeMap::new();
-    for (k, val) in doc {
-        let key = k.to_uppercase();
-        match val {
-            // one-level nested tables flatten into UPPER_SNAKE keys
-            toml::Value::Table(t) => {
-                for (sk, sv) in t {
-                    if let Some(s) = value_to_string(sv) {
-                        out.insert(format!("{key}_{sk}").to_uppercase(), s);
-                    }
-                }
-            }
-            _ => {
-                if let Some(s) = value_to_string(val) {
-                    out.insert(key, s);
-                }
-            }
-        }
-    }
-    out
-}
-
-fn value_to_string(v: toml::Value) -> Option<String> {
-    match v {
-        toml::Value::String(s) => Some(s),
-        toml::Value::Integer(i) => Some(i.to_string()),
-        toml::Value::Float(f) => Some(f.to_string()),
-        toml::Value::Boolean(b) => Some(b.to_string()),
-        toml::Value::Datetime(d) => Some(d.to_string()),
-        // Root/pattern arrays are joined with the same separator as the sh format.
-        toml::Value::Array(a) => {
-            let mut parts = Vec::new();
-            for item in a {
-                parts.push(value_to_string(item)?);
-            }
-            Some(parts.join(":"))
-        }
-        _ => None,
-    }
+    raw.apply_env(getenv);
+    raw.resolve_in(home)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    impl RawConfig {
+        /// Resolve against the real home directory (test convenience).
+        fn resolve(self) -> Result<Config> {
+            self.resolve_in(&crate::platform::home_dir())
+        }
+    }
+
+    /// A `config.toml` of the removed manager sitting in the home directory
+    /// the loader is given changes nothing: every value is the default.
+    #[test]
+    fn a_config_file_in_the_home_directory_is_not_read() {
+        let dir = crate::testutil::TempDir::new(Path::new(&env::temp_dir()), "no-config-file");
+        let config_dir = dir.path().join(".config/vmcrate");
+        std::fs::create_dir_all(&config_dir).unwrap();
+        std::fs::write(
+            config_dir.join("config.toml"),
+            "tart_bin = \"/from/config-file\"\nmicro_bin = \"/from/config-file\"\n\
+             backend = \"micro\"\nlocale = \"ru\"\nvm_name_prefix = \"/from/config-file-\"\n",
+        )
+        .unwrap();
+        assert!(dir.path().join(".config/vmcrate/config.toml").is_file());
+
+        let cfg = load_with(&|_| None, dir.path()).unwrap();
+        assert_eq!(cfg.tart_bin, "tart");
+        assert_eq!(cfg.micro_bin, "vmicro");
+        assert_eq!(cfg.backend, crate::backends::default_backend());
+        assert_eq!(
+            cfg.locale,
+            Locale::from_lang(env::var("LANG").ok().as_deref())
+        );
+        assert_eq!(cfg.vm_name_prefix, "sandbox-");
+        // the same home directory still anchors the default state dir
+        assert_eq!(cfg.state_dir, dir.path().join(".vmcrate"));
+
+        // the environment reader is the only other input
+        let getenv = |k: &str| (k == "VMCRATE_TART_BIN").then(|| "/from/env".to_string());
+        assert_eq!(
+            load_with(&getenv, dir.path()).unwrap().tart_bin,
+            "/from/env"
+        );
+    }
+
     #[test]
     fn defaults_and_env_precedence() {
         let mut raw = RawConfig::default();
-        raw.set_by_key("TART_BIN", "/opt/tart".to_string()); // as if from config.toml
+        raw.set_by_key("TART_BIN", "/opt/tart".to_string()); // a key set before the environment layer
         // environment variables carry the VMCRATE_ prefix — bare names are ignored
         let getenv = |k: &str| (k == "VMCRATE_MICRO_BIN").then(|| "/data/vmicro".to_string());
-        raw.apply_env(&getenv); // env wins over everything
+        raw.apply_env(&getenv); // the environment layer wins over anything set earlier
         let cfg = raw.resolve().unwrap();
         assert_eq!(cfg.tart_bin, "/opt/tart");
         assert_eq!(cfg.micro_bin, "/data/vmicro");
@@ -444,27 +430,6 @@ mod tests {
         assert_eq!(cfg.default_cpu, "4");
     }
 
-    #[test]
-    fn toml_keys_map_and_booleans_stringify() {
-        let dir = crate::testutil::TempDir::new(Path::new(&env::temp_dir()), "toml");
-        let f = dir.path().join("c.toml");
-        fs::write(&f, "state_dir = \"/s\"\nmicro_bin = \"/m\"\n").unwrap();
-        let m = read_toml(&f).unwrap();
-        assert_eq!(m["STATE_DIR"], "/s");
-        assert_eq!(m["MICRO_BIN"], "/m");
-    }
-
-    #[test]
-    fn toml_image_table_flattens() {
-        // state_dir is top-level; linux lives inside the [image] table — the
-        // flattened key is simply unknown now (kept parsing, dropped effect)
-        let src = "state_dir = \"/s\"\n\n[image]\nlinux = \"ghcr.io/x/ubuntu:24.04\"\n";
-        let doc: BTreeMap<String, toml::Value> = toml::from_str(src).unwrap();
-        let m = toml_to_map(doc);
-        assert_eq!(m["IMAGE_LINUX"], "ghcr.io/x/ubuntu:24.04");
-        assert_eq!(m["STATE_DIR"], "/s");
-    }
-
     // ---- HYPERV_POWERSHELL / HYPERV_VMCONNECT config parsing (A2.6) ---------
 
     #[test]
@@ -475,7 +440,7 @@ mod tests {
     }
 
     #[test]
-    fn hyperv_bins_roundtrip_from_toml_keys() {
+    fn hyperv_bins_roundtrip_from_their_keys() {
         let mut raw = RawConfig::default();
         raw.set_by_key("HYPERV_POWERSHELL", "/opt/pwsh/pwsh.exe".to_string());
         raw.set_by_key("HYPERV_VMCONNECT", r"C:\tools\vmconnect.exe".to_string());
@@ -487,16 +452,16 @@ mod tests {
     #[test]
     fn hyperv_bins_ignore_removed_env_overrides() {
         // the legacy VMCRATE_HYPERV_* environment switches disappeared with
-        // the rc surface; only the config-file keys remain
+        // the rc surface; only the raw keys remain
         let mut raw = RawConfig::default();
-        raw.set_by_key("HYPERV_POWERSHELL", "/from/toml".to_string());
+        raw.set_by_key("HYPERV_POWERSHELL", "/from/keys".to_string());
         let getenv = |k: &str| {
             (k == "VMCRATE_HYPERV_POWERSHELL" || k == "VMCRATE_HYPERV_VMCONNECT")
                 .then(|| "/from/env".to_string())
         };
         raw.apply_env(&getenv);
         let cfg = raw.resolve().unwrap();
-        assert_eq!(cfg.hyperv_powershell, "/from/toml");
+        assert_eq!(cfg.hyperv_powershell, "/from/keys");
         assert_eq!(cfg.hyperv_vmconnect, "vmconnect.exe");
     }
 
@@ -509,15 +474,14 @@ mod tests {
     }
 
     #[test]
-    fn micro_bin_roundtrips_from_toml_and_env_keys() {
-        // TOML key
+    fn micro_bin_roundtrips_and_the_environment_wins() {
         let mut raw = RawConfig::default();
         raw.set_by_key("MICRO_BIN", "/opt/vmicro/bin/vmicro".to_string());
         assert_eq!(raw.resolve().unwrap().micro_bin, "/opt/vmicro/bin/vmicro");
 
-        // VMCRATE_ env wins over the TOML layer
+        // VMCRATE_ env wins over a value set earlier
         let mut raw = RawConfig::default();
-        raw.set_by_key("MICRO_BIN", "/from/toml".to_string());
+        raw.set_by_key("MICRO_BIN", "/from/keys".to_string());
         let getenv = |k: &str| (k == "VMCRATE_MICRO_BIN").then(|| "/from/env".to_string());
         raw.apply_env(&getenv);
         assert_eq!(raw.resolve().unwrap().micro_bin, "/from/env");

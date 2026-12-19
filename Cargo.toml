@@ -15,7 +15,6 @@ clap = { version = "4", features = ["derive"] }
 crossterm = "0.29"
 jiff = "0.2"
 sha2 = "0.10"
-toml = "0.9"
 yaml-rust2 = "0.10"
 tracing = "0.1"
 tracing-appender = "0.2"

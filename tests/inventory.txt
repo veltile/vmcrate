@@ -13,7 +13,7 @@
 # notes say which counts are derived. For files whose only gates are
 # `#![cfg(unix)]` or none, the linux-x86_64 set compiles identically to
 # macos-aarch64, so the untagged minimum equals the macos-aarch64 count.
-lib:vmcrate 201                            # real 201 on macos-aarch64; derived: same on linux-x86_64 (no target_os/target_arch-gated unit tests under src/)
+lib:vmcrate 200                            # real 200 on macos-aarch64 (was 201: the two config-file parser tests went with the file layer, one contract test came); derived: same on linux-x86_64 (no target_os/target_arch-gated unit tests under src/)
 bin:vmcrate 0 none                         # thin binary over the lib, no #[cfg(test)] code: 0 unit tests by design; tagged `none` so it is registered but never required
 test:cli 2                                 # real 2 on macos-aarch64; derived: same on linux-x86_64 (#![cfg(unix)] only)
 test:guest_transport 3                     # real 3 on macos-aarch64; derived: same on linux-x86_64 (#![cfg(unix)] only)
