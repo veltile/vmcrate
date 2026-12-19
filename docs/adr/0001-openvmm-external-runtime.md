@@ -1,11 +1,14 @@
 # ADR 0001: External OpenVMM runtime, gated migration
 
+Status: historical — the surface this ADR describes was removed in the release candidate (see [ADR-0015](0015-release-candidate-surface.md)).
+
 > **Superseded historical decision.** OpenVMM has been removed from vmcrate.
 > MicroVM runtime now belongs to the separate `vmicro` repository, consumed as
-> a pinned binary. Full-VM tracks are Tart (macOS), vetu (Linux), and Hyper-V
-> (Windows). The proposal below records prior research only.
+> a pinned binary (ADR-0006). The release candidate has one full-VM track,
+> Tart on macOS; `vetu` was removed and Hyper-V is not a project driver
+> (ADR-0015). The proposal below records prior research only.
 
-Status: OpenVMM evaluation only. ADR 0002 supersedes the engine-replacement framing with an additive OpenVMM backend and multiple configurations. User canceled Tart deletion; Tart must remain an active backend.
+Status at the time: OpenVMM evaluation only. ADR 0002 supersedes the engine-replacement framing with an additive OpenVMM backend and multiple configurations. User canceled Tart deletion; Tart must remain an active backend.
 
 ## Context
 

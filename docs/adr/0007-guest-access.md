@@ -1,6 +1,9 @@
 # ADR 0007: Guest access — SSH where it is a full-VM property, agent transport for micro
 
 Status: accepted.
+Note (release candidate): the SSH path is gone — guest access on both claimed
+profiles is the guest-agent channel (`src/guest_transport.rs`), surfaced only
+through `project exec`; there is no fallback (ADR-0015).
 
 ## Context
 
