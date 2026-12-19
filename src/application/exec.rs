@@ -11,10 +11,12 @@ use super::exit::{Failure, error};
 pub(crate) enum GuestExit {
     /// The guest command's own exit status, passed on by the runtime.
     /// `vmicro` keeps `126..=130` for its own failures, and those are typed
-    /// before this value is built. Tart has no such contract: whatever its
-    /// `tart exec` child exited with arrives here, including the
-    /// `128 + signal` of a guest process that was killed by a signal
-    /// (observed live: 143 for SIGTERM).
+    /// before this value is built; it also clamps a guest status above 125
+    /// down to `125` (observed live: 200 → 125, and a guest process killed
+    /// by a signal arrives as 125 too, with `"signal": null`). Tart has no
+    /// such contract: whatever its `tart exec` child exited with arrives
+    /// here as it is, including the `128 + signal` of a guest process that
+    /// was killed by a signal (observed live: 143 for SIGTERM).
     Code(i32),
     /// The runtime's own exec process on the host died from a signal, so the
     /// guest command's outcome is unknown. A signalled guest process is never
@@ -24,7 +26,8 @@ pub(crate) enum GuestExit {
 
 impl GuestExit {
     /// The largest status a guest command can report. `vmicro` reserves
-    /// 126..=130 for transport and tool errors; shells use the same cut.
+    /// 126..=130 for transport and tool errors and clamps a larger guest
+    /// status down to this value; shells use the same cut.
     pub(crate) const MAX_CODE: i32 = 125;
 
     /// The process exit status passed through to the caller, following the
