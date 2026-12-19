@@ -793,8 +793,11 @@ fn a_vm_removed_outside_vmcrate_is_reported_and_its_record_can_be_destroyed() {
             .contains("removed outside vmcrate"),
         "{diagnostics:#?}"
     );
+    // Apply observes a recorded machine whose provider entry is gone: the
+    // observation fails, so the outcome of the recorded machine's earlier
+    // effects is unknown — Uncertain (6), not a pre-effect Invalid.
     let out = p.run(&["apply"], &[]);
-    assert_eq!(code(&out), Some(1));
+    assert_eq!(code(&out), Some(6));
     assert!(
         stderr(&out).contains("removed outside vmcrate"),
         "{}",
@@ -1014,6 +1017,17 @@ fn a_vm_that_dies_after_launch_is_uncertain_and_never_guessed() {
     let out = p.run(&["exec", "web", "-o", "json", "--", "/usr/bin/true"], &[]);
     assert_eq!(code(&out), Some(1));
     assert_eq!(document(&out)["error"]["kind"], "invalid");
+    // `apply` refuses the same disagreement as Uncertain (6): the machine
+    // already has a record, so a failed observation leaves the outcome of
+    // the earlier launch unknown and apply must not act on a guess.
+    let out = p.run(&["apply"], &[]);
+    assert_eq!(code(&out), Some(6), "{}", out_str(&out));
+    assert!(stdout(&out).is_empty());
+    assert!(
+        stderr(&out).contains("refusing to guess"),
+        "{}",
+        stderr(&out)
+    );
     for args in [
         vec!["stop"],
         vec!["stop", "--force"],
