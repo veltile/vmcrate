@@ -124,7 +124,7 @@ impl Backend for TartBackend {
         self.state(cfg, name).as_deref() == Some("running")
     }
 
-    /// vm_ip() analogue: stdout of `tart ip NAME`, or empty on any failure.
+    /// The VM IP: stdout of `tart ip NAME`, or empty on any failure.
     fn ip(&self, cfg: &Config, name: &str) -> Option<String> {
         let out = super::run_bounded(
             Command::new(&cfg.tart_bin).args(["ip", name]),

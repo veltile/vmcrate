@@ -15,8 +15,7 @@
 //! PowerShell shim suite runs in the macOS/Linux gate; production Unix
 //! builds compile only the fail-closed stub ([`other_impl`]), which refuses
 //! every operation with a clear Windows-host error. The single admission
-//! decision stays in `backends::select` (Hyper-V) plus the Windows-only host
-//! gate (`api::backend_host_supported_for_kind`).
+//! decision stays in `backends::select` (Hyper-V).
 //!
 //! PowerShell contract (one `-Command` script per operation; every name and
 //! path travels single-quote-escaped via [`windows_impl::ps_quote`]):

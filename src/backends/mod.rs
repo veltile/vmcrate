@@ -32,9 +32,8 @@ pub enum BackendKind {
     Qemu,
     /// Microsoft Hyper-V (Windows hosts, Windows/Linux guests). The adapter
     /// (`hyperv.rs`) drives the PowerShell surface (`Get-VM`/`Start-VM`/
-    /// `vmconnect`); the Windows-only host gate
-    /// (`api::backend_host_supported_for_kind`) refuses every other host, and
-    /// off-Windows the adapter itself fails closed per operation.
+    /// `vmconnect`); off-Windows the adapter itself fails closed per
+    /// operation.
     HyperV,
     /// MicroVM runtime via the pinned external `vmicro` binary (ADR-0001
     /// external-pinned-binary house pattern; M1.3). The adapter
@@ -55,8 +54,8 @@ impl BackendKind {
             "avf" | "apple" => Some(Self::Avf),
             "qemu" => Some(Self::Qemu),
             // Both spellings parse; the canonical one is `hyperv`. Parsing
-            // succeeds and the Windows-only host gate + adapter admission
-            // fail closed later, on the wrong host.
+            // succeeds and the adapter admission fails closed later, on the
+            // wrong host.
             "hyperv" | "hyper-v" => Some(Self::HyperV),
             // M1.3: the vmicro adapter landed. The removed microVM names
             // (`microvm`, `micro-vm`, …) stay in the removal mapping below —
@@ -101,9 +100,8 @@ pub fn default_backend() -> BackendKind {
         crate::platform::HostOs::Macos => BackendKind::Tart,
         // No backend is released for Linux or Windows hosts in this candidate
         // (`vetu` was removed; no Linux full-VM driver exists). The legacy
-        // Tart default keeps this function total; the host-capability gate
-        // (`api::backend_host_supported_for_kind`) rejects it with a clear
-        // message before any VM mutation.
+        // Tart default keeps this function total; the adapters fail closed
+        // per operation on hosts they cannot run on.
         _ => BackendKind::Tart,
     }
 }
@@ -120,15 +118,12 @@ pub(crate) fn select(kind: BackendKind) -> Result<&'static dyn Backend> {
         BackendKind::Qemu => {
             bail!("backend 'qemu' is not supported yet — available backends: tart, hyperv, micro")
         }
-        // A2.2: the Hyper-V adapter landed. Admission is layered: the
-        // Windows-only host gate (`api::backend_host_supported_for_kind`)
-        // refuses every other host first, and off-Windows the adapter itself
+        // A2.2: the Hyper-V adapter landed. Off-Windows the adapter itself
         // fails closed per operation (the `hyperv::other_impl` stub); on
         // Windows the adapter's `require` probes the Hyper-V feature and the
         // `Get-VM` cmdlet before anything else may run.
         BackendKind::HyperV => Ok(&hyperv::HYPERV),
-        // M1.3: the vmicro adapter landed. Admission is layered like
-        // Hyper-V's, minus the host gate: vmicro is cross-platform, so
+        // M1.3: the vmicro adapter landed. vmicro is cross-platform, so
         // `select` returns the adapter on every host and the adapter's
         // `require` probe (the pinned binary's presence, `MICRO_BIN` /
         // `VMCRATE_MICRO_BIN`) decides availability per host.

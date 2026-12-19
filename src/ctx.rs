@@ -1,6 +1,5 @@
 //! Execution context: config + state + shared command helpers.
 
-use crate::api;
 use crate::config::Config;
 use crate::state::State;
 use anyhow::Result;
@@ -22,11 +21,6 @@ impl Ctx {
         let cfg = crate::config::load()?;
         let state = State::new(cfg.state_dir.clone());
         Ok(Self { cfg, state })
-    }
-
-    /// require_running(): the VM must be running and have an IP.
-    pub fn require_running(&self, name: &str) -> Result<String> {
-        api::require_running(&self.config_for_vm(name)?, name)
     }
 
     /// Configuration with the backend recorded for one VM. Older metadata

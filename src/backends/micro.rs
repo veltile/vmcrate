@@ -39,10 +39,9 @@
 //! for `list`/`exists`; liveness comes from `vmicro status`.
 //!
 //! cfg posture: the `vmicro` binary itself is cross-platform, so the adapter
-//! compiles on every host and the host gate
-//! (`api::backend_host_supported_for_kind`) allows all three hosts
-//! structurally — availability is decided per host by `require` (binary
-//! presence). Only the detached spawn leans on Unix process groups; on
+//! compiles on every host and allows all three hosts structurally —
+//! availability is decided per host by `require` (binary presence). Only the
+//! detached spawn leans on Unix process groups; on
 //! non-Unix hosts `run_detached` is the fail-closed stub (the vetu seam
 //! pattern) until a vmicro release pins a Windows detachment story.
 
