@@ -25,7 +25,7 @@ fn valid_token(name: &str) -> bool {
 /// A VM name becomes a file name under the state dir (`<name>.conf`) and is
 /// interpolated into guest shell snippets — anything outside the whitelist
 /// would be a host path traversal or a guest shell injection. Fail closed at
-/// the boundary: `Ctx::normalize_name` and the project loader both call this.
+/// the boundary: the project loader and the metadata readers call this.
 pub fn check_vm_name(name: &str) -> Result<()> {
     if name.is_empty() {
         bail!("VM name is empty");
