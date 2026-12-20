@@ -655,7 +655,12 @@ pub(super) enum LogTail {
 /// both sources missing is "not logged yet", any other read failure is an
 /// error naming the failing path, otherwise the same concatenation as
 /// always (32 KiB per source).
-pub(super) fn log_tail(scope: &ProjectScope, name: &str, run: &MachineRun) -> Result<LogTail> {
+pub(super) fn log_tail(
+    scope: &ProjectScope,
+    name: &str,
+    run: &MachineRun,
+    budget: LogsBudget,
+) -> Result<LogTail> {
     // Reading the log requires the record only to prove the machine is ours.
     held(scope, name, run)?.with_context(|| format!("{name}: no Tart record for logs"))?;
     let mut text = String::new();
@@ -665,7 +670,8 @@ pub(super) fn log_tail(scope: &ProjectScope, name: &str, run: &MachineRun) -> Re
         scope.ctx.state.log_file(name),
     ];
     for path in &sources {
-        match crate::logging::read_tail(path, 32 * 1024) {
+        logs_deadline(budget)?;
+        match crate::logging::read_provider_tail(path, 32 * 1024) {
             Ok(tail) => text.push_str(&tail),
             Err(error) if is_not_found(&error) => missing += 1,
             Err(error) => return Err(error.context(path.display().to_string())),

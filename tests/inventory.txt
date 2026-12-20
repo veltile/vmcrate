@@ -14,7 +14,7 @@
 # `#![cfg(unix)]` or none, the linux-x86_64 set compiles identically to
 # macos-aarch64, so the untagged minimum equals the macos-aarch64 count.
 lib:vmcrate 203                            # real 203 on macos-aarch64 (was 199: the manifest-snapshot refactor added three pins — the fingerprint-over-exact-bytes pin, the one-snapshot-survives-an-overwrite regression, and the typed out-of-snapshot refusal; the metrics lane added the ticket-supersession pin in tui/model.rs); derived: same on linux-x86_64 (no target_os/target_arch-gated unit tests under src/)
-lib:vmcrate 220 macos-aarch64              # macOS gate includes scoped Apply/Stop/Destroy and diagnostic rendering
+lib:vmcrate 224 macos-aarch64              # macOS gate includes scoped Apply/Stop/Destroy and diagnostic rendering
 bin:vmcrate 0 none                         # thin binary over the lib, no #[cfg(test)] code: 0 unit tests by design; tagged `none` so it is registered but never required
 test:cli 2                                 # real 2 on macos-aarch64; derived: same on linux-x86_64 (#![cfg(unix)] only)
 test:guest_transport 5                     # real 5 on macos-aarch64 (was 4: the end-of-options marker pin became the no-separator argv pin and the leading-dash limitation test was added); derived: same on linux-x86_64 (#![cfg(unix)] only)
@@ -30,6 +30,6 @@ test:project_recovery 26 macos-aarch64     # real 26 (grew from 23: three recove
 test:project_tart 15 macos-aarch64         # real 15 (grew from 13: the two single-source-empty pins — a present-but-empty source beside a missing one is a successful empty read with no marker); whole file is #![cfg(all(target_os = "macos", target_arch = "aarch64"))] -> 0 tests on linux-x86_64
 test:project_tart_unlisted 2 macos-aarch64 # real 2 (the removed-outside-vmcrate VM reconciled from three phases, and the two disagreements that still refuse); whole file is #![cfg(all(target_os = "macos", target_arch = "aarch64"))] -> 0 tests on linux-x86_64
 test:project_tui_ux 7                      # real 7 on macos-aarch64 (two PTY tests added: the metrics toggle shows the verified run's sample, and a replaced run never inherits the previous sample); derived: same on linux-x86_64 (only #[cfg(unix)] gates)
-test:project_tui_ux 11 macos-aarch64      # scoped preview, cancel, unavailable Stop/Destroy, metrics and terminal restoration
+test:project_tui_ux 12 macos-aarch64      # scoped preview, cancel, unavailable Stop/Destroy, metrics and terminal restoration
 test:project_unrecorded_start 1 macos-aarch64 # real 1 (the unrecorded-start dead end: apply exit 6, then every refusal with nothing changed); whole file is #![cfg(all(unix, target_os = "macos", target_arch = "aarch64"))] -> 0 tests on linux-x86_64
 test:tui_background 25                     # real 25 on macos-aarch64 (five metrics-lane tests added: the compact summary pin and, under #[cfg(unix)], verified-sample / failure-knob / not-verified / not-ready against the fake vmicro); derived: same on linux-x86_64 (only #[cfg(unix)] gates)

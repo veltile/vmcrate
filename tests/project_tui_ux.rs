@@ -258,7 +258,7 @@ mod pty {
             );
             terminal.until("vmcrate Projects | Project dashboard");
             terminal
-                .until("p plan | a apply | s stop | d destroy | m metrics | r refresh | q quit");
+                .until("p plan | a apply | s stop | d destroy | e exec | l logs | m stats | r | q");
             terminal.until("No machines applied");
             terminal.send(b"r");
             terminal.send(quit);
@@ -395,6 +395,17 @@ esac
             "generation": generation, "attempt_id": attempt, "owner_run_id": owner
         }))).unwrap();
         fs::set_permissions(&fake, fs::Permissions::from_mode(0o700)).unwrap();
+        let log_dir = scope.join("logs");
+        fs::create_dir(&log_dir).unwrap();
+        let log_path = log_dir.join("demo.log");
+        fs::write(&log_path, b"provider marker\x00\n").unwrap();
+        let cli = fixture
+            .command(&["project", "logs", "-f", "veltile.yaml", "demo"])
+            .output()
+            .unwrap();
+        assert!(cli.status.success(), "{cli:?}");
+        let cli_text = String::from_utf8(cli.stdout).unwrap();
+        assert!(cli_text.contains("provider marker") && !cli_text.contains('\0'));
         let before = walkdir::WalkDir::new(fixture.0.join("state"))
             .sort_by_file_name()
             .into_iter()
@@ -408,6 +419,23 @@ esac
         terminal.until("unknown  unknown  read");
         terminal.send(b"jm");
         terminal.until("Guest metrics unavailable: exact current run is not verified");
+        terminal.send(b"l");
+        terminal.until("Project logs | demo");
+        for marker in [
+            "[provider]",
+            "provider marker",
+            "[boot] unavailable",
+            "[agent] unavailable",
+        ] {
+            assert!(cli_text.contains(marker));
+            terminal.until(marker);
+        }
+        let before_back = terminal.output.len();
+        terminal.send(b"\x1b");
+        terminal.until_after(
+            "Guest metrics unavailable: exact current run is not verified",
+            before_back,
+        );
         terminal.send(b"q");
         let (exit, output) = terminal.finish();
         assert!(exit.success(), "{output}");
@@ -466,6 +494,120 @@ esac
 "#)).unwrap();
         fs::set_permissions(&fake, fs::Permissions::from_mode(0o700)).unwrap();
         (fixture, state, original, attempt)
+    }
+
+    #[cfg(any(all(target_os = "macos", target_arch = "aarch64"), target_os = "linux"))]
+    #[test]
+    fn exec_reviews_arguments_then_runs_only_the_confirmed_guest() {
+        let (fixture, state, original, attempt) = verified_sample_fixture("exit 2");
+        let mut registry: serde_json::Value = serde_json::from_str(&original).unwrap();
+        registry["machines"]["demo"]["desired"]["exec"] = true.into();
+        fs::write(&state, registry.to_string()).unwrap();
+        fs::set_permissions(state.parent().unwrap(), fs::Permissions::from_mode(0o700)).unwrap();
+        let owner = registry["owner"].as_str().unwrap();
+        let mut marker = state.parent().unwrap().join("micro/demo");
+        marker.push("instance.conf");
+        fs::write(
+            &marker,
+            format!(
+                "ATTEMPT_ID={attempt}
+OWNER_RUN_ID={owner}
+"
+            ),
+        )
+        .unwrap();
+        let image = fixture.0.join("bundle");
+        fs::create_dir(&image).unwrap();
+        fs::write(image.join("vmlinux"), "kernel").unwrap();
+        fs::write(image.join("rootfs.ext4"), "disk").unwrap();
+        fs::write(
+            fixture.0.join("veltile.yaml"),
+            format!(
+                "apiVersion: veltile.dev/v1alpha1
+kind: Project
+machines:
+  - name: demo
+    mode: micro
+    driver: micro
+    image: ./bundle
+    imageDigest: sha256:{}
+    policy: {{exec: {{mode: allow}}}}
+",
+                "a".repeat(64),
+            ),
+        )
+        .unwrap();
+        let fake = fixture.0.join("fake-provider");
+        let script = fs::read_to_string(&fake).unwrap().replace(
+            "  stats)",
+            r#"  exec)
+    while [ "$1" != "--" ] && [ "$#" -gt 0 ]; do shift; done
+    shift
+    [ "$#" -eq 3 ] && [ "$1" = printf ] && [ "$2" = "%s" ] && [ "$3" = 'a b; $HOME' ] || exit 126
+    printf 'guest-exec-stdout
+'
+    printf 'guest-exec-stderr
+' >&2
+    exit 17 ;;
+  stats)"#,
+        );
+        fs::write(&fake, script).unwrap();
+        let mut terminal = Terminal::start(
+            fixture.command(&["project", "tui", "-f", "veltile.yaml", "--refresh", "60"]),
+            100,
+            24,
+        );
+        terminal.until("running  verified");
+        terminal.send(b"e");
+        terminal.until("Type a JSON array");
+        terminal.send(b"\x1b[200~[\"printf\",\n\"%s\",\"a b; $HOME\"]\n\x1b[201~");
+        thread::sleep(Duration::from_millis(80));
+        terminal.read();
+        assert!(!String::from_utf8_lossy(&terminal.output).contains("Enter: run on this guest"));
+        terminal.send(b"\r");
+        terminal.until("Enter: run on this guest");
+        assert!(
+            !fs::read_to_string(fixture.0.join("calls"))
+                .unwrap()
+                .lines()
+                .any(|line| line.starts_with("exec "))
+        );
+        terminal.send(b"\x1b");
+        thread::sleep(Duration::from_millis(150));
+        terminal.send(b"e");
+        terminal.send(br#"["printf","%s","a b; $HOME"]"#);
+        terminal.send(b"\r");
+        thread::sleep(Duration::from_millis(100));
+        terminal.send(b"\r");
+        terminal.until("Guest exited with code 17");
+        terminal.until("guest-exec-stdout");
+        terminal.until("guest-exec-stderr");
+        terminal.send(b"\x1b");
+        thread::sleep(Duration::from_millis(150));
+        let offset = terminal.output.len();
+        terminal.send(b"e");
+        terminal.until_after("Type a JSON array", offset);
+        terminal.send(br#"["printf","%s","a b; $HOME"]"#);
+        terminal.send(b"\r");
+        terminal.until_after("Enter: run on this guest", offset);
+        registry["machines"]["demo"]["attempt_id"] = "f".repeat(32).into();
+        fs::write(&state, registry.to_string()).unwrap();
+        terminal.send(b"\r");
+        terminal.until_after("guest changed after Exec selection", offset);
+        terminal.send(b"\x1b");
+        thread::sleep(Duration::from_millis(150));
+        terminal.send(b"q");
+        let (exit, output) = terminal.finish();
+        assert!(exit.success(), "{output}");
+        assert_eq!(
+            fs::read_to_string(fixture.0.join("calls"))
+                .unwrap()
+                .lines()
+                .filter(|line| line.starts_with("exec "))
+                .count(),
+            1
+        );
+        assert_eq!(fs::read_to_string(state).unwrap(), registry.to_string());
     }
 
     const STATS_SAMPLE: &str = r#"printf '{"schema_version":1,"name":"demo","source":"guest","status":"ok","sample":{"cpu_total_ticks":10,"cpu_busy_ticks":%s,"uptime_ms":1000,"mem_total_bytes":2048,"mem_available_bytes":null}}\n'"#;

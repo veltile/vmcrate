@@ -1,6 +1,6 @@
 00 vmcrate Projects | Project dashboard
 01 /fixture.yaml
-02 p plan | a apply | s stop | d destroy
+02 p plan a apply s stop d rm e exec l log
 03 Rows 1-3/3 | refreshing
 04   MACHINE  RUNTIME  BINDING  PROBE
 05   agent    running  unknown  read

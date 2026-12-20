@@ -12,7 +12,10 @@ use crate::{
     application::exit::{self, Failure, FailureContext as _},
     application::out,
     application::profile::{self, Profile},
-    application::project::{ProjectPlan, ProjectPlanRow, ProjectScopeKey},
+    application::project::{
+        MachineKey as LogsMachineKey, ProbeBudget as LogsBudget, ProjectPlan, ProjectPlanRow,
+        ProjectScopeKey,
+    },
     backends::tart as tart_backend,
     cli::{ProjectAction, ProjectOutput},
     commands::project::format,
@@ -2982,9 +2985,31 @@ fn exec_admitted(
     timeout: Duration,
     capture: bool,
     command: Vec<String>,
+    expected: Option<&crate::application::project::RunKey>,
 ) -> Result<ExecResult> {
-    let _guard = scope.lock()?;
+    let _guard = if expected.is_some() {
+        scope.ctx.state.ensure()?;
+        OperationLocks::acquire(
+            &scope.ctx.state,
+            AdmissionMode::Exclusive,
+            &[],
+            Duration::from_secs(2),
+        )?
+    } else {
+        scope.lock()?
+    };
     let current = scope.read()?;
+    if let Some(expected) = expected
+        && (expected.machine.scope.0 != scope.manifest
+            || expected.machine.machine != machine
+            || !current.machines.get(machine).is_some_and(|run| {
+                run.generation == expected.generation && run.attempt_id == expected.attempt
+            }))
+    {
+        return Err(invalid(
+            "guest changed after Exec selection; select the current run".into(),
+        ));
+    }
     let run = ready_machine(scope, &current, machine)?;
     // The last admitted rules are authoritative until the manifest is
     // applied; changed/un-applied documents cannot grant rights.
@@ -3011,6 +3036,11 @@ fn exec_admitted(
         &run.attempt_id,
     )?
     .with_context(|| format!("{machine}: project runtime binding is missing"))?;
+    if expected.is_some() && observed.attempt_id.as_deref() != Some(run.attempt_id.as_str()) {
+        return Err(invalid(format!(
+            "{machine}: guest attempt binding is unconfirmed"
+        )));
+    }
     let permission = api::admit_guest_operation(
         u128::from_str_radix(&run.attempt_id, 16).unwrap_or_default(),
         Some(u128::from_str_radix(&run.attempt_id, 16).unwrap_or_default()),
@@ -3073,7 +3103,14 @@ fn exec_command(
 ) -> Result<i32> {
     check_name(machine)?;
     let json = matches!(output, Some(ProjectOutput::Json));
-    let result = exec_admitted(scope, machine, Duration::from_secs(timeout), json, command)?;
+    let result = exec_admitted(
+        scope,
+        machine,
+        Duration::from_secs(timeout),
+        json,
+        command,
+        None,
+    )?;
     let code = result.exit.pass_through();
     if json {
         emit_json(&serde_json::json!({
@@ -3095,6 +3132,23 @@ fn exec_command(
             "cannot write guest stderr".to_owned()
         })?;
     Ok(code)
+}
+
+pub(in crate::commands) fn tui_exec(
+    parent: &Ctx,
+    expected: &crate::application::project::RunKey,
+    command: Vec<String>,
+) -> Result<ExecResult> {
+    let scope = ProjectScope::open(parent, &expected.machine.scope.0)?;
+    check_name(&expected.machine.machine)?;
+    exec_admitted(
+        &scope,
+        &expected.machine.machine,
+        Duration::from_secs(15),
+        true,
+        command,
+        Some(expected),
+    )
 }
 
 /// The guest half of one stats sample, shared verbatim by `project stats`
@@ -3163,15 +3217,50 @@ fn stats(scope: &ProjectScope, machine: &str, output: Option<ProjectOutput>) -> 
     Ok(i32::from(guest_status != "ok"))
 }
 
-/// `project logs`: the provider stream only, redacted and bounded. Boot
-/// console and guest-agent logs are not exported by the contract; the
-/// streams are listed explicitly so a missing source cannot be mistaken for
-/// an empty successful log. The guarantee is enforced, not implied: a
-/// `NotFound` source is legitimate (the machine has not logged yet) and is
-/// marked `(no provider log yet)`, while any other read failure is a typed
-/// `uncertain` refusal — the command never exits 0 on a log it could not
-/// read.
-fn logs(scope: &ProjectScope, machine: &str) -> Result<i32> {
+pub(in crate::commands) struct ProjectLogs {
+    pub provider: Option<String>,
+}
+
+const PROJECT_LOGS_BUDGET: Duration = Duration::from_secs(4);
+
+pub(in crate::commands) fn project_logs_budget() -> LogsBudget {
+    LogsBudget {
+        deadline: Instant::now() + PROJECT_LOGS_BUDGET,
+    }
+}
+
+fn logs_deadline(budget: LogsBudget) -> Result<()> {
+    if budget.remaining().is_zero() {
+        return exit::fail(Failure::Uncertain, "project logs read deadline elapsed");
+    }
+    Ok(())
+}
+
+/// TUI entry to the same scoped selector, byte limits and permissions as CLI.
+pub(in crate::commands) fn tui_project_logs(
+    parent: &Ctx,
+    machine: &LogsMachineKey,
+    expected: Option<(&str, &str)>,
+    budget: LogsBudget,
+) -> Result<ProjectLogs> {
+    logs_deadline(budget)?;
+    let scope = ProjectScope::open(parent, &machine.scope.0)?;
+    if scope.manifest != machine.scope.0 {
+        return exit::fail(
+            Failure::Uncertain,
+            "project scope changed before reading logs",
+        );
+    }
+    read_project_logs(&scope, &machine.machine, expected, budget)
+}
+
+fn read_project_logs(
+    scope: &ProjectScope,
+    machine: &str,
+    expected: Option<(&str, &str)>,
+    budget: LogsBudget,
+) -> Result<ProjectLogs> {
+    logs_deadline(budget)?;
     check_name(machine)?;
     let current = scope.read()?;
     let run = current.machines.get(machine).ok_or_else(|| {
@@ -3179,8 +3268,17 @@ fn logs(scope: &ProjectScope, machine: &str) -> Result<i32> {
             "{machine}: machine is not admitted in this project"
         ))
     })?;
+    if expected.is_some_and(|(generation, attempt)| {
+        run.generation != generation || run.attempt_id != attempt
+    }) {
+        return exit::fail(
+            Failure::Uncertain,
+            "selected run changed before reading logs",
+        );
+    }
+    logs_deadline(budget)?;
     let (log, read_ok) = if tart::is_tart(run) {
-        match tart::log_tail(scope, machine, run) {
+        match tart::log_tail(scope, machine, run, budget) {
             Ok(tart::LogTail::Text(log)) => (log, true),
             Ok(tart::LogTail::NoneYet) => (String::new(), false),
             Err(error) => {
@@ -3191,7 +3289,7 @@ fn logs(scope: &ProjectScope, machine: &str) -> Result<i32> {
             }
         }
     } else {
-        match crate::logging::read_tail(&scope.ctx.state.log_file(machine), 32 * 1024) {
+        match crate::logging::read_provider_tail(&scope.ctx.state.log_file(machine), 32 * 1024) {
             Ok(log) => (log, true),
             Err(error) if is_not_found(&error) => (String::new(), false),
             Err(error) => {
@@ -3206,16 +3304,38 @@ fn logs(scope: &ProjectScope, machine: &str) -> Result<i32> {
             }
         }
     };
-    let safe = crate::secrets::redact(&log);
-    out::line("[provider]")?;
-    if !read_ok {
-        out::line("(no provider log yet)")?;
+    logs_deadline(budget)?;
+    // Do not display a tail under a stale selection after this machine was
+    // stopped/recreated or replaced while the file was being read.
+    let latest = scope.read()?;
+    if !latest.machines.get(machine).is_some_and(|latest| {
+        latest.generation == run.generation
+            && latest.attempt_id == run.attempt_id
+            && latest.desired.backend == run.desired.backend
+    }) {
+        return exit::fail(
+            Failure::Uncertain,
+            "selected run changed while reading logs",
+        );
     }
-    out::text(
-        safe.chars()
-            .filter(|ch| !ch.is_control() || matches!(ch, '\n' | '\t'))
-            .collect::<String>(),
-    )?;
+    logs_deadline(budget)?;
+    Ok(ProjectLogs {
+        provider: read_ok.then(|| {
+            crate::secrets::redact(&log)
+                .chars()
+                .filter(|ch| !ch.is_control() || matches!(ch, '\n' | '\t'))
+                .collect()
+        }),
+    })
+}
+
+fn logs(scope: &ProjectScope, machine: &str) -> Result<i32> {
+    let logs = read_project_logs(scope, machine, None, project_logs_budget())?;
+    out::line("[provider]")?;
+    match logs.provider {
+        None => out::line("(no provider log yet)")?,
+        Some(text) => out::text(text)?,
+    }
     out::line("")?;
     out::line("[boot] unavailable")?;
     out::line("[agent] unavailable")?;

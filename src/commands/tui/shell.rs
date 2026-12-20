@@ -1,6 +1,7 @@
 //! The one terminal guard and event loop of the project dashboard.
 
 use super::{
+    exec::ExecPanel,
     guest_metrics_summary,
     model::{MetricsOutcome, ReportResult, Ticket, View},
     refresh_interval, truncate,
@@ -18,7 +19,10 @@ use crate::{
 use anyhow::{Context, Result};
 use crossterm::{
     cursor::{Hide, MoveTo, Show},
-    event::{self, Event, KeyCode, KeyEventKind, KeyModifiers},
+    event::{
+        self, DisableBracketedPaste, EnableBracketedPaste, Event, KeyCode, KeyEventKind,
+        KeyModifiers,
+    },
     execute, queue,
     terminal::{
         self, Clear, ClearType, EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode,
@@ -47,7 +51,7 @@ impl TerminalGuard {
     fn enter() -> Result<Self> {
         enable_raw_mode().context("cannot switch the terminal to raw mode")?;
         let guard = Self;
-        execute!(stdout(), EnterAlternateScreen, Hide)
+        execute!(stdout(), EnterAlternateScreen, EnableBracketedPaste, Hide)
             .context("cannot enter the alternate screen")?;
         Ok(guard)
     }
@@ -55,7 +59,7 @@ impl TerminalGuard {
 
 impl Drop for TerminalGuard {
     fn drop(&mut self) {
-        let _ = execute!(stdout(), LeaveAlternateScreen, Show);
+        let _ = execute!(stdout(), DisableBracketedPaste, LeaveAlternateScreen, Show);
         let _ = disable_raw_mode();
     }
 }
@@ -750,7 +754,7 @@ impl ActionPanel {
 /// Keep error causes and exact scope text available in the modal body instead
 /// of truncating them. A tab in a backend result separates its fields, while
 /// tabs and other terminal controls must never reach the renderer.
-fn wrap_action_detail(text: &str, width: usize) -> Vec<String> {
+pub(super) fn wrap_action_detail(text: &str, width: usize) -> Vec<String> {
     if width == 0 {
         return Vec::new();
     }
@@ -801,13 +805,17 @@ pub(in crate::commands) fn run_dashboard(
     let mut rows = RowsLane::default();
     let mut metrics = MetricsLane::default();
     let mut plan = PlanPanel::default();
+    let mut logs = super::logs::LogsPanel::default();
     let mut action_panel = ActionPanel::default();
+    let mut exec = ExecPanel::default();
     let _guard = TerminalGuard::enter()?;
     let mut redraw = true;
     let mut stale = false;
     let mut size = terminal::size()?;
     loop {
         redraw |= plan.poll();
+        redraw |= logs.poll();
+        redraw |= exec.poll();
         let was_mutating = action_panel.mutation.is_some();
         redraw |= action_panel.poll();
         if was_mutating && action_panel.mutation.is_none() {
@@ -843,8 +851,12 @@ pub(in crate::commands) fn run_dashboard(
         redraw |= now_stale != stale;
         stale = now_stale;
         if redraw {
-            if action_panel.showing {
+            if exec.showing() {
+                draw_lines(exec.lines(size))?;
+            } else if action_panel.showing {
                 draw_lines(action_panel.lines(size))?;
+            } else if logs.showing() {
+                draw_lines(logs.lines(size))?;
             } else if plan.showing {
                 draw_lines(plan.lines(usize::from(size.0), usize::from(size.1)))?;
             } else {
@@ -861,9 +873,16 @@ pub(in crate::commands) fn run_dashboard(
                 rows.supersede(&mut view);
                 redraw = true;
             }
+            Event::Paste(text) => {
+                redraw |= exec.paste(&text);
+            }
             Event::Key(key) if key.kind != KeyEventKind::Release => {
                 let ctrl_c =
                     key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL);
+                if exec.showing() {
+                    redraw |= exec.handle(ctx, key, size);
+                    continue;
+                }
                 if action_panel.mutation.is_some() {
                     continue;
                 }
@@ -895,7 +914,30 @@ pub(in crate::commands) fn run_dashboard(
                     redraw = true;
                     continue;
                 }
+                if logs.showing() {
+                    match key.code {
+                        KeyCode::Esc | KeyCode::Char('l') => logs.close(),
+                        KeyCode::Down | KeyCode::Char('j') => logs.scroll(true),
+                        KeyCode::Up | KeyCode::Char('k') => logs.scroll(false),
+                        _ => continue,
+                    }
+                    redraw = true;
+                    continue;
+                }
                 if !plan.showing && key.kind == KeyEventKind::Press && key.modifiers.is_empty() {
+                    if key.code == KeyCode::Char('e') {
+                        let run =
+                            verified_selection(&view).map(|(machine, generation, attempt)| {
+                                crate::application::project::RunKey {
+                                    machine,
+                                    generation,
+                                    attempt,
+                                }
+                            });
+                        exec.open(run);
+                        redraw = true;
+                        continue;
+                    }
                     let action = match key.code {
                         KeyCode::Char('a') => Some(ProjectAction::Apply),
                         KeyCode::Char('s') => Some(ProjectAction::Stop),
@@ -930,6 +972,11 @@ pub(in crate::commands) fn run_dashboard(
                     continue;
                 }
                 match key.code {
+                    KeyCode::Char('l')
+                        if key.kind == KeyEventKind::Press && key.modifiers.is_empty() =>
+                    {
+                        logs.open(ctx, &view)
+                    }
                     KeyCode::Char('r') => {
                         rows.pending = true;
                         metrics.supersede(&mut view);
@@ -1034,10 +1081,12 @@ fn project_lines(
     line(1, &scope.to_string_lossy());
     line(
         2,
-        if width < 75 {
-            "p plan | a apply | s stop | d destroy"
-        } else {
-            "p plan | a apply | s stop | d destroy | m metrics | r refresh | q quit"
+        match width {
+            0..=74 => "p plan a apply s stop d rm e exec l log",
+            75..=89 => "p plan | a apply | s stop | d destroy | e exec | l logs | m stats | r | q",
+            _ => {
+                "p plan | a apply | s stop | d destroy | e exec | l logs | m metrics | r refresh | q quit"
+            }
         },
     );
     match &view.snapshot {

@@ -13,6 +13,8 @@ use crossterm::event::KeyCode;
 use std::time::Duration;
 
 /// Default refresh cadence; `project tui --refresh` overrides it within 1-60 seconds.
+mod exec;
+mod logs;
 mod model;
 mod shell;
 

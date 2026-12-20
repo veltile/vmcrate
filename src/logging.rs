@@ -33,6 +33,13 @@ mod unix {
     use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
     use std::path::Path;
 
+    pub(super) fn open_provider_log(path: &Path) -> io::Result<fs::File> {
+        fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
+            .open(path)
+    }
+
     /// Create `dir` and any missing parents with `mode` permissions.
     pub(super) fn create_dir_all(dir: &Path, mode: u32) -> io::Result<()> {
         fs::DirBuilder::new().recursive(true).mode(mode).create(dir)
@@ -461,8 +468,28 @@ pub fn append_event_line(
 /// Read at most `max_bytes` from the end of a log, dropping a partial first
 /// line. Keeps `events`/`tui` bounded on large streams.
 pub fn read_tail(path: &Path, max_bytes: u64) -> Result<String> {
+    tail_from_file(fs::File::open(path)?, max_bytes)
+}
+
+/// A provider log is a regular file, never a pipe/device or a final symlink.
+pub(crate) fn read_provider_tail(path: &Path, max_bytes: u64) -> Result<String> {
+    #[cfg(unix)]
+    let file = unix::open_provider_log(path)?;
+    #[cfg(not(unix))]
+    let file = {
+        if !fs::symlink_metadata(path)?.is_file() {
+            anyhow::bail!("provider log is not a regular file");
+        }
+        fs::File::open(path)?
+    };
+    if !file.metadata()?.is_file() {
+        anyhow::bail!("provider log is not a regular file");
+    }
+    tail_from_file(file, max_bytes)
+}
+
+fn tail_from_file(mut file: fs::File, max_bytes: u64) -> Result<String> {
     use std::io::{Read, Seek, SeekFrom};
-    let mut file = fs::File::open(path)?;
     let len = file.metadata()?.len();
     let start = len.saturating_sub(max_bytes);
     file.seek(SeekFrom::Start(start))?;
