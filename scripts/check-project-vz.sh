@@ -94,6 +94,7 @@ if [[ -z "$bundle" ]]; then
     fi
     [[ "$actual" == "$expected" ]] || echo "WARNING: unpinned kernel override: actual $actual, expected $expected" >&2
 fi
+if [[ -z "$bundle" ]]; then
 lld=$(find "$(rustc --print sysroot)/lib/rustlib" -name rust-lld -type f -print -quit)
 test -x "$lld"
 mkfs=$(command -v mke2fs || true)
@@ -101,7 +102,6 @@ if [[ -z "$mkfs" && -x /opt/homebrew/opt/e2fsprogs/sbin/mke2fs ]]; then
     mkfs=/opt/homebrew/opt/e2fsprogs/sbin/mke2fs
 fi
 [[ -n "$mkfs" ]] || { echo "mke2fs is required" >&2; exit 2; }
-if [[ -z "$bundle" ]]; then
     (cd "$root" && cargo build --offline --locked)
     (cd "$runner" && cargo build --offline --locked && \
     CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER="$lld" \
@@ -109,13 +109,14 @@ if [[ -z "$bundle" ]]; then
     cargo build --offline --locked -p guest-agent --bin vmagent --release --target aarch64-unknown-linux-musl)
     export VMCRATE_MICRO_SHA256="sha256:$(shasum -a 256 "$VMCRATE_MICRO_BIN" | awk '{print $1}')"
 fi
-tmp=$(mktemp -d /tmp/bw-smoke.XXXXXX)
+tmp=$(mktemp -d /tmp/vt.XXXXXX)
 printf 'Scratch project: %s\n' "$tmp"
 export VMCRATE_STATE_DIR="$tmp/state"
 cd "$tmp"
 mkdir root image
 cp "$kernel" image/vmlinux
-if [[ -n "$bundle" ]]; then cp "$demo/image/rootfs.ext4" image/rootfs.ext4; cp "$demo/veltile.yaml" veltile.yaml; else cp "$runner/target/aarch64-unknown-linux-musl/release/vmagent" root/; fi
+if [[ -n "$bundle" ]]; then cp "$demo/image/rootfs.ext4" image/rootfs.ext4; else
+cp "$runner/target/aarch64-unknown-linux-musl/release/vmagent" root/
 cat > fixture.rs <<'RUST'
 fn main() {
     let args: Vec<_> = std::env::args().collect();
@@ -135,7 +136,6 @@ fn main() {
 }
 RUST
 rustc -C linker="$lld" -C linker-flavor=ld.lld --target aarch64-unknown-linux-musl fixture.rs -o root/fixture
-if [[ -z "$bundle" ]]; then
     truncate -s 48M image/rootfs.ext4
     "$mkfs" -q -F -t ext4 -d root image/rootfs.ext4
 fi
@@ -152,7 +152,10 @@ for path in map(Path, ("image/vmlinux", "image/rootfs.ext4")):
 print("sha256:" + hasher.hexdigest())
 PY
 )
-if [[ -n "$bundle" ]]; then cp "$demo/veltile.yaml" veltile.yaml; else cat > veltile.yaml <<YAML
+if [[ -n "$bundle" ]]; then
+    [[ "$digest" == "$bundle_digest" ]] || { echo "demo digest mismatch" >&2; exit 2; }
+    cp "$demo/veltile.yaml" veltile.yaml
+else cat > veltile.yaml <<YAML
 apiVersion: veltile.dev/v1alpha1
 kind: Project
 machines:
@@ -240,7 +243,7 @@ assert len(before) == 1, "expected just the isolated smoke project registry"
 master, slave = pty.openpty()
 fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 30, 100, 0, 0))
 process = subprocess.Popen(
-    [sys.argv[1], "tui", "-f", str(manifest), "--refresh", "60", "--no-color"],
+    [sys.argv[1], "project", "tui", "-f", str(manifest), "--refresh", "60"],
     stdin=slave, stdout=slave, stderr=slave,
     env={**os.environ, "TERM": "xterm-256color"},
 )
@@ -337,8 +340,7 @@ def require(condition, message):
 with open(path, encoding="utf-8") as stream:
     result = json.load(stream)
 require(type(result) is dict, "expected a JSON object")
-version = result.get("version")
-require(type(version) is int and version == 1, "expected project stats version 1")
+require(result.get("schema") == "veltile.dev/stats/v1", "unexpected stats schema")
 require(result.get("machine_id") == machine, "unexpected machine_id")
 guest = result.get("guest")
 require(type(guest) is dict and guest.get("status") == "ok", "guest.status must be ok")
@@ -370,4 +372,10 @@ find "$VMCRATE_STATE_DIR" -name overlay.img | grep overlay
 "$bin" project destroy --confirm
 test -z "$(find "$VMCRATE_STATE_DIR" -name overlay.img)"
 "$bin" project status
+"$bin" project apply
+"$bin" project status
+"$bin" project logs smoke > smoke.log
+"$bin" project stop
+"$bin" project destroy --confirm
+test -z "$(find "$VMCRATE_STATE_DIR" -name overlay.img)"
 echo PROJECT_VZ_LIVE_OK
