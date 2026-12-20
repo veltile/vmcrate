@@ -356,9 +356,11 @@ directory names
 - **[src/guest_transport.rs](src/guest_transport.rs)** — the bounded guest
   channel trait (`GuestTransport`: exec/probe/shutdown with
   `ExecLimits`) and its Tart implementation, one `tart exec -i <vm>` child per
-  exec ([src/guest_transport.rs:36-78](src/guest_transport.rs)); the guest argv
-  follows a `--` end-of-options separator after the VM name, so an argument
-  starting with `-` reaches the guest and never tart's own parser
+  exec ([src/guest_transport.rs:36-78](src/guest_transport.rs)); the guest
+  argv follows the VM name verbatim — `tart exec` has no end-of-options
+  separator on Tart 2.42.x (a `--` after the VM name is passed to the guest
+  and fails there with exit 125), so a guest argument starting with `-` is
+  parsed by tart itself and such commands are wrapped in `sh -c`
   ([src/guest_transport.rs](src/guest_transport.rs), both exec builders;
   pinned by `tests/guest_transport.rs`). No transport
   uses guest networking; there is no file push/pull and no interactive TTY in
