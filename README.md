@@ -195,7 +195,7 @@ With `-o json`, stdout carries exactly one versioned document:
 | Code | Meaning |
 |---|---|
 | 0 | Success. For `status`/`stats`: every admitted machine is in a confirmed steady state. |
-| 1 | Invalid spec, unknown machine, or a refusal that happened before any effect. |
+| 1 | Invalid spec, unknown machine, or a refusal that happened before any effect. For `status`/`stats` also: a machine is not in a confirmed steady state (the rows say which). |
 | 2 | Command-line usage error. |
 | 3 | Unsupported: the (host, mode, driver, target) tuple is not a claimed profile. |
 | 4 | Denied by project policy. |
