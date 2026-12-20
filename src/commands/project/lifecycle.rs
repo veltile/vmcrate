@@ -1605,7 +1605,8 @@ fn require_disk_ownership(
 }
 
 /// Destroy one stopped machine and drop it from the registry. A refusal
-/// leaves the machine registered in its `Destroying` phase.
+/// before the phase change leaves the machine unchanged; the purge itself is
+/// the only step that can leave it registered in its `Destroying` phase.
 fn destroy_one(scope: &ProjectScope, current: &mut ProjectState, name: &str) -> Result<()> {
     let run = &current.machines[name];
     let confirmed = confirmed_stopped(scope, name, run)?;
@@ -1613,6 +1614,39 @@ fn destroy_one(scope: &ProjectScope, current: &mut ProjectState, name: &str) -> 
         bail!("{name}: destroy changed during operation");
     }
     require_disk_ownership(scope, name, run, "destroy binding changed")?;
+    // The purge is proven against the disk identity, but a start that never
+    // completed records it only in the provider's disk.json — the runtime
+    // writes it before the VM starts, so it exists even when no start ever
+    // reached Ready. Resolve it BEFORE the phase changes: refusing a
+    // Destroying machine here would leave it stuck between stop and destroy.
+    let disk_id = if tart::is_tart(run) {
+        None
+    } else {
+        Some(match run.disk_id.clone() {
+            Some(disk_id) => disk_id,
+            None => {
+                let disk_path = scope
+                    .ctx
+                    .state
+                    .dir
+                    .join("micro")
+                    .join(name)
+                    .join("disk.json");
+                match read_created_disk_id(&disk_path, name) {
+                    Ok(disk_id) => disk_id,
+                    Err(error) => {
+                        return Err(exit::error(
+                            Failure::Invalid,
+                            format!(
+                                "{name}: destroy could not read the disk identity from {}: {error:#}; nothing was changed",
+                                disk_path.display()
+                            ),
+                        ));
+                    }
+                }
+            }
+        })
+    };
     if current.machines[name].phase != Phase::Destroying {
         current.machines.get_mut(name).unwrap().phase = Phase::Destroying;
         scope.save(current)?;
@@ -1622,15 +1656,19 @@ fn destroy_one(scope: &ProjectScope, current: &mut ProjectState, name: &str) -> 
         tart::destroy(scope, name, run)?;
     } else {
         let attempt = run.attempt_id.clone();
-        let disk_id = run
-            .disk_id
-            .clone()
-            .context("missing recorded disk identity")?;
+        let generation = run.generation.clone();
+        let disk_id = disk_id.context("missing recorded disk identity")?;
+        // Record a resolved identity before the purge: a crash mid-destroy
+        // leaves the binding the retry needs.
+        if current.machines[name].disk_id.is_none() {
+            current.machines.get_mut(name).unwrap().disk_id = Some(disk_id.clone());
+            scope.save(current)?;
+        }
         let purge = api::purge_project_run(
             &scope.ctx.cfg,
             name,
             &scope.owner,
-            &run.generation,
+            &generation,
             &attempt,
             &disk_id,
         );
