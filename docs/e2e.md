@@ -1,10 +1,11 @@
 # End-to-end verification recipe — 0.1.0
 
-One recipe for a verifier performing live runs. The recorded run of 2026-12-19 covered
-`macos/arm64 full/tart` and the lifecycle of `macos/arm64 micro/micro`; a verifier repeats
-the recipe to reproduce those results or to extend the evidence (the microVM nonce marker,
-`linux/arm64 micro/micro`). It produces the evidence a profile needs to carry a live-run
-label in the [support matrix](support-matrix.md).
+One recipe for a verifier performing live runs. The recorded runs of 2026-12-19 and
+2026-12-20 covered `macos/arm64 full/tart`, the lifecycle of `macos/arm64 micro/micro`
+(2026-12-19) and the full recipe of `macos/arm64 micro/micro` including the nonce marker
+(2026-12-20); a verifier repeats the recipe to reproduce those results or to extend the
+evidence (`linux/arm64 micro/micro`). It produces the evidence a profile needs to carry a
+live-run label in the [support matrix](support-matrix.md).
 
 ## Safety rules — read first
 
