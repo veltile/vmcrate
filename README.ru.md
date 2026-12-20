@@ -164,7 +164,7 @@ vmcrate project exec -f bewray.yaml sandbox -- /path/to/program
 | `vmcrate project status` | Наблюдаемое состояние машин проекта. |
 | `vmcrate project exec MACHINE -- ARGV…` | Выполнить argv внутри допущенного гостя. Без shell-интерполяции. |
 | `vmcrate project stats MACHINE` | Метрики гостевого агента одной машины. |
-| `vmcrate project tui` | Живая панель состояния и гостевых метрик. |
+| `vmcrate project tui` | Живая панель состояния и гостевых метрик; переключатель метрик (клавиша `m`) показывает ту же гостевую выборку, что `project stats`, для проверенного запуска выбранной машины. |
 | `vmcrate project logs MACHINE` | Ограниченный хвост провайдерского лога одной машины. |
 | `vmcrate project stop` | Остановить машины этого проекта; диски сохраняются. |
 | `vmcrate project destroy` | Перечислить диски проекта; с `--confirm` удалить диски остановленных. |
