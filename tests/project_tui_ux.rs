@@ -314,6 +314,73 @@ mod pty {
         assert_eq!(fs::read_to_string(state).unwrap(), original);
     }
 
+    /// With `m` on and the selected machine's run exactly verified, the
+    /// bottom line shows the same guest sample `project stats` reads —
+    /// fetched on the background lane (navigation stays responsive), not on
+    /// the render path. The binding here is Verified: the rows probe
+    /// observed `running` for the recorded attempt, and the lane fetches
+    /// the sample of exactly that run.
+    #[test]
+    fn metrics_toggle_shows_the_verified_run_sample() {
+        let fixture = Fixture::new();
+        let manifest = fixture.0.join("bewray.yaml");
+        let owner = format!(
+            "p{:x}",
+            Sha256::digest(manifest.as_os_str().as_encoded_bytes())
+        );
+        let scope = fixture.0.join("state/p").join(&owner[..25]);
+        let slot = scope.join("micro/demo");
+        fs::create_dir_all(&slot).unwrap();
+        let attempt = "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd";
+        let generation = "abababababababababababababababab";
+        let state = scope.join("project.json");
+        let original = serde_json::json!({"owner": owner, "machines": {"demo": {
+            "phase":"ready", "generation": generation, "attempt_id": attempt,
+            "desired": {"image": "fixture", "digest": "fixture", "cpu": 1, "memory": 384, "exec": false}
+        }}}).to_string();
+        fs::write(&state, &original).unwrap();
+        fs::write(
+            slot.join("instance.conf"),
+            format!("ATTEMPT_ID={attempt}\n"),
+        )
+        .unwrap();
+        let fake = fixture.0.join("fake-provider");
+        fs::write(&fake, format!(r#"#!/bin/sh
+printf '%s\n' "$*" >> calls
+case "$1" in
+  status)
+    printf '{{"schema_version":2,"image":null,"name":"demo","pid":123,"state":"running","generation":"{generation}","attempt_id":"{attempt}","owner_run_id":"{owner}","agent":{{"peer":"v2","exec2":true,"flush":true}}}}\n' ;;
+  stats)
+    printf '{{"schema_version":1,"name":"demo","source":"guest","status":"ok","sample":{{"cpu_total_ticks":10,"cpu_busy_ticks":4,"uptime_ms":1000,"mem_total_bytes":2048,"mem_available_bytes":null}}}}\n' ;;
+  *) exit 2 ;;
+esac
+"#)).unwrap();
+        fs::set_permissions(&fake, fs::Permissions::from_mode(0o700)).unwrap();
+        let mut terminal = Terminal::start(
+            fixture.command(&["project", "tui", "-f", "bewray.yaml", "--refresh", "60"]),
+            80,
+            24,
+        );
+        terminal.until("running  verified");
+        terminal.send(b"m");
+        terminal.until("Guest metrics: cpu 4/10 ticks");
+        terminal.send(b"q");
+        let (exit, output) = terminal.finish();
+        assert!(exit.success(), "{output}");
+        let calls_log = fs::read_to_string(fixture.0.join("calls")).unwrap();
+        let calls: Vec<&str> = calls_log.lines().collect();
+        assert_eq!(calls.len(), 3, "{calls:?}");
+        assert_eq!(calls[0], "status --name demo --read-only");
+        assert_eq!(calls[1], "status --name demo --read-only");
+        assert!(
+            calls[2].starts_with("stats --name demo --owner ")
+                && calls[2].ends_with(&format!("--attempt {attempt}")),
+            "{calls:?}"
+        );
+        // The lane reads the registry; it never writes.
+        assert_eq!(fs::read_to_string(state).unwrap(), original);
+    }
+
     #[test]
     fn slow_probe_keeps_navigation_responsive_and_next_viewport_starts_with_selected() {
         let fixture = Fixture::new();

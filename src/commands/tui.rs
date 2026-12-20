@@ -324,6 +324,71 @@ pub(super) fn run_project(ctx: &Ctx, path: &std::path::Path, refresh: Option<u64
     shell::run_dashboard(ctx, path.to_owned(), refresh)
 }
 
+/// One bounded guest-metrics fetch for the dashboard's background lane: the
+/// same observation and sample `project stats` reads, pinned to the exact
+/// recorded run (`generation`, `attempt_id`) the report verified. The
+/// render path never calls this — the shell runs it on the lane only, and
+/// a reply for a superseded request is dropped by ticket identity. `Ok`
+/// carries a guest document with a sample; `Err` carries the typed reason
+/// (`select a machine first` and `exact current run is not verified` are
+/// decided on the render path from stored report state, so the lane itself
+/// answers `not ready`, `unreachable`, the document's own status word, or a
+/// failure message). Public so the integration suite drives the fake
+/// provider against the lane directly.
+pub fn project_guest_metrics(
+    ctx: &Ctx,
+    manifest: &std::path::Path,
+    machine: &str,
+    generation: &str,
+    attempt_id: &str,
+    deadline: std::time::Instant,
+) -> Result<serde_json::Value, String> {
+    super::project::lifecycle::tui_metrics(
+        ctx,
+        manifest,
+        machine,
+        generation,
+        attempt_id,
+        deadline,
+        || false,
+    )
+}
+
+/// Compact one-line rendering of a guest sample document: the cpu tick
+/// counters, uptime and memory the `veltile.dev/stats/v1` observation
+/// carries, present fields only. `None` when the document carries no
+/// sample.
+pub fn guest_metrics_summary(document: &serde_json::Value) -> Option<String> {
+    let sample = document.get("sample")?;
+    let mut parts: Vec<String> = Vec::new();
+    if let (Some(busy), Some(total)) = (
+        sample
+            .get("cpu_busy_ticks")
+            .and_then(serde_json::Value::as_u64),
+        sample
+            .get("cpu_total_ticks")
+            .and_then(serde_json::Value::as_u64),
+    ) {
+        parts.push(format!("cpu {busy}/{total} ticks"));
+    }
+    if let Some(ms) = sample.get("uptime_ms").and_then(serde_json::Value::as_u64) {
+        parts.push(format!("up {}.{:03}s", ms / 1000, ms % 1000));
+    }
+    let total = sample
+        .get("mem_total_bytes")
+        .and_then(serde_json::Value::as_u64);
+    let available = sample
+        .get("mem_available_bytes")
+        .and_then(serde_json::Value::as_u64);
+    if let Some(total) = total {
+        match available {
+            Some(available) => parts.push(format!("mem {available}/{total}B")),
+            None => parts.push(format!("mem {total}B")),
+        }
+    }
+    (!parts.is_empty()).then(|| parts.join(" | "))
+}
+
 #[cfg(test)]
 mod tests {
     use super::truncate;
