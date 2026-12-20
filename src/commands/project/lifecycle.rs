@@ -2288,16 +2288,25 @@ struct DestroyFile {
 }
 
 #[cfg(unix)]
-fn destroy_file(path: &Path, read_record: bool) -> Result<DestroyFile> {
+fn destroy_file(
+    path: &Path,
+    read_record: bool,
+    firecracker_workspace: bool,
+) -> Result<DestroyFile> {
     use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
 
     let signature = |m: fs::Metadata| -> Result<Vec<u64>> {
-        if !m.is_file() || m.nlink() != 1 || m.len() == 0 {
-            bail!("destroy requires a non-empty, singly linked regular file");
+        if !m.is_file()
+            || m.len() == 0
+            || m.nlink() == 0
+            || (!firecracker_workspace && m.nlink() != 1)
+        {
+            bail!("destroy requires a non-empty regular file with an expected link count");
         }
         Ok(vec![
             m.dev(),
             m.ino(),
+            m.nlink(),
             m.mode().into(),
             m.uid().into(),
             m.gid().into(),
@@ -2340,7 +2349,11 @@ fn destroy_file(path: &Path, read_record: bool) -> Result<DestroyFile> {
 }
 
 #[cfg(not(unix))]
-fn destroy_file(_path: &Path, _read_record: bool) -> Result<DestroyFile> {
+fn destroy_file(
+    _path: &Path,
+    _read_record: bool,
+    _firecracker_workspace: bool,
+) -> Result<DestroyFile> {
     bail!("dashboard destroy requires stable local file identity")
 }
 
@@ -2362,7 +2375,7 @@ fn destroy_revision(scope: &ProjectScope, name: &str, run: &MachineRun) -> Resul
             bail!("{name}: destroy requires a local registry directory");
         }
     }
-    let disk_record = destroy_file(&instance.join("disk.json"), true)?;
+    let disk_record = destroy_file(&instance.join("disk.json"), true, false)?;
     let disk_document: serde_json::Value = serde_json::from_slice(&disk_record.content)?;
     let disk_id = disk_document["disk_id"]
         .as_str()
@@ -2377,7 +2390,8 @@ fn destroy_revision(scope: &ProjectScope, name: &str, run: &MachineRun) -> Resul
             "{name}: disk identity does not match the project registry"
         )));
     }
-    let disk_path = if cfg!(target_os = "linux") {
+    let firecracker_workspace = cfg!(target_os = "linux");
+    let disk_path = if firecracker_workspace {
         micro.join(format!("workspace-{name}-{}.ext4", run.generation))
     } else {
         instance.join("overlay.img")
@@ -2386,8 +2400,11 @@ fn destroy_revision(scope: &ProjectScope, name: &str, run: &MachineRun) -> Resul
         run: serde_json::to_vec(run)?,
         disk_id: disk_id.to_owned(),
         disk_record,
-        instance_record: destroy_file(&instance.join("instance.conf"), true)?,
-        disk: destroy_file(&disk_path, false)?,
+        instance_record: destroy_file(&instance.join("instance.conf"), true, false)?,
+        // Firecracker deliberately hard-links this generation's authoritative
+        // workspace into its jail. Bind the link count as well as dev/inode;
+        // only the provider's existing bound purge can remove its jail files.
+        disk: destroy_file(&disk_path, false, firecracker_workspace)?,
     })
 }
 

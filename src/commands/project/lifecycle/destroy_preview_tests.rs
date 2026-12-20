@@ -64,12 +64,12 @@ fn disk_identity_rejects_same_size_inode_replacement_and_links() {
     let disk = fixture.join("overlay.img");
     let replacement = fixture.join("replacement");
     fs::write(&disk, b"abcd").unwrap();
-    let before = destroy_file(&disk, false).unwrap();
+    let before = destroy_file(&disk, false, false).unwrap();
     fs::write(&replacement, b"abcd").unwrap();
     fs::rename(&replacement, &disk).unwrap();
-    assert!(before != destroy_file(&disk, false).unwrap());
+    assert!(before != destroy_file(&disk, false, false).unwrap());
     symlink(&disk, &replacement).unwrap();
-    assert!(destroy_file(&replacement, false).is_err());
+    assert!(destroy_file(&replacement, false, false).is_err());
 }
 
 struct Populated {
@@ -199,4 +199,31 @@ fn purge_failure_with_valid_preview_stops_before_next_target() {
     let state = fixture.scope.read().unwrap();
     assert_eq!(state.machines["worker"].phase, Phase::Destroying);
     assert_eq!(state.machines["worker-two"].phase, Phase::Stopped);
+}
+
+#[test]
+fn firecracker_workspace_binds_the_expected_hard_link_count() {
+    let (fixture, _, _) = vacancy_fixture();
+    let workspace = fixture.join("workspace-worker-b.ext4");
+    let jail_disk = fixture.join("jail-disk.ext4");
+    fs::write(&workspace, b"disk").unwrap();
+    fs::hard_link(&workspace, &jail_disk).unwrap();
+    assert!(destroy_file(&workspace, false, false).is_err());
+    let linked = destroy_file(&workspace, false, true).unwrap();
+    fs::remove_file(jail_disk).unwrap();
+    assert!(destroy_file(&workspace, false, true).unwrap() != linked);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn linux_preview_accepts_provider_workspace_link_and_fences_link_changes() {
+    let fixture = populated_fixture();
+    let jail_disk = fixture.disk.with_extension("jail-disk.ext4");
+    fs::hard_link(&fixture.disk, &jail_disk).unwrap();
+    let preview = project_destroy_preview(&fixture.parent, &fixture.manifest).unwrap();
+    assert_eq!(preview.targets, ["worker", "worker-two"]);
+    fs::remove_file(jail_disk).unwrap();
+    let result = project_destroy_confirm(&fixture.parent, preview);
+    assert!(result.result.unwrap_err().to_string().contains("stale"));
+    assert!(!fixture.purges.exists());
 }
