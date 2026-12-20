@@ -1,4 +1,4 @@
-//! Shared Tart-compatible and Vetu roster table decoding.
+//! Shared Tart-compatible roster table decoding — pre-removal history: Vetu, the removed predecessor driver, used the same table shape.
 //! Provider transport, host admission, and state interpretation stay separate.
 
 use anyhow::{Result, bail};

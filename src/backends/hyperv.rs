@@ -41,22 +41,22 @@
 //! VHDX/VHD parent disks; remote registry references have no verified
 //! Hyper-V download path and fail closed in `pull`.
 //!
-//! ## Mount push-copy semantics (A2.3, `host_mounts = limited`)
+//! ## Mount push-copy semantics (A2.3, `host_mounts = limited`) — pre-removal history
 //!
-//! Hyper-V has no shared-folder device, so mounts are materialized as a
-//! **one-way snapshot copied into the guest at start**, mirroring the tart
-//! integration points without a trait change: `build_run_args` encodes each
-//! mount as a `--push-mount=\<alias\>:\<source\>:\<os\>` run argument (the tart
-//! analogue is `--dir=NAME:HOST_PATH`; sanitized mounts encode the
-//! secret-free copy under `vm_sync_root`, tart parity), and `run_detached` —
-//! which the start flow already calls with those arguments — consumes the
-//! markers and drives `Copy-VMFile`. The honest limits of the capability:
+//! Pre-removal history (the `vmcrate mount` surface was removed with the legacy CLI;
+//! no shipped path reaches this adapter — Unix builds compile only the fail-closed
+//! stub), kept for the Windows work. Hyper-V has no shared-folder device, so mounts
+//! were materialized as a **one-way snapshot copied into the guest at start**,
+//! mirroring the tart integration points: `build_run_args` encodes each mount as a
+//! `--push-mount=\<alias\>:\<source\>:\<os\>` run argument (the tart analogue is
+//! `--dir=NAME:HOST_PATH`; sanitized mounts encode the secret-free copy under
+//! `vm_sync_root`), and `run_detached` — which the start flow calls with those arguments — consumes the markers and drives `Copy-VMFile`. The honest limits of the capability:
 //!
 //! - **Snapshot, not a share.** The guest receives a copy at start; host
 //!   edits afterwards never reach the guest and guest edits never reach the
 //!   host (sync-back is out of scope — there is no pull path; anything that
-//!   would request one fails closed). `vmcrate mount add`/`sync` wording
-//!   ("applied on start") stays literally true.
+//!   would request one fails closed). The `vmcrate mount add`/`sync` commands
+//!   this described were removed; "applied on start" is gone with them.
 //! - **`ro` is advisory here.** Files land writable in the guest; the
 //!   read-only flag cannot be enforced through `Copy-VMFile`.
 //! - **Content filters.** Only regular files are pushed (empty directories
@@ -750,7 +750,7 @@ mod windows_impl {
         }
 
         /// The driving PowerShell version (Hyper-V has no CLI version to
-        /// probe); "ok" when the output cannot be read — tart/vetu parity.
+        /// probe); "ok" when the output cannot be read — the tart driver's lenient shape (vetu, the removed predecessor, matched it).
         fn version(&self, cfg: &Config) -> String {
             ps(
                 cfg,
