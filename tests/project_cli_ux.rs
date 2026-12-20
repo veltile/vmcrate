@@ -513,3 +513,96 @@ fn invalid_explicit_human_plan_does_not_print_actions_or_touch_state() {
     assert!(env.calls_log().is_empty());
     assert!(!env.state_dir().join("p").exists());
 }
+
+/// A project with one admitted micro machine, whose registry the test
+/// writes directly: `project logs` reads only the registry and the log
+/// file, so no provider step is needed to place the machine.
+fn logs_fixture(tag: &str, machine: &str) -> (Env, String, std::path::PathBuf) {
+    use sha2::Digest as _;
+    let env = setup(tag);
+    let bundle = env.tmp.join("image");
+    fs::create_dir_all(&bundle).unwrap();
+    fs::write(bundle.join("vmlinux"), b"kernel").unwrap();
+    fs::write(bundle.join("rootfs.ext4"), b"disk").unwrap();
+    let digest = common::canonical_bundle_digest(&bundle);
+    let manifest = env.tmp.join(format!("{tag}.yaml"));
+    fs::write(
+        &manifest,
+        format!(
+            "apiVersion: veltile.dev/v1alpha1\nkind: Project\nmachines:\n  - name: {machine}\n    mode: micro\n    driver: micro\n    image: ./image\n    imageDigest: {digest}\n"
+        ),
+    )
+    .unwrap();
+    let owner = format!(
+        "p{:x}",
+        sha2::Sha256::digest(
+            manifest
+                .canonicalize()
+                .unwrap()
+                .as_os_str()
+                .as_encoded_bytes()
+        )
+    );
+    let scope = env.state_dir().join("p").join(&owner[..25]);
+    fs::create_dir_all(&scope).unwrap();
+    let state = serde_json::json!({"owner": owner, "machines": {machine: {
+        "phase": "ready",
+        "generation": "abababababababababababababababab",
+        "attempt_id": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+        "desired": {"image": "fixture", "digest": "fixture", "cpu": 1, "memory": 384, "exec": false}
+    }}});
+    fs::write(scope.join("project.json"), state.to_string()).unwrap();
+    (env, manifest.to_string_lossy().into_owned(), scope)
+}
+
+/// A source that has not logged yet is legitimate: exit 0 with the explicit
+/// marker, never a silent empty `[provider]` section.
+#[test]
+fn logs_marks_a_missing_provider_log_instead_of_silent_emptiness() {
+    let (env, file, _scope) = logs_fixture("ulg1", "probe");
+    let output = env.run(&["project", "logs", "-f", &file, "probe"], &[]);
+    assert_success(&output, "a missing log is exit 0");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("[provider]"), "{stdout}");
+    assert!(stdout.contains("(no provider log yet)"), "{stdout}");
+    assert!(stdout.contains("[boot] unavailable"), "{stdout}");
+}
+
+/// Any read failure other than `NotFound` is a typed `uncertain` refusal:
+/// a directory named `probe.log` cannot be read, so the command exits 6
+/// with the typed message instead of an empty successful log.
+#[test]
+fn logs_refuses_an_unreadable_provider_log_instead_of_exit_0() {
+    let (env, file, scope) = logs_fixture("ulg2", "probe");
+    fs::create_dir_all(scope.join("logs").join("probe.log")).unwrap();
+    let output = env.run(&["project", "logs", "-f", &file, "probe"], &[]);
+    assert_eq!(output.status.code(), Some(6), "{}", out_str(&output));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("cannot read the provider log for 'probe'"),
+        "{stderr}"
+    );
+    assert!(output.stdout.is_empty(), "{}", out_str(&output));
+}
+
+/// A readable tail renders exactly as before: `[provider]`, the redacted
+/// content, and no missing-source marker.
+#[test]
+fn logs_prints_a_normal_tail_unchanged() {
+    let (env, file, scope) = logs_fixture("ulg3", "probe");
+    let log_dir = scope.join("logs");
+    fs::create_dir_all(&log_dir).unwrap();
+    fs::write(
+        log_dir.join("probe.log"),
+        "provider boot line\nsecond line\n",
+    )
+    .unwrap();
+    let output = env.run(&["project", "logs", "-f", &file, "probe"], &[]);
+    assert_success(&output, "a normal tail");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.starts_with("[provider]\nprovider boot line\nsecond line\n"),
+        "{stdout}"
+    );
+    assert!(!stdout.contains("(no provider log yet)"), "{stdout}");
+}
