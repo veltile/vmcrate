@@ -99,8 +99,8 @@ case "$cmd" in
     echo running > "$FAKE/state.$name"
     exec "$FAKE/tart run/runner" "$name" ;;
   exec)
-    [ "${1:-}" = -i ] || { echo "fake tart: exec needs -i <vm>" >&2; exit 2; }
-    name="$2"; shift 2
+    [ "${1:-}" = -i ] || { echo "fake tart: exec needs -i <vm>" >&2; exit 2; }; name="$2"; shift 2
+    [ "${1:-}" = -- ] || { echo "fake tart: exec needs -- before the guest argv" >&2; exit 2; }; shift
     [ "$(state_of "$name")" = running ] || { echo "fake tart: VM $name is not running" >&2; exit 1; }
     [ ! -f "$FAKE/run-crashes" ] || { echo "fake tart: VM $name: guest agent is unreachable" >&2; exit 1; }
     log "guest[$name] $*"

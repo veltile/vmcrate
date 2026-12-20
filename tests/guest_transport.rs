@@ -80,6 +80,40 @@ fn exec_and_persistent_stream_preserve_binary_bytes() {
     fs::remove_dir_all(root).unwrap();
 }
 
+#[test]
+fn exec_passes_the_guest_argv_after_tarts_end_of_options_marker() {
+    let root = unique_root("argv-marker");
+    let shim = root.join("fake-tart");
+    fs::write(
+        &shim,
+        "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$0.argv\"\nexec cat\n",
+    )
+    .unwrap();
+    fs::set_permissions(&shim, fs::Permissions::from_mode(0o700)).unwrap();
+    let transport = TartGuestTransport::new(&shim, "test-agent").unwrap();
+    let output = transport
+        .exec(
+            // a guest argv whose first element starts with `-` must reach the
+            // guest verbatim, never tart's own argument parser
+            &[OsString::from("-version"), OsString::from("--flag=value")],
+            None,
+            ExecLimits {
+                timeout: Duration::from_secs(5),
+                max_stdin_bytes: 0,
+                max_stdout_bytes: 1024,
+                max_stderr_bytes: 1024,
+            },
+        )
+        .unwrap();
+    assert!(output.status.success());
+    let argv = fs::read_to_string(root.join("fake-tart.argv")).unwrap();
+    assert_eq!(
+        argv, "exec\n-i\ntest-agent\n--\n-version\n--flag=value\n",
+        "the guest argv must travel after the end-of-options marker"
+    );
+    fs::remove_dir_all(root).unwrap();
+}
+
 // ---------------------------------------------------------------------------
 // GuestTransport trait (task B2.1)
 // ---------------------------------------------------------------------------
