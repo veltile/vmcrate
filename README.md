@@ -12,7 +12,7 @@ vmcrate project <validate|plan|apply|status|exec|stats|tui|logs|stop|destroy>
 
 > [Русская версия](README.ru.md) · [User wiki](wiki/README.md) · [Documentation index](docs/README.md)
 
-The release (0.1.0) ships this surface only. The earlier imperative
+The release (0.1.1) ships this surface only. The earlier imperative
 VM manager and its commands (`create`, `start`, `rm`, `compose`, `run`, `init`, …),
 GUI desktop mode, host mounts, secrets, OAuth, sandboxes, Sandboxfile, and the vetu
 driver were removed; release history lives in Git. Hyper-V is not a project driver:
@@ -240,7 +240,7 @@ them by the status output: [docs/recovery.md](docs/recovery.md).
 
 Two profiles carry a full live PASS, and one none. Read the labels
 precisely: [support matrix](docs/support-matrix.md), [E2E recipe](docs/e2e.md), and the
-[release notes](docs/releases/0.1.0.md).
+[release notes](docs/releases/0.1.1.md).
 
 ## Development
 

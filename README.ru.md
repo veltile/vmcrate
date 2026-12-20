@@ -12,7 +12,7 @@ vmcrate project <validate|plan|apply|status|exec|stats|tui|logs|stop|destroy>
 
 > [English version](README.md) · [Вики пользователя](wiki/README.md) · [Оглавление документации](docs/README.md)
 
-Релиз (0.1.0) поставляет только эту поверхность. Прежний императивный
+Релиз (0.1.1) поставляет только эту поверхность. Прежний императивный
 менеджер VM и его команды (`create`, `start`, `rm`, `compose`, `run`, `init`, …),
 режим GUI-десктопа, хост-маунты, секреты, OAuth, песочницы, Sandboxfile, а также
 драйвер vetu удалены; история релизов живёт в Git. Hyper-V — не драйвер проекта:
@@ -246,7 +246,7 @@ vmcrate project exec -f bewray.yaml sandbox -- /path/to/program
 
 Два профиля имеют полный живой PASS, один — ничего. Читайте метки точно:
 [матрица поддержки](docs/support-matrix.md), [E2E-рецепт](docs/e2e.md) и
-[заметки о релизе](docs/releases/0.1.0.md).
+[заметки о релизе](docs/releases/0.1.1.md).
 
 ## Разработка
 

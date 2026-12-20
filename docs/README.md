@@ -32,7 +32,7 @@ Current documentation for the release — one product surface:
 
 ## History and decisions
 
-- [releases/](releases/0.1.0.md) — release notes; 0.1.0 is the current release,
+- [releases/](releases/0.1.1.md) — release notes; 0.1.1 is the current release,
   earlier files are history. Release history lives in Git.
 - [adr/](adr/) — architecture decision records. Some record decisions that later
   releases superseded; each file's status header is authoritative.

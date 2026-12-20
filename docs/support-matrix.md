@@ -1,4 +1,4 @@
-# Support matrix — 0.1.0
+# Support matrix — 0.1.1
 
 One matrix for the release. Evidence labels are used precisely; nothing is
 "supported" beyond what the evidence column states. The claimed tuples come from
@@ -88,4 +88,4 @@ machine:
 
 A profile moves from "NOT verified" to a live-run label only through recorded PASS
 verdicts on the same vmcrate/vmicro artefact pair; release history lives in Git and in
-[docs/releases/](releases/0.1.0.md).
+[docs/releases/](releases/0.1.1.md).
