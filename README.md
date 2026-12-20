@@ -251,7 +251,12 @@ cargo check --locked --all-targets --target x86_64-pc-windows-msvc
 python3 -I scripts/check-docs.py
 ```
 
-This is the CI gate, lane for lane; [CONTRIBUTING.md](CONTRIBUTING.md) explains each line.
+This is the local gate every change must pass; [CONTRIBUTING.md](CONTRIBUTING.md) explains each
+line. CI ([.github/workflows/ci.yml](.github/workflows/ci.yml)) runs every lane of it except the
+Windows cross-check, which stays local-only, and adds: clippy and `cargo check` against the Linux
+cross targets `aarch64-unknown-linux-musl` and `x86_64-unknown-linux-gnu`, the SBOM generator
+tests, a second full test + inventory lane on ubuntu, rustdoc with `-D warnings`,
+`cargo deny check advisories`, and `typos`.
 
 The test suite uses fake provider binaries and temporary state directories only; no
 test starts a real VM. SBOM and third-party licence reports are generated offline by
