@@ -69,10 +69,13 @@ obtain one, so `vmcrate project stop`, `stop --force`, `project apply`
 (exit 1 with `reconciliation_required`) and `project destroy --confirm`
 all refuse, and nothing is deleted or guessed.
 
-- Tart machines (`full/tart`) carry their evidence in the project record
-  itself: once the recorded `tart run` process is gone and Tart lists the
-  VM `stopped`, `vmcrate project stop` records `Stopped` — no receipt is
-  involved.
+- Tart machines (`full/tart`) are reconciled by the product in every
+  interrupted state, including a VM that was removed outside vmcrate: the
+  status reports the machine `unlisted`, `vmcrate project stop` records
+  `Stopped` (no provider stop is needed and none is spent),
+  `project destroy --confirm` retires the record, and the next `apply`
+  creates the machine afresh. No receipt is involved and no state
+  directory is ever removed by hand.
 - micro machines (`micro/micro`) are the case this procedure exists for:
   no surface command can confirm the attempt, so the state directory must
   be forgotten by hand.
