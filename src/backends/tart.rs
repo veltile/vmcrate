@@ -447,6 +447,21 @@ pub(crate) fn identity_alive(identity: ProcessIdentity) -> bool {
 /// name to one manifest, so an ordinary `tart` VM can never be addressed by a
 /// project command, and two projects cannot collide.
 pub(crate) fn project_vm_name(owner: &str, machine: &str) -> Result<String> {
+    registry_name("veltile", owner, machine)
+}
+
+/// Only for verifying an existing owner- and generation-bound record.
+#[cfg(unix)]
+pub(crate) fn matches_recorded_name(owner: &str, machine: &str, recorded: &str) -> bool {
+    [
+        project_vm_name(owner, machine),
+        registry_name("bewray", owner, machine),
+    ]
+    .into_iter()
+    .any(|result| result.is_ok_and(|name| name == recorded))
+}
+
+fn registry_name(prefix: &str, owner: &str, machine: &str) -> Result<String> {
     crate::security::check_vm_name(machine)?;
     let short = owner
         .get(..17)
@@ -457,7 +472,7 @@ pub(crate) fn project_vm_name(owner: &str, machine: &str) -> Result<String> {
                     .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
         })
         .context("project owner must be a 16-hex-digit hash")?;
-    let name = format!("bewray-{short}-{machine}");
+    let name = format!("{prefix}-{short}-{machine}");
     if name.len() > 64 || name.contains(['/', '\\', ':']) {
         bail!("'{machine}': derived Tart name is not a safe registry name");
     }
@@ -883,7 +898,7 @@ mod tests {
     fn listing_is_json_and_refuses_unreadable_answers() {
         let rows = parse_list(
             br#"[
-              {"Source":"local","Name":"bewray-p0123456789abcdef-a","State":"running","Running":true,"Disk":20,"Size":5,"Accessed":"2026-12-19T10:00:00Z"},
+              {"Source":"local","Name":"veltile-p0123456789abcdef-a","State":"running","Running":true,"Disk":20,"Size":5,"Accessed":"2026-12-19T10:00:00Z"},
               {"Source":"OCI","Name":"ghcr.io/cirruslabs/ubuntu@sha256:9e9d","State":"stopped","Running":false}
             ]"#,
         )
@@ -990,5 +1005,25 @@ mod tests {
         // linux guests — this unit pins the backend side of that contract)
         let args = TartBackend.build_run_args(true, "macos", "yes", &[], Path::new("/sync"));
         assert!(args.is_empty(), "{args:?}");
+    }
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn recorded_tart_names_are_bound_to_owner_and_machine() {
+    let owner = "p0123456789abcdef";
+    assert_eq!(
+        project_vm_name(owner, "web").unwrap(),
+        "veltile-p0123456789abcdef-web"
+    );
+    for prefix in ["veltile", "bewray"] {
+        let recorded = format!("{prefix}-{owner}-web");
+        assert!(matches_recorded_name(owner, "web", &recorded));
+        assert!(!matches_recorded_name(owner, "db", &recorded));
+        assert!(!matches_recorded_name(
+            "p1123456789abcdef",
+            "web",
+            &recorded
+        ));
     }
 }

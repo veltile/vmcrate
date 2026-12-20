@@ -28,14 +28,13 @@ concurrency:
 jobs:
   rc-build:
     name: rc artefact pair from pinned SHAs (no publishing)
-    runs-on: macos-14
+    runs-on: macos-15
     env:
       # On workflow_dispatch both SHAs are inputs. On a v* tag push the vmcrate
       # SHA is the tagged commit and the vmicro SHA comes from the
       # VMICRO_RC_SHA repository variable (checked by the guard step).
       VMCRATE_SHA: ${{ inputs.vmcrate_sha || github.sha }}
       VMICRO_SHA: ${{ inputs.vmicro_sha || vars.VMICRO_RC_SHA }}
-      RC_OUT: ${{ runner.temp }}/rc-out
     steps:
       - name: Require pinned revisions
         run: '[[ "$VMCRATE_SHA" =~ ^[0-9a-f]{40}$ && "$VMICRO_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "vmcrate_sha must be the full 40-hex commit to build and vmicro_sha must be a full 40-hex commit (set the vmicro_sha input, or the VMICRO_RC_SHA repository variable for tag pushes)" >&2; exit 1; }'
@@ -55,10 +54,10 @@ jobs:
           bash scripts/rc-build.sh \
             --vmcrate . --vmcrate-sha "$VMCRATE_SHA" \
             --vmicro ../vmicro --vmicro-sha "$VMICRO_SHA" \
-            --out "$RC_OUT"
+            --out "$RUNNER_TEMP/rc-out"
       - name: Upload the RC output directory (never a release)
         uses: actions/upload-artifact@v6
         with:
-          name: bewray-rc-${{ inputs.vmcrate_sha || github.sha }}
-          path: ${{ runner.temp }}/rc-out/bewray-rc-*/
+          name: veltile-rc-${{ inputs.vmcrate_sha || github.sha }}
+          path: ${{ runner.temp }}/rc-out/veltile-rc-*/
           if-no-files-found: error

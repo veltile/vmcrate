@@ -227,7 +227,7 @@ Inside the project root:
 `OWNER_RUN_ID` and `GENERATION` match the project, and its `TART_NAME` equals
 the derived registry name — otherwise the machine is refused, never adopted
 ([src/commands/project/lifecycle/tart.rs:146-172](src/commands/project/lifecycle/tart.rs)
-`held`). The derived name is `bewray-p<16-hex>-<machine>` and can never
+`held`). The derived name is `veltile-p<16-hex>-<machine>` and can never
 collide with an ordinary Tart VM
 ([src/backends/tart.rs:449-465](src/backends/tart.rs) `project_vm_name`).
 

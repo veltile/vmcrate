@@ -37,7 +37,7 @@ pub enum Cmd {
         #[arg(long)]
         config: std::path::PathBuf,
     },
-    /// Operate a native project defined in bewray.yaml.
+    /// Operate a native project defined in veltile.yaml.
     Project {
         /// Subcommand to run.
         #[command(subcommand)]
@@ -46,7 +46,7 @@ pub enum Cmd {
 }
 
 #[derive(Subcommand)]
-/// Actions for a native Bewray project. Read-only actions take no operation
+/// Actions for a native Veltile project. Read-only actions take no operation
 /// lock and write nothing; with `-o json` stdout carries exactly one versioned
 /// document and a failure is reported as `veltile.dev/error/v1`.
 pub enum ProjectAction {
@@ -62,7 +62,7 @@ pub enum ProjectAction {
     /// contacted and nothing is written; apply repeats every check.
     Plan {
         /// Path to the project manifest.
-        #[arg(short, long, default_value = "bewray.yaml")]
+        #[arg(short, long, default_value = "veltile.yaml")]
         file: String,
         /// Default: `machine<TAB>action` rows; `human`: the same with a header; `json`: one `veltile.dev/plan/v1` document.
         #[arg(short = 'o', long, value_enum)]
@@ -71,13 +71,13 @@ pub enum ProjectAction {
     /// Start the project's admitted machines in dependency order; no implicit replacement.
     Apply {
         /// Path to the project manifest.
-        #[arg(short, long, default_value = "bewray.yaml")]
+        #[arg(short, long, default_value = "veltile.yaml")]
         file: String,
     },
     /// Show the observed state of the project's machines.
     Status {
         /// Path to the project manifest.
-        #[arg(short, long, default_value = "bewray.yaml")]
+        #[arg(short, long, default_value = "veltile.yaml")]
         file: String,
         /// Default: `machine<TAB>state<TAB>phase` rows; `human`: a table with conditions; `json`: one `veltile.dev/status/v1` document.
         #[arg(short = 'o', long, value_enum)]
@@ -88,7 +88,7 @@ pub enum ProjectAction {
     /// failure exits 200 with the failure on stderr.
     Exec {
         /// Path to the project manifest.
-        #[arg(short, long, default_value = "bewray.yaml")]
+        #[arg(short, long, default_value = "veltile.yaml")]
         file: String,
         /// Name of the admitted machine.
         machine: String,
@@ -105,7 +105,7 @@ pub enum ProjectAction {
     /// Read guest-agent metrics for one machine (one `veltile.dev/stats/v1` document).
     Stats {
         /// Path to the project manifest.
-        #[arg(short, long, default_value = "bewray.yaml")]
+        #[arg(short, long, default_value = "veltile.yaml")]
         file: String,
         /// Name of the admitted machine.
         machine: String,
@@ -116,7 +116,7 @@ pub enum ProjectAction {
     /// Open the project's live status and guest metrics dashboard.
     Tui {
         /// Path to the project manifest.
-        #[arg(short, long, default_value = "bewray.yaml")]
+        #[arg(short, long, default_value = "veltile.yaml")]
         file: String,
         /// Seconds between two observations (1-60).
         #[arg(long, default_value_t = 3, value_parser = clap::value_parser!(u64).range(1..=60))]
@@ -125,7 +125,7 @@ pub enum ProjectAction {
     /// Show a bounded tail of one machine's boot log.
     Logs {
         /// Path to the project manifest.
-        #[arg(short, long, default_value = "bewray.yaml")]
+        #[arg(short, long, default_value = "veltile.yaml")]
         file: String,
         /// Name of the admitted machine.
         machine: String,
@@ -133,7 +133,7 @@ pub enum ProjectAction {
     /// Stop this project's owned machines and retain their disks.
     Stop {
         /// Path to the project manifest.
-        #[arg(short, long, default_value = "bewray.yaml")]
+        #[arg(short, long, default_value = "veltile.yaml")]
         file: String,
         /// Stop an unresponsive guest without flushing; buffered writes can be lost.
         #[arg(long)]
@@ -142,7 +142,7 @@ pub enum ProjectAction {
     /// List the owned disks to remove; --confirm removes stopped disks.
     Destroy {
         /// Path to the project manifest.
-        #[arg(short, long, default_value = "bewray.yaml")]
+        #[arg(short, long, default_value = "veltile.yaml")]
         file: String,
         /// Delete the listed stopped disks; otherwise only preview.
         #[arg(long)]
@@ -165,9 +165,9 @@ mod tests {
 
     #[test]
     fn project_surface_parses_and_everything_else_is_rejected() {
-        assert!(Cli::try_parse_from(["vmcrate", "project", "validate", "bewray.yaml"]).is_ok());
-        assert!(Cli::try_parse_from(["vmcrate", "project", "plan", "-f", "bewray.yaml"]).is_ok());
-        assert!(Cli::try_parse_from(["vmcrate", "project", "tui", "-f", "bewray.yaml"]).is_ok());
+        assert!(Cli::try_parse_from(["vmcrate", "project", "validate", "veltile.yaml"]).is_ok());
+        assert!(Cli::try_parse_from(["vmcrate", "project", "plan", "-f", "veltile.yaml"]).is_ok());
+        assert!(Cli::try_parse_from(["vmcrate", "project", "tui", "-f", "veltile.yaml"]).is_ok());
         // the legacy surface is gone at the parser level — no aliases, no
         // deprecated modes, no hidden entry points
         for legacy in [

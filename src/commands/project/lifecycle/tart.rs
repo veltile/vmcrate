@@ -156,10 +156,7 @@ fn held(scope: &ProjectScope, name: &str, run: &MachineRun) -> Result<Option<Hel
     }
     let vm_name = fields
         .get("TART_NAME")
-        .filter(|value| {
-            tart::project_vm_name(&scope.owner, name)
-                .is_ok_and(|expected| expected.as_str() == value.as_str())
-        })
+        .filter(|value| tart::matches_recorded_name(&scope.owner, name, value))
         .cloned()
         .with_context(|| format!("'{name}': Tart record does not name this project's VM"))?;
     let identity = read_published_identity(&slot(scope, name).join(RUNTIME_FILE))

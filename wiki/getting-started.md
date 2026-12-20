@@ -69,12 +69,12 @@ tart pull ghcr.io/cirruslabs/ubuntu@sha256:9e9d40768b0ebc54a2f63077bfd248c69c9f9
 Run it:
 
 ```bash
-vmcrate project validate bewray.yaml
-vmcrate project plan -f bewray.yaml
-vmcrate project apply -f bewray.yaml
-vmcrate project status -f bewray.yaml
-vmcrate project exec -f bewray.yaml dev -- uname -m
-vmcrate project stop -f bewray.yaml
+vmcrate project validate veltile.yaml
+vmcrate project plan -f veltile.yaml
+vmcrate project apply -f veltile.yaml
+vmcrate project status -f veltile.yaml
+vmcrate project exec -f veltile.yaml dev -- uname -m
+vmcrate project stop -f veltile.yaml
 ```
 
 `plan` is static: it contacts no provider and writes nothing. `apply` starts the
@@ -86,7 +86,7 @@ only on a disposable lab.
 
 Project state is written under the vmcrate state directory (`VMCRATE_STATE_DIR`,
 default `~/.vmcrate`), in a scope keyed by the canonical manifest path. The Tart VMs
-of a project are named `bewray-p<project hash>-<machine>`; no command addresses any
+of a project are named `veltile-p<project hash>-<machine>`; no command addresses any
 other VM, and VMs from a previous release are neither adopted nor touched. A project
 never spans manifests: two manifests are two isolated projects, each with its own
 lock and its own state.

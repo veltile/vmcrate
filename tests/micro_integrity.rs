@@ -18,7 +18,7 @@ fn project_runs_only_a_vmicro_matching_the_configured_digest() {
     fs::write(bundle.join("vmlinux"), b"kernel").unwrap();
     fs::write(bundle.join("rootfs.ext4"), b"disk").unwrap();
     let digest = common::canonical_bundle_digest(&bundle);
-    let manifest = env.tmp.join("bewray.yaml");
+    let manifest = env.tmp.join("veltile.yaml");
     fs::write(
         &manifest,
         format!(
@@ -86,7 +86,7 @@ fn image_digest_refusal_names_the_machine_the_bundle_and_both_digests() {
     fs::write(bundle.join("rootfs.ext4"), b"disk").unwrap();
     let actual = common::canonical_bundle_digest(&bundle);
     let pinned = format!("sha256:{}", "11".repeat(32));
-    let manifest = env.tmp.join("bewray.yaml");
+    let manifest = env.tmp.join("veltile.yaml");
     fs::write(
         &manifest,
         format!(
@@ -159,7 +159,7 @@ fn state_dir_longer_than_59_minus_machine_name_refuses_before_any_effect_boundar
     fs::write(bundle.join("vmlinux"), b"kernel").unwrap();
     fs::write(bundle.join("rootfs.ext4"), b"disk").unwrap();
     let digest = common::canonical_bundle_digest(&bundle);
-    let manifest = env.tmp.join("bewray.yaml");
+    let manifest = env.tmp.join("veltile.yaml");
     fs::write(
         &manifest,
         format!(

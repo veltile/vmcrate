@@ -339,7 +339,7 @@ mod project_metrics_lane {
             let generation = "abababababababababababababababab".to_owned();
             let attempt = "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd".to_owned();
 
-            let manifest = root.join("bewray.yaml");
+            let manifest = root.join("veltile.yaml");
             fs::write(
                 &manifest,
                 "apiVersion: veltile.dev/v1alpha1\nkind: Project\nmachines:\n  - name: demo\n    mode: micro\n    driver: micro\n    image: ./image\n    imageDigest: sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n",

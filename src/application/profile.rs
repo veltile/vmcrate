@@ -1,12 +1,11 @@
 //! Claimed release profiles and the typed refusal for everything else.
 //!
-//! A profile is the tuple a release actually verified: host OS and
+//! A profile is the tuple the resolver accepts: host OS and
 //! architecture, workload mode and the driver that implements it. The
 //! factory matches the whole tuple and returns [`Unsupported`] for anything
 //! that is not claimed — no shell command, provider binary or fallback is
-//! reached for an unsupported request (review §3 gates). The list is
-//! deliberately short: a profile enters it only with a recorded live run on
-//! the same artefact pair, and leaves it the moment one is missing.
+//! reached for an unsupported request (review §3 gates). Live evidence and
+//! limitations are tracked separately in docs/support-matrix.md.
 
 use std::fmt;
 
@@ -72,7 +71,7 @@ fn host_label() -> &'static str {
     }
 }
 
-/// A verified (host, mode, driver) combination.
+/// An implemented (host, mode, driver) combination.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Profile {
     /// Full Linux VM on Apple Silicon macOS through Tart.
@@ -89,7 +88,9 @@ impl Profile {
         match self {
             Self::TartFull => "macos/arm64 full/tart",
             Self::VzMicro => "macos/arm64 micro/micro",
-            Self::FirecrackerMicro => "linux/arm64 micro/micro",
+            Self::FirecrackerMicro => {
+                "linux/arm64 micro/micro (experimental, nested KVM only tested)"
+            }
         }
     }
 
@@ -112,7 +113,7 @@ impl fmt::Display for Unsupported {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             out,
-            "unsupported target {} on {}: {}; verified profiles: {}",
+            "unsupported target {} on {}: {}; implemented profiles: {}",
             self.requested,
             host_label(),
             self.reason,
@@ -262,7 +263,7 @@ mod tests {
             assert!(
                 refusal
                     .to_string()
-                    .contains("verified profiles: macos/arm64 full/tart")
+                    .contains("implemented profiles: macos/arm64 full/tart")
             );
         }
     }

@@ -64,7 +64,7 @@ pin=${explicit_pin:-$(awk -F= '/^SHA256_KERNEL=/{print $2; exit}' "$vmicro/guest
 pin=${pin#sha256:}; actual_kernel=$(shasum -a 256 "$kernel" | awk '{print $1}')
 override=0
 if [[ "$actual_kernel" != "$pin" ]]; then
- if [[ ${BWRAY_ALLOW_UNPINNED_KERNEL:-0} == 1 ]]; then override=1; echo "WARNING: BWRAY_ALLOW_UNPINNED_KERNEL=1; kernel $actual_kernel differs from pin $pin" >&2
+ if [[ ${VELTILE_ALLOW_UNPINNED_KERNEL:-0} == 1 ]]; then override=1; echo "WARNING: VELTILE_ALLOW_UNPINNED_KERNEL=1; kernel $actual_kernel differs from pin $pin" >&2
  else echo "refusing kernel digest $actual_kernel; pinned digest is $pin" >&2; exit 2; fi
 fi
 if ((build_helper)); then
@@ -98,7 +98,7 @@ copied_kernel_hash=$(shasum -a 256 "$tmp/demo/image/vmlinux" | awk '{print $1}')
 [[ "$actual_kernel" == "$copied_kernel_hash" ]] || { echo 'kernel changed while copying; refusing bundle' >&2; exit 2; }
 build_timestamp=$(date -u '+%Y-%m-%dT%H:%M:%SZ')
 builder_sha=$(shasum -a 256 "$repo/scripts/build-native-beta.sh" | awk '{print $1}')
-printf 'build_timestamp=%s\nbuilder_script_sha256=%s\n' "$build_timestamp" "$builder_sha" > "$tmp/.bewray-native-beta"
+printf 'build_timestamp=%s\nbuilder_script_sha256=%s\n' "$build_timestamp" "$builder_sha" > "$tmp/.veltile-native-beta"
 cp "$vmicro/target/aarch64-unknown-linux-musl/release/vmagent" "$tmp/demo/root/vmagent"
 cat > "$tmp/fixture.rs" <<'RUST'
 fn main() { let a: Vec<_> = std::env::args().collect(); match a.get(1).map(String::as_str) { Some("write") => { assert_eq!(a.get(2).map(String::as_str), Some("two words")); std::fs::write("/beta-state", "retained").unwrap(); println!("EXEC_OK"); }, Some("read") => { assert_eq!(std::fs::read_to_string("/beta-state").unwrap(), "retained"); println!("DATA_RETAINED"); }, Some("exit") => std::process::exit(37), _ => std::process::exit(2) } }
@@ -124,7 +124,7 @@ for p in (Path(sys.argv[1])/"vmlinux",Path(sys.argv[1])/"rootfs.ext4"):
 print("sha256:"+h.hexdigest())
 PY
 )
-cat > "$tmp/demo/bewray.yaml" <<EOF
+cat > "$tmp/demo/veltile.yaml" <<EOF
 apiVersion: veltile.dev/v1alpha1
 kind: Project
 machines:
@@ -156,7 +156,7 @@ export VMCRATE_MICRO_BIN="$root/bin/vmicro"
 export VMICRO_VZ_HELPER="$root/bin/vz-micro"
 read -r VMCRATE_MICRO_SHA256 _ < "$root/vmicro.sha256"
 export VMCRATE_MICRO_SHA256
-export VMCRATE_STATE_DIR="${VMCRATE_STATE_DIR:-$HOME/.bewray-beta}"
+export VMCRATE_STATE_DIR="${VMCRATE_STATE_DIR:-$HOME/.veltile-beta}"
 exec "$root/bin/vmcrate" "$@"
 WRAPPER
 chmod 700 "$tmp/vmcrate"
@@ -209,7 +209,7 @@ EOF
    "$helper_hash" == "$copied_helper_hash" &&
    "$(shasum -a 256 "$tmp/bin/vz-micro" | awk '{print $1}')" == "$copied_helper_hash" ]] ||
   { echo 'helper changed after verification; refusing bundle' >&2; exit 2; }
-(cd "$tmp" && find .bewray-native-beta bin demo vmcrate vmicro.sha256 README.md BUILD-MANIFEST.txt -type f -print0 | sort -z | xargs -0 shasum -a 256 > SHA256SUMS)
+(cd "$tmp" && find .veltile-native-beta bin demo vmcrate vmicro.sha256 README.md BUILD-MANIFEST.txt -type f -print0 | sort -z | xargs -0 shasum -a 256 > SHA256SUMS)
 (cd "$tmp" && shasum -a 256 -c SHA256SUMS && test "$(awk '{print $1}' vmicro.sha256)" = "$(shasum -a 256 bin/vmicro | awk '{print $1}')")
 printf '%-25s %s\n' artifact sha256
 while read -r hash file; do printf '%-25s %s\n' "$file" "$hash"; done < "$tmp/SHA256SUMS"

@@ -34,7 +34,7 @@ respective repository. For each repository the script:
 The output is
 
 ```
-<out>/bewray-rc-<vmcrate-sha-12>/
+<out>/veltile-rc-<vmcrate-sha-12>/
   vmcrate
   vmicro
   vmcrate-<version>-<host-target>.tar.gz   # the pair archive, both binaries
@@ -65,7 +65,7 @@ actionable diagnostic, which is the documented behaviour.
 ## How a verifier checks SHA256SUMS
 
 ```sh
-cd <out>/bewray-rc-<vmcrate-sha-12>
+cd <out>/veltile-rc-<vmcrate-sha-12>
 shasum -a 256 -c --strict SHA256SUMS
 ```
 

@@ -8,7 +8,7 @@ manifest.
 |---|---|
 | [Getting started](getting-started.md) | Requirements, install, first project, where state lives. |
 | [CLI reference](cli.md) | Every action, flag, default and output form. |
-| [Project manifest](project-manifest.md) | How to write `bewray.yaml`: fields, policy, limits, refusals. |
+| [Project manifest](project-manifest.md) | How to write `veltile.yaml`: fields, policy, limits, refusals. |
 | [Troubleshooting](troubleshooting.md) | Exit-code triage and the common failure messages. |
 
 Primary documents outside the wiki:

@@ -9,15 +9,15 @@ bundle=$(cd "$1" && pwd -P)
 root=$(cd "$(dirname "$0")/.." && pwd -P)
 verify_bundle() {
     local key value helper_check kernel_pin kernel_actual
-    [[ -f "$bundle/.bewray-native-beta" ]] || { echo 'bundle marker missing' >&2; exit 2; }
+    [[ -f "$bundle/.veltile-native-beta" ]] || { echo 'bundle marker missing' >&2; exit 2; }
     [[ -f "$bundle/BUILD-MANIFEST.txt" && -f "$bundle/SHA256SUMS" ]] || { echo 'bundle manifest or SHA256SUMS missing' >&2; exit 2; }
     (
         cd "$bundle"
         # Match the release archive's exact file layout before hashing or
         # invoking the helper verifier. This is a read of an inactive bundle.
         dirs=(bin demo demo/image demo/root)
-        files=(.bewray-native-beta BUILD-MANIFEST.txt README.md vmcrate vmicro.sha256
-               bin/vmcrate bin/vmicro bin/vz-micro demo/bewray.yaml demo/image/vmlinux
+        files=(.veltile-native-beta BUILD-MANIFEST.txt README.md vmcrate vmicro.sha256
+               bin/vmcrate bin/vmicro bin/vz-micro demo/veltile.yaml demo/image/vmlinux
                demo/image/rootfs.ext4 demo/root/vmagent demo/root/fixture)
         for dir in "${dirs[@]}"; do
             [[ -d "$dir" && ! -L "$dir" ]] || { echo "Invalid bundle directory: $dir" >&2; exit 2; }

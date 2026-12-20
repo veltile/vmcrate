@@ -7,7 +7,7 @@
 # `cargo build --release --locked`, copies the binary out and removes exactly
 # that temporary worktree again. It then publishes — never overwriting —
 #
-#   <out>/bewray-rc-<vmcrate-sha-short>/
+#   <out>/veltile-rc-<vmcrate-sha-short>/
 #     vmcrate
 #     vmicro
 #     vmcrate-<version>-<host-target>.tar.gz
@@ -75,7 +75,7 @@ fi
 mkdir -p "$out_arg"
 out=$(cd "$out_arg" && pwd -P)
 short=${vmcrate_sha:0:12}
-final="$out/bewray-rc-$short"
+final="$out/veltile-rc-$short"
 [[ ! -e "$final" && ! -L "$final" ]] ||
   refuse "refusing to overwrite existing output directory: $final (choose a new --out path)"
 
@@ -198,7 +198,7 @@ cd <tmp>/pkg && tar -cf - vmcrate vmicro | gzip -n > $tarname
 cd <tmp>/pkg && shasum -a 256 vmcrate vmicro $tarname
 cd <tmp>/pkg && shasum -a 256 vmcrate vmicro $tarname BUILD-MANIFEST.json > SHA256SUMS
 cd <tmp>/pkg && shasum -a 256 -c --strict SHA256SUMS
-mv <tmp>/pkg <out>/bewray-rc-$short
+mv <tmp>/pkg <out>/veltile-rc-$short
 COMMANDS
 )
 
@@ -227,7 +227,7 @@ import sys
 lines = [line for line in os.environ["RC_COMMANDS"].split("\n") if line]
 manifest = {
     "schema_version": 1,
-    "kind": "bewray-rc",
+    "kind": "veltile-rc",
     "vmcrate_sha": os.environ["RC_VMCRATE_SHA"],
     "vmcrate_version": os.environ["RC_VMCRATE_VERSION"],
     "vmicro_sha": os.environ["RC_VMICRO_SHA"],

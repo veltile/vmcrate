@@ -122,7 +122,7 @@ fn native_project_binds_runtime_previews_destroy_and_enforces_exec() {
     let body = format!(
         "apiVersion: veltile.dev/v1alpha1\nkind: Project\nmachines:\n  - name: builder\n    mode: micro\n    driver: micro\n    image: ./image\n    imageDigest: {digest}\n    policy: {{exec: {{mode: allow}}}}\n"
     );
-    let manifest = env.tmp.join("bewray.yaml");
+    let manifest = env.tmp.join("veltile.yaml");
     fs::write(&manifest, &body).unwrap();
     let vars = [("VMCRATE_MICRO_BIN", env.micro_shim.to_str().unwrap())];
     let invoke = |verb, tail: &[&str]| {

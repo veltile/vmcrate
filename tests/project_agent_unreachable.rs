@@ -39,7 +39,7 @@ fn fixture(tag: &str) -> Fixture {
     fs::write(bundle.join("vmlinux"), b"kernel").unwrap();
     fs::write(bundle.join("rootfs.ext4"), b"disk").unwrap();
     let digest = common::canonical_bundle_digest(&bundle);
-    let manifest = env.tmp.join("bewray.yaml");
+    let manifest = env.tmp.join("veltile.yaml");
     fs::write(
         &manifest,
         format!(

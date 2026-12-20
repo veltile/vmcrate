@@ -17,7 +17,7 @@ concurrency:
 jobs:
   fmt:
     name: formatting (rustfmt)
-    runs-on: macos-14
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v5
       - uses: Swatinem/rust-cache@v2
@@ -28,7 +28,7 @@ jobs:
 
   clippy:
     name: lint (clippy, --all-features)
-    runs-on: macos-14
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v5
       - uses: Swatinem/rust-cache@v2
@@ -53,8 +53,8 @@ jobs:
       - run: cargo clippy --workspace --locked --all-targets --all-features --target ${{ matrix.target }} -- -D warnings
 
   test-macos:
-    name: tests + inventory (macos-14, aarch64)
-    runs-on: macos-14
+    name: tests + inventory (macos-15, aarch64)
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v5
       - uses: Swatinem/rust-cache@v2
@@ -72,7 +72,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v6
         with:
-          name: test-log-macos-14
+          name: test-log-macos-15
           path: test-log.txt
           if-no-files-found: error
           retention-days: 7
@@ -107,7 +107,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - uses: Swatinem/rust-cache@v2
-      - run: RUSTDOCFLAGS=-D warnings cargo doc --no-deps --locked
+      - run: RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --locked
 
   advisories:
     name: advisories (cargo-deny)

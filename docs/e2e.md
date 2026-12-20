@@ -12,7 +12,7 @@ live-run label in the [support matrix](support-matrix.md).
 - **Never run this against a working project.** The commands start, stop and (in a
   disposable lab) delete machines. Use a throwaway manifest in a throwaway directory.
 - **Never run this against someone else's VMs.** A project addresses only machines it
-  created itself (Tart VMs named `bewray-p<project hash>-<machine>`), but the lab
+  created itself (Tart VMs named `veltile-p<project hash>-<machine>`), but the lab
   still runs real hypervisors on a real host — get exclusive use of the machine first.
 - **`destroy` only in a disposable lab.** In a control run on shared infrastructure,
   end the recipe at `stop`; never run `vmcrate project destroy --confirm`.
@@ -53,7 +53,7 @@ live-run label in the [support matrix](support-matrix.md).
 ```bash
 export VMCRATE_STATE_DIR="$PWD/.e2e-state"   # separate state root for this run
 mkdir -p "$VMCRATE_STATE_DIR"
-cat > bewray.yaml <<'EOF'
+cat > veltile.yaml <<'EOF'
 apiVersion: veltile.dev/v1alpha1
 kind: Project
 machines:
@@ -76,10 +76,10 @@ One attempt, in this order. Record the exit status and a timestamp of every comm
 
 ```bash
 date -u +%Y-%m-%dT%H:%M:%SZ
-vmcrate project validate bewray.yaml          # expect 0
-vmcrate project plan -f bewray.yaml           # expect 0; static: nothing contacted
-vmcrate project apply -f bewray.yaml          # expect 0
-vmcrate project status -f bewray.yaml         # expect 0
+vmcrate project validate veltile.yaml          # expect 0
+vmcrate project plan -f veltile.yaml           # expect 0; static: nothing contacted
+vmcrate project apply -f veltile.yaml          # expect 0
+vmcrate project status -f veltile.yaml         # expect 0
 ```
 
 Then the guest proof. Generate a fresh nonce per attempt, send it through the held
@@ -88,16 +88,16 @@ channel, and expect the exact marker back:
 ```bash
 NONCE="$(openssl rand -hex 16)"
 date -u +%Y-%m-%dT%H:%M:%SZ
-vmcrate project exec -f bewray.yaml dev -- printf "e2e-%s\n" "$NONCE"
+vmcrate project exec -f veltile.yaml dev -- printf "e2e-%s\n" "$NONCE"
 # expected stdout: e2e-<NONCE>   (exit 0 — the guest status passes through)
-vmcrate project stats -f bewray.yaml dev      # expect 0 (or a typed refusal on record)
+vmcrate project stats -f veltile.yaml dev      # expect 0 (or a typed refusal on record)
 ```
 
 On a `micro` machine the marker runs through the bundle's `/busybox` (Preconditions,
 item 2) instead of a shell:
 
 ```bash
-vmcrate project exec -f bewray.yaml dev -- /busybox printf "e2e-%s\n" "$NONCE"
+vmcrate project exec -f veltile.yaml dev -- /busybox printf "e2e-%s\n" "$NONCE"
 ```
 
 Guest statuses: on a `micro` machine a guest status above 125 is reported as `125` with
@@ -110,15 +110,15 @@ Close the run:
 
 ```bash
 date -u +%Y-%m-%dT%H:%M:%SZ
-vmcrate project stop -f bewray.yaml           # expect 0
-vmcrate project status -f bewray.yaml         # expect 0: stopped and absent rows
+vmcrate project stop -f veltile.yaml           # expect 0
+vmcrate project status -f veltile.yaml         # expect 0: stopped and absent rows
 ```
 
 Only in a disposable lab, remove the disks as well:
 
 ```bash
-vmcrate project destroy -f bewray.yaml            # preview: lists owned disks
-vmcrate project destroy -f bewray.yaml --confirm  # removes the stopped disks
+vmcrate project destroy -f veltile.yaml            # preview: lists owned disks
+vmcrate project destroy -f veltile.yaml --confirm  # removes the stopped disks
 ```
 
 ## Verdict

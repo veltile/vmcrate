@@ -12,7 +12,7 @@ report() { printf '%s\n' "$1"; }
 
 "$builder" --kernel "$kernel" --build-helper --out "$out"
 "$verifier" --verify-only "$out"
-[[ -f "$out/.bewray-native-beta" && -f "$out/SHA256SUMS" && -f "$out/BUILD-MANIFEST.txt" ]]
+[[ -f "$out/.veltile-native-beta" && -f "$out/SHA256SUMS" && -f "$out/BUILD-MANIFEST.txt" ]]
 report 'PASS (a) new output published with marker, SHA256SUMS, and BUILD-MANIFEST'
 
 snapshot=$(cd "$out" && find . -type f -print0 | sort -z | xargs -0 shasum -a 256 | shasum -a 256 | awk '{print $1}')

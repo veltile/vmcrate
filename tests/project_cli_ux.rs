@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 fn manifest(env: &Env, body: &str) -> String {
     static NEXT: AtomicU32 = AtomicU32::new(0);
     let path = env.tmp.join(format!(
-        "bewray-{}.yaml",
+        "veltile-{}.yaml",
         NEXT.fetch_add(1, Ordering::Relaxed)
     ));
     fs::write(&path, body).unwrap();
@@ -34,10 +34,11 @@ fn snapshot(name: &str, output: &Output, root: &std::path::Path) {
     // What a golden must not depend on: the fixture's file name, the wall
     // clock of an observation, and the content hash of the manifest.
     fn normalize(mut text: String) -> String {
-        while let Some(start) = text.find("bewray-") {
-            let end = text[start..]
-                .find(".yaml")
-                .map_or(start, |offset| start + offset + ".yaml".len());
+        while let Some(start) = text.find("veltile-") {
+            let Some(offset) = text[start..].find(".yaml") else {
+                break;
+            };
+            let end = start + offset + ".yaml".len();
             text.replace_range(start..end, "<MANIFEST>");
         }
         text = text.replace("\"fingerprint\": \"sha256:", "\"fingerprint\": \"");

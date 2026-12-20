@@ -63,7 +63,7 @@ impl Project {
         env.tart_cache(&[&reference()]);
         env.tart_register(&[USER_VM]);
         fs::write(env.tmp.join("fake/procfs"), PROCFS).unwrap();
-        let file = env.tmp.join("bewray.yaml");
+        let file = env.tmp.join("veltile.yaml");
         fs::write(
             &file,
             format!("apiVersion: veltile.dev/v1alpha1\nkind: Project\nmachines:\n{machines}"),
@@ -114,7 +114,7 @@ impl Project {
 
     /// The registry name the project derives for one of its machines.
     fn vm(&self, machine: &str) -> String {
-        format!("bewray-{}-{machine}", &self.owner[..17])
+        format!("veltile-{}-{machine}", &self.owner[..17])
     }
 
     fn slot(&self, machine: &str) -> PathBuf {

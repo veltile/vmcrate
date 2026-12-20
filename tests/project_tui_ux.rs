@@ -26,7 +26,7 @@ impl Fixture {
         let fixture = Self(path.canonicalize().unwrap());
         fs::create_dir(fixture.0.join("home")).unwrap();
         fs::write(
-            fixture.0.join("bewray.yaml"),
+            fixture.0.join("veltile.yaml"),
             "apiVersion: veltile.dev/v1alpha1\nkind: Project\nmachines:\n  - name: demo\n    mode: micro\n    driver: micro\n",
         )
         .unwrap();
@@ -61,7 +61,7 @@ fn project_routes_refuse_non_terminal_and_create_no_state() {
     let fixture = Fixture::new();
     // The dashboard has exactly one route: `project tui`.
     for args in [
-        &["project", "tui", "-f", "bewray.yaml"][..],
+        &["project", "tui", "-f", "veltile.yaml"][..],
         &["project", "tui"][..],
     ] {
         let output = fixture.command(args).output().unwrap();
@@ -75,8 +75,8 @@ fn project_routes_refuse_non_terminal_and_create_no_state() {
     // The removed top-level `tui` command and its inventory flags are usage
     // errors, rejected by the parser before any state exists.
     for args in [
-        &["tui", "-f", "bewray.yaml"][..],
-        &["project", "tui", "--vm", "test", "-f", "bewray.yaml"][..],
+        &["tui", "-f", "veltile.yaml"][..],
+        &["project", "tui", "--vm", "test", "-f", "veltile.yaml"][..],
     ] {
         let conflict = fixture.command(args).output().unwrap();
         assert_eq!(conflict.status.code(), Some(2), "{args:?}");
@@ -241,7 +241,7 @@ mod pty {
         let fixture = Fixture::new();
         for quit in [b"q".as_slice(), b"\x03".as_slice()] {
             let mut terminal = Terminal::start(
-                fixture.command(&["project", "tui", "-f", "bewray.yaml"]),
+                fixture.command(&["project", "tui", "-f", "veltile.yaml"]),
                 80,
                 24,
             );
@@ -258,7 +258,7 @@ mod pty {
     #[test]
     fn project_reads_provider_once_and_does_not_dial_guest_for_unconfirmed_binding() {
         let fixture = Fixture::new();
-        let manifest = fixture.0.join("bewray.yaml");
+        let manifest = fixture.0.join("veltile.yaml");
         let owner = format!(
             "p{:x}",
             Sha256::digest(manifest.as_os_str().as_encoded_bytes())
@@ -291,7 +291,7 @@ mod pty {
             .map(|entry| entry.unwrap().into_path())
             .collect::<Vec<_>>();
         let mut terminal = Terminal::start(
-            fixture.command(&["project", "tui", "-f", "bewray.yaml", "--refresh", "60"]),
+            fixture.command(&["project", "tui", "-f", "veltile.yaml", "--refresh", "60"]),
             80,
             24,
         );
@@ -323,7 +323,7 @@ mod pty {
     #[test]
     fn metrics_toggle_shows_the_verified_run_sample() {
         let fixture = Fixture::new();
-        let manifest = fixture.0.join("bewray.yaml");
+        let manifest = fixture.0.join("veltile.yaml");
         let owner = format!(
             "p{:x}",
             Sha256::digest(manifest.as_os_str().as_encoded_bytes())
@@ -357,7 +357,7 @@ esac
 "#)).unwrap();
         fs::set_permissions(&fake, fs::Permissions::from_mode(0o700)).unwrap();
         let mut terminal = Terminal::start(
-            fixture.command(&["project", "tui", "-f", "bewray.yaml", "--refresh", "60"]),
+            fixture.command(&["project", "tui", "-f", "veltile.yaml", "--refresh", "60"]),
             80,
             24,
         );
@@ -386,11 +386,11 @@ esac
     /// move to a new generation and attempt), the next auto-refresh renders
     /// the new run's row while the slot still holds the old one — the bottom
     /// line must fall back to "sampling", never show the old sample again,
-    /// and the new run is not fetched until a supersession trigger.
+    /// and fetch the replacement without another key press.
     #[test]
     fn a_replaced_run_never_inherits_the_previous_sample() {
         let fixture = Fixture::new();
-        let manifest = fixture.0.join("bewray.yaml");
+        let manifest = fixture.0.join("veltile.yaml");
         let owner = format!(
             "p{:x}",
             Sha256::digest(manifest.as_os_str().as_encoded_bytes())
@@ -432,7 +432,7 @@ esac
 "#, owner = owner, gen2 = gen2)).unwrap();
         fs::set_permissions(&provider, fs::Permissions::from_mode(0o700)).unwrap();
         let mut terminal = Terminal::start(
-            fixture.command(&["project", "tui", "-f", "bewray.yaml", "--refresh", "1"]),
+            fixture.command(&["project", "tui", "-f", "veltile.yaml", "--refresh", "1"]),
             80,
             24,
         );
@@ -447,33 +447,15 @@ esac
         fs::rename(&staged, &state).unwrap();
         fs::write(fake.join("gen.txt"), gen2).unwrap();
         fs::write(fake.join("att.txt"), att2).unwrap();
-        // The auto-refresh verifies the new run; the slot is pinned to the
-        // old one, so the bottom line reads "sampling" a second time.
-        let started = Instant::now();
-        loop {
-            terminal.read();
-            let rendered = String::from_utf8_lossy(&terminal.output);
-            if rendered.matches("Guest metrics: sampling").count() >= 2 {
-                break;
-            }
-            assert!(
-                started.elapsed() < Duration::from_secs(6),
-                "the replaced run never re-rendered: {}",
-                String::from_utf8_lossy(&terminal.output)
-            );
-            thread::sleep(Duration::from_millis(50));
-        }
+        fs::write(slot.join("instance.conf"), format!("ATTEMPT_ID={att2}\n")).unwrap();
+        terminal.until("up 9.000s");
         let rendered = String::from_utf8_lossy(&terminal.output);
-        // The dashboard redraws whole frames, so the pre-replacement sample
-        // appears in several frames; the invariant is the LAST rendered
-        // metrics line: the fallback, never the old run's sample again.
-        let last_metrics = rendered.rfind("Guest metrics").unwrap();
+        let first = rendered.find("up 1.000s").unwrap();
+        let refresh = rendered[first..].find("Guest metrics: sampling").unwrap();
         assert!(
-            rendered[last_metrics..].starts_with("Guest metrics: sampling"),
-            "the last rendered metrics line must be the replaced-run fallback: {rendered}"
+            !rendered[first + refresh..].contains("up 1.000s"),
+            "{rendered}"
         );
-        // The new run's distinct sample was never fetched.
-        assert_eq!(rendered.matches("up 9.000s").count(), 0, "{rendered}");
         terminal.send(b"q");
         let (exit, output) = terminal.finish();
         assert!(exit.success(), "{output}");
@@ -486,7 +468,13 @@ esac
         let fixture = Fixture::new();
         let owner = format!(
             "p{:x}",
-            Sha256::digest(fixture.0.join("bewray.yaml").as_os_str().as_encoded_bytes())
+            Sha256::digest(
+                fixture
+                    .0
+                    .join("veltile.yaml")
+                    .as_os_str()
+                    .as_encoded_bytes()
+            )
         );
         let scope = fixture.0.join("state/p").join(&owner[..25]);
         let generation = "abababababababababababababababab";
@@ -521,7 +509,7 @@ printf '{{"schema_version":2,"name":"%s","pid":123,"image":"fixture","state":"ag
 "#)).unwrap();
         fs::set_permissions(&fake, fs::Permissions::from_mode(0o700)).unwrap();
         let mut terminal = Terminal::start(
-            fixture.command(&["project", "tui", "-f", "bewray.yaml", "--refresh", "60"]),
+            fixture.command(&["project", "tui", "-f", "veltile.yaml", "--refresh", "60"]),
             80,
             12,
         );
@@ -566,7 +554,13 @@ printf '{{"schema_version":2,"name":"%s","pid":123,"image":"fixture","state":"ag
         let fixture = Fixture::new();
         let owner = format!(
             "p{:x}",
-            Sha256::digest(fixture.0.join("bewray.yaml").as_os_str().as_encoded_bytes())
+            Sha256::digest(
+                fixture
+                    .0
+                    .join("veltile.yaml")
+                    .as_os_str()
+                    .as_encoded_bytes()
+            )
         );
         let scope = fixture.0.join("state/p").join(&owner[..25]);
         fs::create_dir_all(&scope).unwrap();
@@ -574,7 +568,7 @@ printf '{{"schema_version":2,"name":"%s","pid":123,"image":"fixture","state":"ag
         let size = 2 * 1024 * 1024 + 1;
         File::create(&registry).unwrap().set_len(size).unwrap();
         let mut terminal = Terminal::start(
-            fixture.command(&["project", "tui", "-f", "bewray.yaml"]),
+            fixture.command(&["project", "tui", "-f", "veltile.yaml"]),
             100,
             24,
         );

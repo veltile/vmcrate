@@ -302,7 +302,7 @@ fn bewray_dev_api_version_is_refused_without_any_effect() {
     let fixture = Fixture::new(true);
     let state = fixture.state_dir();
     let before = state_entries(&state);
-    let manifest = fixture.0.join("bewray.yaml");
+    let manifest = fixture.0.join("veltile.yaml");
     // The old spelling, split across adjacent literals so this file stays
     // clean under the rename grep; the written manifest carries it as one
     // contiguous `apiVersion` value.

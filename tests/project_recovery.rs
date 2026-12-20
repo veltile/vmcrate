@@ -20,7 +20,7 @@ fn reservations_is_a_reserved_project_machine_name() {
     fs::write(bundle.join("vmlinux"), b"kernel").unwrap();
     fs::write(bundle.join("rootfs.ext4"), b"disk").unwrap();
     let digest = canonical_bundle_digest(&bundle);
-    let manifest = env.tmp.join("bewray.yaml");
+    let manifest = env.tmp.join("veltile.yaml");
     fs::write(
         &manifest,
         format!(

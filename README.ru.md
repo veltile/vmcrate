@@ -75,7 +75,9 @@ vmcrate --version
 
 ## Быстрый старт — полная VM на macOS (Tart)
 
-Сохраните как `bewray.yaml`:
+Для существующего проекта сохраните исходный путь манифеста. Передавайте его через `-f` (для `validate` — позиционным аргументом). Перенос файла меняет идентификатор проекта. Имена уже зарегистрированных ВМ Tart сохраняются.
+
+Сохраните как `veltile.yaml`:
 
 ```yaml
 apiVersion: veltile.dev/v1alpha1
@@ -104,13 +106,13 @@ tart pull ghcr.io/cirruslabs/ubuntu@sha256:9e9d40768b0ebc54a2f63077bfd248c69c9f9
 Затем запустите проект:
 
 ```bash
-vmcrate project validate bewray.yaml
-vmcrate project plan -f bewray.yaml
-vmcrate project apply -f bewray.yaml
-vmcrate project status -f bewray.yaml
-vmcrate project exec -f bewray.yaml dev -- uname -m
-vmcrate project stats -f bewray.yaml dev
-vmcrate project stop -f bewray.yaml
+vmcrate project validate veltile.yaml
+vmcrate project plan -f veltile.yaml
+vmcrate project apply -f veltile.yaml
+vmcrate project status -f veltile.yaml
+vmcrate project exec -f veltile.yaml dev -- uname -m
+vmcrate project stats -f veltile.yaml dev
+vmcrate project stop -f veltile.yaml
 ```
 
 `stop` сохраняет диски машин; `vmcrate project destroy` перечисляет диски проекта,
@@ -141,9 +143,9 @@ machines:
 ```
 
 ```bash
-vmcrate project validate bewray.yaml
-vmcrate project apply -f bewray.yaml
-vmcrate project exec -f bewray.yaml sandbox -- /path/to/program
+vmcrate project validate veltile.yaml
+vmcrate project apply -f veltile.yaml
+vmcrate project exec -f veltile.yaml sandbox -- /path/to/program
 ```
 
 `imageDigest` в этом примере — иллюстрация; замените его дайджестом того бандла,
@@ -170,7 +172,7 @@ vmcrate project exec -f bewray.yaml sandbox -- /path/to/program
 | `vmcrate project destroy` | Перечислить диски проекта; с `--confirm` удалить диски остановленных. |
 
 `plan`, `apply`, `status`, `exec`, `stats`, `tui`, `logs`, `stop` и `destroy` принимают
-`-f FILE` (по умолчанию `bewray.yaml`). `exec` принимает `--timeout N` (секунды, 1–300,
+`-f FILE` (по умолчанию `veltile.yaml`). `exec` принимает `--timeout N` (секунды, 1–300,
 по умолчанию 30) перед `--`. Глобальные флаги: `-v`/`-vv` поднимают уровень логов
 на stderr, `-q` заглушает их. `validate`, `plan`, `status`, `exec` и `stats` принимают
 `-o human` (явный текст) или `-o json`; `apply`, `stop`, `destroy`, `logs` и `tui`
@@ -225,7 +227,7 @@ vmcrate project exec -f bewray.yaml sandbox -- /path/to/program
 - Запрещено по умолчанию: машина без явного `policy.exec: { mode: allow }` недоступна
   для `project exec`; `policy.network` выдаётся только профилю Tart.
 - Проект владеет только созданными им машинами. VM в Tart называются
-  `bewray-p<хеш проекта>-<машина>`, и никакая команда не усыновляет, не останавливает
+  `veltile-p<хеш проекта>-<машина>`, и никакая команда не усыновляет, не останавливает
   и не удаляет ничего сверх этого — обычная VM, чьё имя совпало с именем машины,
   никогда не адресуется.
 - Состояние проекта лежит в каталоге состояния vmcrate в области, ключёванной
@@ -241,7 +243,7 @@ vmcrate project exec -f bewray.yaml sandbox -- /path/to/program
 |---|---|
 | `macos/arm64 full/tart` | живой прогон 2026-12-19: **PASS** на macOS 27.0 / Apple M3 Max (без вложенности) с vmcrate `dbc9e7e` + vmicro `391b320` — свежий nonce по гостевому каналу, коды выхода `exec`, `stats`, `stop`, `stop --force`, `destroy`; плюс офлайн end-to-end тест с ФЕЙКОВЫМ tart (`tests/project_tart.rs`) |
 | `macos/arm64 micro/micro` | живой прогон 2026-12-19, та же пара и тот же хост (Apple Virtualization): `apply`, `status`, `exec`, `stats`, `stop`, `destroy` прошли; живой прогон 2026-12-20: весь E2E-рецепт прошёл с первой попытки — свежий маркер-nonce байт-в-байт по гостевому каналу, коды выхода переданы как есть, квитанция `stop` `flush: confirmed`; плюс офлайн-тесты с ФЕЙКОВЫМ vmicro |
-| `linux/arm64 micro/micro` | На Linux продуктовый путь проходил только в одноразовой вложенной KVM-лаборатории, под root (шесть прогонов до 2026-12-20): один полный жизненный цикл проекта — `apply`, `exec` со свежим nonce, `stats`, `stop`, `destroy --confirm` — проходит там с Firecracker и jailer v1.19.0; повторно создать проект на том же состоянии пока нельзя (`retained_history`), потому что purge-журнал рантайма существует только на macOS. Поэтому профиль не заявляется хостом этого релиза |
+| `linux/arm64 micro/micro` | На Linux продуктовый путь проходил только в одноразовой вложенной KVM-лаборатории, под root (шесть прогонов до 2026-12-20): один полный жизненный цикл проекта — `apply`, `exec` со свежим nonce, `stats`, `stop`, `destroy --confirm` — проходит там с Firecracker и jailer v1.19.0. Повторное создание после удаления проверено на уровне квитанций в Linux ARM64. Два полных цикла с Firecracker на KVM ещё не подтверждены. Старая история без подтверждения удаления блокирует создание (`retained_history`). |
 | Хосты Windows и x86-64 | не заявлены этим релизом |
 
 Два профиля имеют полный живой PASS, один — ничего. Читайте метки точно:

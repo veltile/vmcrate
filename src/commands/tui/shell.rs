@@ -71,6 +71,7 @@ struct ActiveRows {
 
 #[derive(Default)]
 struct RowsLane {
+    completed: bool,
     active: Option<ActiveRows>,
     pending: bool,
     started: Option<Instant>,
@@ -97,7 +98,8 @@ impl RowsLane {
                     changed |= view.preview(&active.ticket, report, active.started);
                 }
                 Ok(RowsUpdate::Complete(report)) => {
-                    changed |= view.finish(&active.ticket, report, active.started);
+                    self.completed = view.finish(&active.ticket, report, active.started);
+                    changed |= self.completed;
                     self.active = None;
                 }
                 Err(mpsc::TryRecvError::Empty) => break,
@@ -331,6 +333,18 @@ pub(in crate::commands) fn run_dashboard(
     loop {
         redraw |= rows.tick(&mut view, ctx, refresh, visible_rows(usize::from(size.1)));
         redraw |= metrics.poll(&mut view);
+        // Preview rows can lack bindings. Sample only after an accepted final
+        // report and let a slower fetch finish if it still targets this run.
+        if std::mem::take(&mut rows.completed) && view.show_metrics {
+            let same_run =
+                verified_selection(&view).is_some_and(|(machine, generation, attempt)| {
+                    view.metrics_for(&machine, (&generation, &attempt))
+                        .is_some()
+                });
+            if !same_run || metrics.active.is_none() {
+                metrics.restart(&mut view, ctx);
+            }
+        }
         let now_stale = view
             .snapshot
             .as_ref()
@@ -403,7 +417,7 @@ fn metrics_line(view: &View, report: &ProjectReport, selected: Option<usize>) ->
     // The slot must belong to THIS verified run: after the machine's run was
     // replaced, the auto-refresh path renders the new row while the slot
     // still holds the old run — that sample must never show again, so the
-    // slot reads as absent (a refetch is warranted at the next supersession).
+    // slot reads as absent (the completed report triggers a refetch).
     let Some(slot) = view.metrics_for(&identity.machine, (&identity.generation, &identity.attempt))
     else {
         return "Guest metrics: sampling".into();

@@ -164,7 +164,7 @@ transfer/tty, `routes` — отказ с типизированной причи
   `logs/`.
 - **Привязка записи**: Tарт-запись адресуется только при совпадении
   `OWNER_RUN_ID` и `GENERATION` с проектом и совпадении `TART_NAME` с
-  производным именем `bewray-p<16-hex>-<машина>` — иначе отказ, никогда не
+  производным именем `veltile-p<16-hex>-<машина>` — иначе отказ, никогда не
   усыновление ([src/commands/project/lifecycle/tart.rs:146-172](src/commands/project/lifecycle/tart.rs),
   [src/backends/tart.rs:449-465](src/backends/tart.rs)). Хранящиеся
   `generation`/`attempt_id` обязаны быть 32 hex — записи без валидной попытки

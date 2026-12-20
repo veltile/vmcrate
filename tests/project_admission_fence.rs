@@ -31,7 +31,7 @@ impl Fixture {
             .env("VMCRATE_STATE_DIR", self.0.join("state"))
             .env("VMCRATE_BACKEND", "micro")
             .env("VMCRATE_MICRO_BIN", self.0.join("fake-micro"))
-            .env("BEWRAY_ADMISSION_CALLS", self.0.join("calls"))
+            .env("VELTILE_ADMISSION_CALLS", self.0.join("calls"))
             .current_dir(&self.0)
             .output()
             .unwrap()
@@ -51,7 +51,7 @@ fn fixture(tag: &str, retired: bool) -> Fixture {
     let f = Fixture::new(tag);
     let owner = format!(
         "p{:x}",
-        Sha256::digest(f.0.join("bewray.yaml").as_os_str().as_encoded_bytes())
+        Sha256::digest(f.0.join("veltile.yaml").as_os_str().as_encoded_bytes())
     );
     let status = if retired {
         json!({
@@ -77,7 +77,7 @@ fn fixture(tag: &str, retired: bool) -> Fixture {
     fs::write(
         &fake,
         r#"#!/bin/sh
-printf '%s\n' "$1" >> "$BEWRAY_ADMISSION_CALLS"
+printf '%s\n' "$1" >> "$VELTILE_ADMISSION_CALLS"
 case "$1" in
   --version) printf '%s\n' 'vmicro 0.1.0-fake';;
   capabilities) printf '%s\n' '{"schema_version":1,"delegated_spawn":true,"project_flush":true,"helpers":{"process_identity":true,"disk_id":true,"intent":true}}';;
@@ -101,14 +101,14 @@ const HEADER: &str = "apiVersion: veltile.dev/v1alpha1\nkind: Project\nmachines:
 #[test]
 fn reserved_names_fail_before_project_state_creation() {
     let f = fixture("n", false);
-    let manifest = f.0.join("bewray.yaml");
+    let manifest = f.0.join("veltile.yaml");
     for name in ["terminals", "TERMINALS"] {
         fs::write(&manifest, format!("{HEADER}  - name: {name}\n")).unwrap();
-        let output = f.run(&["project", "validate", "bewray.yaml", "-o", "json"]);
+        let output = f.run(&["project", "validate", "veltile.yaml", "-o", "json"]);
         assert_eq!(output.status.code(), Some(1), "{output:?}");
         let report: Value = serde_json::from_slice(&output.stdout).unwrap();
         assert_eq!(report["violations"][0]["code"], "reserved_machine_name");
-        let output = f.run(&["project", "apply", "-f", "bewray.yaml"]);
+        let output = f.run(&["project", "apply", "-f", "veltile.yaml"]);
         assert!(!output.status.success(), "{output:?}");
         assert!(String::from_utf8_lossy(&output.stderr).contains("reserved_machine_name"));
     }
@@ -119,7 +119,7 @@ fn reserved_names_fail_before_project_state_creation() {
 #[test]
 fn absent_unbound_starting_preflights_before_processing_an_earlier_machine() {
     let f = fixture("s", false);
-    let manifest = f.0.join("bewray.yaml");
+    let manifest = f.0.join("veltile.yaml");
     let mut hash = Sha256::new();
     hash.update(b"vmicro-image-v1");
     for (name, bytes) in [("vmlinux", b"kernel".as_slice()), ("rootfs.ext4", b"disk")] {
@@ -160,7 +160,7 @@ fn absent_unbound_starting_preflights_before_processing_an_earlier_machine() {
     // The plan is static: it names what apply will have to observe, contacts
     // no provider, and writes nothing. Apply then refuses the whole set
     // before the first effect, so the earlier fresh machine is never created.
-    let plan = f.run(&["project", "plan", "-f", "bewray.yaml"]);
+    let plan = f.run(&["project", "plan", "-f", "veltile.yaml"]);
     assert_eq!(plan.status.code(), Some(0), "{plan:?}");
     assert_eq!(
         String::from_utf8_lossy(&plan.stdout),
@@ -176,7 +176,7 @@ fn absent_unbound_starting_preflights_before_processing_an_earlier_machine() {
         "project ledger was mutated"
     );
 
-    let apply = f.run(&["project", "apply", "-f", "bewray.yaml"]);
+    let apply = f.run(&["project", "apply", "-f", "veltile.yaml"]);
     assert_eq!(apply.status.code(), Some(1), "{apply:?}");
     assert!(
         String::from_utf8_lossy(&apply.stderr).contains("reconciliation_required"),
@@ -227,7 +227,7 @@ fn retained_runtime_artifacts_preflight_every_fresh_machine_without_mutation() {
         ("rl", "receipts", false, 1, "", "evidence_unavailable"),
     ] {
         let f = fixture(tag, retired);
-        let manifest = f.0.join("bewray.yaml");
+        let manifest = f.0.join("veltile.yaml");
         let mut hash = Sha256::new();
         hash.update(b"vmicro-image-v1");
         for (name, bytes) in [("vmlinux", b"kernel".as_slice()), ("rootfs.ext4", b"disk")] {
@@ -259,7 +259,7 @@ fn retained_runtime_artifacts_preflight_every_fresh_machine_without_mutation() {
             _ => unreachable!(),
         }
         let metadata = fs::symlink_metadata(&artifact).unwrap();
-        let plan = f.run(&["project", "plan", "-f", "bewray.yaml"]);
+        let plan = f.run(&["project", "plan", "-f", "veltile.yaml"]);
         assert_eq!(plan.status.code(), Some(plan_code), "{tag}: {plan:?}");
         if plan_code == 0 {
             let stdout = String::from_utf8_lossy(&plan.stdout);
@@ -278,7 +278,7 @@ fn retained_runtime_artifacts_preflight_every_fresh_machine_without_mutation() {
                 "{tag}: {plan:?}"
             );
         }
-        let apply = f.run(&["project", "apply", "-f", "bewray.yaml"]);
+        let apply = f.run(&["project", "apply", "-f", "veltile.yaml"]);
         if !retired {
             assert!(
                 !micro.join("a").exists(),
@@ -346,7 +346,7 @@ fn purge_pending_preflights_fresh_and_resume_before_project_effects() {
         ("pu", false, "unrelated", ""),
     ] {
         let f = fixture(tag, false);
-        let manifest = f.0.join("bewray.yaml");
+        let manifest = f.0.join("veltile.yaml");
         let mut hash = Sha256::new();
         hash.update(b"vmicro-image-v1");
         for (name, bytes) in [("vmlinux", b"kernel".as_slice()), ("rootfs.ext4", b"disk")] {
@@ -413,12 +413,12 @@ fn purge_pending_preflights_fresh_and_resume_before_project_effects() {
         };
         let before = fs::symlink_metadata(&artifact).unwrap();
         let names = files();
-        let plan = f.run(&["project", "plan", "-f", "bewray.yaml"]);
+        let plan = f.run(&["project", "plan", "-f", "veltile.yaml"]);
         if kind == "unrelated" {
             assert!(plan.status.success(), "{tag}: {plan:?}");
             assert!(String::from_utf8_lossy(&plan.stdout).contains("b\tcreate"));
         } else {
-            let apply = f.run(&["project", "apply", "-f", "bewray.yaml"]);
+            let apply = f.run(&["project", "apply", "-f", "veltile.yaml"]);
             for output in [plan, apply] {
                 assert!(!output.status.success(), "{tag}: {output:?}");
                 assert!(

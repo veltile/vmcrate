@@ -71,7 +71,9 @@ vmcrate --version
 
 ## Quickstart — full VM on macOS (Tart)
 
-Save this as `bewray.yaml`:
+Existing projects must keep their original manifest path. Pass it with `-f` (or positionally for `validate`). Moving the file changes project identity. Existing Tart records retain their original VM names.
+
+Save this as `veltile.yaml`:
 
 ```yaml
 apiVersion: veltile.dev/v1alpha1
@@ -100,13 +102,13 @@ tart pull ghcr.io/cirruslabs/ubuntu@sha256:9e9d40768b0ebc54a2f63077bfd248c69c9f9
 Then run the project:
 
 ```bash
-vmcrate project validate bewray.yaml
-vmcrate project plan -f bewray.yaml
-vmcrate project apply -f bewray.yaml
-vmcrate project status -f bewray.yaml
-vmcrate project exec -f bewray.yaml dev -- uname -m
-vmcrate project stats -f bewray.yaml dev
-vmcrate project stop -f bewray.yaml
+vmcrate project validate veltile.yaml
+vmcrate project plan -f veltile.yaml
+vmcrate project apply -f veltile.yaml
+vmcrate project status -f veltile.yaml
+vmcrate project exec -f veltile.yaml dev -- uname -m
+vmcrate project stats -f veltile.yaml dev
+vmcrate project stop -f veltile.yaml
 ```
 
 `stop` keeps the machines' disks; `vmcrate project destroy` lists the owned disks and
@@ -136,9 +138,9 @@ machines:
 ```
 
 ```bash
-vmcrate project validate bewray.yaml
-vmcrate project apply -f bewray.yaml
-vmcrate project exec -f bewray.yaml sandbox -- /path/to/program
+vmcrate project validate veltile.yaml
+vmcrate project apply -f veltile.yaml
+vmcrate project exec -f veltile.yaml sandbox -- /path/to/program
 ```
 
 The `imageDigest` in this example is an illustration — replace it with the digest of
@@ -165,7 +167,7 @@ producer or publishing record. A micro machine has no network device;
 | `vmcrate project destroy` | List owned disks; with `--confirm`, remove stopped ones. |
 
 `plan`, `apply`, `status`, `exec`, `stats`, `tui`, `logs`, `stop` and `destroy` take
-`-f FILE` (default `bewray.yaml`). `exec` takes `--timeout N` (seconds, 1–300, default
+`-f FILE` (default `veltile.yaml`). `exec` takes `--timeout N` (seconds, 1–300, default
 30) before `--`. Global flags: `-v`/`-vv` raise stderr log levels, `-q` silences them.
 `validate`, `plan`, `status`, `exec` and `stats` accept `-o human` (explicit text) or
 `-o json`; `apply`, `stop`, `destroy`, `logs` and `tui` take no `-o`.
@@ -220,7 +222,7 @@ them by the status output: [docs/recovery.md](docs/recovery.md).
 - Deny by default: a machine without an explicit `policy.exec: { mode: allow }` cannot
   be entered with `project exec`; `policy.network` is grantable only on the Tart profile.
 - A project owns only the machines it created. Tart VMs are named
-  `bewray-p<project hash>-<machine>`, and no command adopts, stops or deletes anything
+  `veltile-p<project hash>-<machine>`, and no command adopts, stops or deletes anything
   else — an ordinary VM that happens to match a machine name is never addressed.
 - Project state lives under the vmcrate state directory in a scope keyed by the
   canonical manifest path. Upgrading from an earlier release leaves all old VMs, disks
@@ -235,7 +237,7 @@ them by the status output: [docs/recovery.md](docs/recovery.md).
 |---|---|
 | `macos/arm64 full/tart` | live-run 2026-12-19: **PASS** on macOS 27.0 / Apple M3 Max (bare metal) with vmcrate `dbc9e7e` + vmicro `391b320` — a fresh nonce over the guest channel, `exec` statuses, `stats`, `stop`, `stop --force`, `destroy`; plus the offline end-to-end test with a FAKE tart (`tests/project_tart.rs`) |
 | `macos/arm64 micro/micro` | live-run 2026-12-19, same pair and host (Apple Virtualization): `apply`, `status`, `exec`, `stats`, `stop`, `destroy` passed; live-run 2026-12-20: the full E2E recipe passed in one attempt — a fresh nonce marker byte-exact over the guest channel, statuses passed through, the `stop` receipt `flush: confirmed`; plus offline tests with a FAKE vmicro |
-| `linux/arm64 micro/micro` | On Linux the product path has been exercised only in a disposable nested-KVM laboratory, as root (six runs up to 2026-12-20): one full lifecycle of a project — `apply`, `exec` with a fresh nonce, `stats`, `stop`, `destroy --confirm` — passes there with Firecracker and jailer v1.19.0; a project cannot yet be created a second time on the same state (`retained_history`), because the runtime's purge journal exists on macOS only. The profile is therefore not a claimed host of this release |
+| `linux/arm64 micro/micro` | On Linux the product path has been exercised only in a disposable nested-KVM laboratory, as root (six runs up to 2026-12-20): one full lifecycle of a project — `apply`, `exec` with a fresh nonce, `stats`, `stop`, `destroy --confirm` — passes there with Firecracker and jailer v1.19.0. The Linux ARM64 fixture tests purge completion and retirement evidence. Two full Firecracker cycles on KVM remain unverified. Older history without completion still blocks recreation (`retained_history`). |
 | Windows and x86-64 hosts | not claimed by this release |
 
 Two profiles carry a full live PASS, and one none. Read the labels

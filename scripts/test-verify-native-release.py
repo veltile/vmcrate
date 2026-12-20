@@ -18,8 +18,8 @@ EMPTY = hashlib.sha256(b"").hexdigest()
 HELPER = b"synthetic helper bytes\n"
 HELPER_DIGEST = hashlib.sha256(HELPER).hexdigest()
 FILES = (
-    ".bewray-native-beta", "README.md", "vmcrate", "vmicro.sha256",
-    "bin/vmcrate", "bin/vmicro", "bin/vz-micro", "demo/bewray.yaml",
+    ".veltile-native-beta", "README.md", "vmcrate", "vmicro.sha256",
+    "bin/vmcrate", "bin/vmicro", "bin/vz-micro", "demo/veltile.yaml",
     "demo/image/vmlinux", "demo/image/rootfs.ext4", "demo/root/vmagent",
     "demo/root/fixture", "BUILD-MANIFEST.txt",
 )

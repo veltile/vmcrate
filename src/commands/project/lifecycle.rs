@@ -2745,7 +2745,7 @@ mod scope_owner_tests {
     #[test]
     fn scope_directory_is_p_plus_24_hex_of_the_canonical_manifest_path() {
         let fixture = crate::testutil::TempDir::new(&std::env::temp_dir(), "project-owner-formula");
-        let manifest = fixture.join("bewray.yaml");
+        let manifest = fixture.join("veltile.yaml");
         fs::write(&manifest, "apiVersion: veltile.dev/v1alpha1\n").unwrap();
         let cfg = crate::config::Config {
             tart_bin: "tart".to_owned(),
@@ -2826,7 +2826,7 @@ mod manifest_snapshot_tests {
     fn manifest_snapshot_fingerprint_is_sha256_over_the_exact_bytes() {
         let fixture = crate::testutil::TempDir::new(&std::env::temp_dir(), "snapshot-fingerprint");
         write_image_bundle(&fixture);
-        let manifest = fixture.join("bewray.yaml");
+        let manifest = fixture.join("veltile.yaml");
         fs::write(
             &manifest,
             manifest_text(
@@ -2852,7 +2852,7 @@ mod manifest_snapshot_tests {
     fn one_snapshot_survives_a_manifest_overwrite_between_derivations() {
         let fixture = crate::testutil::TempDir::new(&std::env::temp_dir(), "snapshot-one-read");
         write_image_bundle(&fixture);
-        let manifest = fixture.join("bewray.yaml");
+        let manifest = fixture.join("veltile.yaml");
         let original = manifest_text(
             "dev",
             "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
@@ -2863,7 +2863,24 @@ mod manifest_snapshot_tests {
 
         let snapshot = manifest_snapshot(&scope).unwrap();
         let root = scope.manifest.parent().unwrap();
-        let before_desired = desired_of(&snapshot.document, root).unwrap();
+        let derive = || {
+            let result = desired_of(&snapshot.document, root);
+            if cfg!(all(
+                target_arch = "aarch64",
+                any(target_os = "macos", target_os = "linux")
+            )) {
+                return result.unwrap().into_keys().collect::<Vec<_>>();
+            }
+            // Unsupported hosts must still parse the same snapshot and refuse admission.
+            assert!(result.err().unwrap().is::<profile::Unsupported>());
+            snapshot
+                .document
+                .machines
+                .iter()
+                .map(|m| m.name.clone())
+                .collect()
+        };
+        let before_desired = derive();
         let before_order = order_of(&snapshot.document).unwrap();
 
         // The editor autosave: a different, valid project replaces the file
@@ -2878,11 +2895,11 @@ mod manifest_snapshot_tests {
         .unwrap();
 
         // Deriving again from the SAME snapshot must not see any of it.
-        let after_desired = desired_of(&snapshot.document, root).unwrap();
+        let after_desired = derive();
         let after_order = order_of(&snapshot.document).unwrap();
         assert_eq!(before_desired, after_desired);
         assert_eq!(before_order, after_order);
-        assert_eq!(before_desired.keys().collect::<Vec<_>>(), ["dev"]);
+        assert_eq!(before_desired, ["dev"]);
         assert_eq!(after_order, ["dev"]);
         let original_bytes = original.as_bytes();
         assert_eq!(
@@ -2903,7 +2920,7 @@ mod manifest_snapshot_tests {
     fn a_name_outside_the_snapshot_is_a_typed_refusal_not_a_panic() {
         let fixture = crate::testutil::TempDir::new(&std::env::temp_dir(), "snapshot-refusal");
         write_image_bundle(&fixture);
-        let manifest = fixture.join("bewray.yaml");
+        let manifest = fixture.join("veltile.yaml");
         fs::write(
             &manifest,
             manifest_text(

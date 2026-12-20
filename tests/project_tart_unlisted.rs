@@ -68,7 +68,7 @@ impl Project {
         let env = setup(tag);
         env.tart_cache(&[&format!("{IMAGE}@{DIGEST}")]);
         env.tart_register(&[USER_VM]);
-        let file = env.tmp.join("bewray.yaml");
+        let file = env.tmp.join("veltile.yaml");
         fs::write(
             &file,
             format!(
@@ -82,7 +82,7 @@ impl Project {
             env,
             file,
             home,
-            vm: format!("bewray-{}-web", &owner[..17]),
+            vm: format!("veltile-{}-web", &owner[..17]),
         };
         let out = project.run(&["apply"]);
         assert_eq!(code(&out), Some(0), "{}", out_str(&out));

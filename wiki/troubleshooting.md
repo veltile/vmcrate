@@ -9,7 +9,7 @@ document (`veltile.dev/error/v1` with `kind` and `message`).
 | 0 | — | Success. For `status`/`stats`, also: every machine is in a confirmed steady state. |
 | 1 | `invalid` | Bad spec, unknown machine, or a refusal before any effect. The message names the field or machine — see the manifest checks below. For `status`/`stats` it also means "not steady": the rows say which machine and why. |
 | 2 | — | Usage error from the argument parser (wrong flag, missing argument). |
-| 3 | `unsupported` | The (host, mode, driver, target) tuple is not a claimed profile. The message lists the verified profiles. Nothing ran; nothing to clean up. |
+| 3 | `unsupported` | The (host, mode, driver, target) tuple is not a claimed profile. The message lists implemented profiles, including experimental Linux. Nothing ran; nothing to clean up. |
 | 4 | `denied` | Project policy refused the action — typically `project exec` on a machine whose manifest lacks `policy.exec: { mode: allow }`. |
 | 5 | `busy` | Another cooperating process holds the project lock. Nothing happened; retry when the other command finishes. |
 | 6 | `uncertain` | The deadline elapsed or the outcome is unknown **after a possible effect**. Do not blindly retry: check `status`, reconcile by hand if you own the machines, and treat the run as suspect. |

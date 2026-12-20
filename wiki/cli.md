@@ -8,7 +8,7 @@ subcommand. All exit codes are in the [troubleshooting page](troubleshooting.md)
 | Action | Syntax | Notes |
 |---|---|---|
 | `validate` | `vmcrate project validate FILE [-o human\|json]` | Read-only schema check. The file is a positional argument. No provider, no state. |
-| `plan` | `vmcrate project plan [-f FILE] [-o human\|json]` | Static: what an apply would do. `-f` defaults to `bewray.yaml`. |
+| `plan` | `vmcrate project plan [-f FILE] [-o human\|json]` | Static: what an apply would do. `-f` defaults to `veltile.yaml`. |
 | `apply` | `vmcrate project apply [-f FILE]` | Start the admitted machines in `dependsOn` order. Never downloads. |
 | `status` | `vmcrate project status [-f FILE] [-o human\|json]` | Observed machine state. Exit 0 only when the project is steady. |
 | `exec` | `vmcrate project exec [-f FILE] MACHINE [--timeout N] [-o human\|json] -- ARGV…` | Run argv in a guest. `--timeout` is 1–300 seconds, default 30. No shell interpolation. |
@@ -18,7 +18,7 @@ subcommand. All exit codes are in the [troubleshooting page](troubleshooting.md)
 | `stop` | `vmcrate project stop [-f FILE] [--force]` | Stop this project's machines; disks are retained. `--force` skips flushing an unresponsive guest — buffered writes can be lost. |
 | `destroy` | `vmcrate project destroy [-f FILE] [--confirm]` | Without `--confirm`: preview of the owned disks. With it: delete the stopped disks. |
 
-`-f FILE` defaults to `bewray.yaml` on every action that takes it; `validate` takes
+`-f FILE` defaults to `veltile.yaml` on every action that takes it; `validate` takes
 the path positionally. `FILE` is canonicalized, and the canonical path identifies the
 project: state, lock and VM names all derive from it, so the same manifest reached
 through a different path is the same project.

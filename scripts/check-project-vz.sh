@@ -16,15 +16,15 @@ fi
 root=$(cd "$(dirname "$0")/.." && pwd -P)
 verify_bundle() {
     local key value helper_check kernel_pin kernel_actual
-    [[ -f "$bundle/.bewray-native-beta" ]] || { echo 'bundle marker missing' >&2; exit 2; }
+    [[ -f "$bundle/.veltile-native-beta" ]] || { echo 'bundle marker missing' >&2; exit 2; }
     [[ -f "$bundle/BUILD-MANIFEST.txt" && -f "$bundle/SHA256SUMS" ]] || { echo 'bundle manifest or SHA256SUMS missing' >&2; exit 2; }
     (
         cd "$bundle"
         # Match the release archive's exact file layout before hashing or
         # invoking the helper verifier. This is a read of an inactive bundle.
         dirs=(bin demo demo/image demo/root)
-        files=(.bewray-native-beta BUILD-MANIFEST.txt README.md vmcrate vmicro.sha256
-               bin/vmcrate bin/vmicro bin/vz-micro demo/bewray.yaml demo/image/vmlinux
+        files=(.veltile-native-beta BUILD-MANIFEST.txt README.md vmcrate vmicro.sha256
+               bin/vmcrate bin/vmicro bin/vz-micro demo/veltile.yaml demo/image/vmlinux
                demo/image/rootfs.ext4 demo/root/vmagent demo/root/fixture)
         for dir in "${dirs[@]}"; do
             [[ -d "$dir" && ! -L "$dir" ]] || { echo "Invalid bundle directory: $dir" >&2; exit 2; }
@@ -77,7 +77,7 @@ if [[ -n "$bundle" ]]; then
     export VMCRATE_MICRO_BIN="$bundle/bin/vmicro"
     export VMCRATE_MICRO_SHA256="sha256:$(shasum -a 256 "$bundle/bin/vmicro" | awk '{print $1}')"
     demo="$bundle/demo"
-    bundle_digest=$(sed -n 's/^[[:space:]]*imageDigest:[[:space:]]*//p' "$demo/bewray.yaml" | head -1)
+    bundle_digest=$(sed -n 's/^[[:space:]]*imageDigest:[[:space:]]*//p' "$demo/veltile.yaml" | head -1)
     [[ "$bundle_digest" == sha256:* ]] || { echo 'bundle manifest missing imageDigest' >&2; exit 2; }
 else
     runner=$(cd "$root/../vmicro" && pwd -P)
@@ -89,8 +89,8 @@ fi
 if [[ -z "$bundle" ]]; then
     expected=$(awk -F= '/^SHA256_KERNEL=/{print $2}' "$runner/guest/micro/manifest.arm64")
     actual=$(shasum -a 256 "$kernel" | awk '{print $1}')
-    if [[ "$actual" != "$expected" && ${BWRAY_ALLOW_UNPINNED_KERNEL:-0} != 1 ]]; then
-        echo "refusing unpinned kernel: actual $actual, expected $expected (set BWRAY_ALLOW_UNPINNED_KERNEL=1 to override)" >&2; exit 2
+    if [[ "$actual" != "$expected" && ${VELTILE_ALLOW_UNPINNED_KERNEL:-0} != 1 ]]; then
+        echo "refusing unpinned kernel: actual $actual, expected $expected (set VELTILE_ALLOW_UNPINNED_KERNEL=1 to override)" >&2; exit 2
     fi
     [[ "$actual" == "$expected" ]] || echo "WARNING: unpinned kernel override: actual $actual, expected $expected" >&2
 fi
@@ -115,7 +115,7 @@ export VMCRATE_STATE_DIR="$tmp/state"
 cd "$tmp"
 mkdir root image
 cp "$kernel" image/vmlinux
-if [[ -n "$bundle" ]]; then cp "$demo/image/rootfs.ext4" image/rootfs.ext4; cp "$demo/bewray.yaml" bewray.yaml; else cp "$runner/target/aarch64-unknown-linux-musl/release/vmagent" root/; fi
+if [[ -n "$bundle" ]]; then cp "$demo/image/rootfs.ext4" image/rootfs.ext4; cp "$demo/veltile.yaml" veltile.yaml; else cp "$runner/target/aarch64-unknown-linux-musl/release/vmagent" root/; fi
 cat > fixture.rs <<'RUST'
 fn main() {
     let args: Vec<_> = std::env::args().collect();
@@ -152,7 +152,7 @@ for path in map(Path, ("image/vmlinux", "image/rootfs.ext4")):
 print("sha256:" + hasher.hexdigest())
 PY
 )
-if [[ -n "$bundle" ]]; then cp "$demo/bewray.yaml" bewray.yaml; else cat > bewray.yaml <<YAML
+if [[ -n "$bundle" ]]; then cp "$demo/veltile.yaml" veltile.yaml; else cat > veltile.yaml <<YAML
 apiVersion: veltile.dev/v1alpha1
 kind: Project
 machines:
@@ -222,7 +222,7 @@ import sys
 import termios
 import time
 
-manifest = Path("bewray.yaml").resolve(strict=True)
+manifest = Path("veltile.yaml").resolve(strict=True)
 state_root = Path(os.environ["VMCRATE_STATE_DIR"])
 
 def project_registries():

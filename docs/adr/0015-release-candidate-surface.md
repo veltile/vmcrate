@@ -5,6 +5,13 @@ Date: 2026-12-19.
 Scope: `vmcrate` product surface, its exit codes and output documents, and the
 removal of the legacy imperative VM manager.
 
+Post-0.1.1 amendment: new projects default to `veltile.yaml`, new Tart
+names use `veltile-p…`, and native bundles use Veltile identifiers and
+`VELTILE_ALLOW_UNPINNED_KERNEL`. Older manifests must be addressed at
+their original path with the original state directory. Existing Tart
+records remain valid after owner, generation and exact name checks.
+The identifiers below describe the shipped 0.1.1 release.
+
 Amendment (0.1.1): the surface described here was released as 0.1.1 on
 2026-12-20 ([release notes](../releases/0.1.1.md)). Since rc.1 the dead
 configuration layer, the dead `api` wrappers and the dead agent-sandbox guest

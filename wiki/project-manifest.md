@@ -75,11 +75,11 @@ is likewise refused).
 ## Checking a manifest
 
 ```bash
-vmcrate project validate bewray.yaml
+vmcrate project validate veltile.yaml
 ```
 
 prints `project: valid (N machine(s))`, or one `field: code (layer)` line per
 violation; with `-o json` it prints one `veltile.dev/validate/v1` document. `validate`
 never contacts a provider and never writes state, so it is safe on any file.
-`vmcrate project plan -f bewray.yaml` adds the profile resolution, the dependency
+`vmcrate project plan -f veltile.yaml` adds the profile resolution, the dependency
 order and the local image checks — still without side effects.
