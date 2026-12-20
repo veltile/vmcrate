@@ -140,7 +140,8 @@ exit 0
 "#;
 
 /// The fake `vmicro`: the micro backend's shim (M1.3), modeling the
-/// vmcrate↔vmicro contract (docs/micro/contract.md). Logs argv into
+/// vmcrate↔vmicro contract (`docs/micro/contract.md`, a byte-identical
+/// copy of vmicro's `docs/contract.md` at vmicro `72c3a55`). Logs argv into
 /// `$FAKE/vmicro-calls.log`, keeps per-VM state files (`$FAKE/state.<name>`
 /// = running; a missing file answers the contract's 129 unknown-instance
 /// exit), dumps the spawn stdin spec into `$FAKE/spawn-spec.json`, and

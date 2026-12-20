@@ -8,15 +8,16 @@
 //! `FAKE_MICRO_*` failure modes). No live vmicro run is exercised by CI —
 //! live runs follow the vmicro project's own milestones.
 //!
-//! Contract (short pointer copy: `docs/micro/contract.md`; authoritative
-//! copy lives in the vmicro repo):
+//! Contract (`docs/micro/contract.md` is a byte-identical copy of vmicro's
+//! `docs/contract.md` at vmicro `72c3a55`, resynced by copying):
 //! - `vmicro spawn` takes the JSON spawn spec on **stdin**
 //!   (image, cpu, memory_mb, vsock endpoint) — never argv, so
 //!   parameters do not appear in process listings;
-//! - `vmicro status --name <vm>` prints the one-line state
-//!   (`booting`/`running`/`stopped`/`failed`) + socket path;
+//! - `vmicro status --name <vm>` prints a JSON record (`schema_version`,
+//!   `name`, `state`, `pid`, `image`, agent capabilities, optional
+//!   `generation`);
 //! - `vmicro stop --name <vm>` is idempotent (stop on a stopped VM
-//!   succeeds) and releases the VM state;
+//!   succeeds) and publishes a stop receipt;
 //! - exit codes `0..=125` are guest command codes (exec); `126..=130` are
 //!   reserved transport/tool errors and are mapped to named error strings;
 //! - `vmicro --version` is a self-report, never proof of authenticity;
@@ -140,8 +141,8 @@ const REGISTRY_ROOT: &str = "micro";
 const INSTANCE_FILE: &str = "instance.conf";
 /// The per-VM control socket vmcrate passes as the spawn spec's
 /// `vsock_socket`, so it lands inside the per-VM dir vmcrate already
-/// manages: `<root>/<vm>/rpc.sock` (docs/micro/contract.md, "Socket
-/// layout"; `run_detached` builds the path).
+/// manages: `<root>/<vm>/rpc.sock` (docs/micro/contract.md, "Instance
+/// registry and socket layout"; `run_detached` builds the path).
 #[cfg(unix)]
 const SOCKET_NAME: &str = "rpc.sock";
 
