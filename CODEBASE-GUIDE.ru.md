@@ -37,8 +37,9 @@ vmcrate — Rust-CLI (с TUI-панелью) для декларативных V
 обращения к провайдеру ([src/application/profile.rs:132-205](src/application/profile.rs)).
 
 micro-драйвер — не зависимость, а **закреплённый внешний бинарник**: контракт
-CLI/stdin/кодов выхода описан в [docs/micro/contract.md](docs/micro/contract.md),
-авторская копия живёт в соседнем репозитории `vmicro`. Граница — решение
+CLI/stdin/кодов выхода описан в [docs/micro/contract.md](docs/micro/contract.md) —
+байт-в-байт копия `docs/contract.md` парного репозитория `vmicro`, обновляемая
+копированием при выпуске. Граница — решение
 [ADR-0006](docs/adr/0006-micro-runtime-boundary.md), поверхность кандидата —
 [ADR-0015](docs/adr/0015-release-candidate-surface.md).
 
