@@ -289,17 +289,25 @@ try:
     os.write(master, b"j")
     selected = expect(completed_table(b"smoke") + rb"(?=\x1b|$)", after_key)
 
-    # U1-C2a has no exact-run metric lane. A missing reader must never
-    # be misreported as a collected guest sample.
-    reason = {
-        b"unknown": b"exact current run is not verified",
-        b"verified": b"metrics reader is not available in this view",
-    }[selected.group("smoke_binding")]
+    # The metrics toggle renders the metrics lane's stored outcome: an
+    # unverified run names the reason on the render path (no provider
+    # call); a verified run fetched the same guest sample `project stats`
+    # reads — validated through the CLI right after this block. A missing
+    # or failed fetch still names its typed reason; it is never misreported
+    # as a collected guest sample.
+    if selected.group("smoke_binding") == b"verified":
+        # Live kernel values: pin the renderer's line shape, not the numbers.
+        metrics = (rb"Guest metrics: (cpu \d+/\d+ ticks \| )?"
+                   rb"up \d+\.\d{3}s \| mem \d+(/\d+)?B")
+        shown = "guest sample of the verified run"
+    else:
+        metrics = re.escape(b"Guest metrics unavailable: exact current run is not verified")
+        shown = "unavailable: exact current run is not verified"
     after_key = len(buffer)
     os.write(master, b"m")
     expect(
         completed_table(b"smoke") + cursor_row
-        + re.escape(b"Guest metrics unavailable: " + reason) + rb"(?=\x1b|$)",
+        + metrics + rb"(?=\x1b|$)",
         after_key,
     )
     os.write(master, b"q")
@@ -310,7 +318,7 @@ finally:
         process.wait()
     os.close(master)
 assert project_registries() == before, "project TUI changed the smoke registry"
-print(f"TUI_PROJECT_VIEW_OK (guest metrics unavailable: {reason.decode('ascii')})")
+print(f"TUI_PROJECT_VIEW_OK (metrics line: {shown})")
 PYPTY
 "$bin" project exec smoke -- /fixture write 'two words'
 code=0; "$bin" project exec smoke -- /fixture exit || code=$?; test "$code" = 37
