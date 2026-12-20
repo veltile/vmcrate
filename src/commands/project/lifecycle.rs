@@ -68,7 +68,7 @@ enum Phase {
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct MachineRun {
+pub(in crate::commands) struct MachineRun {
     desired: DesiredMachine,
     generation: String,
     #[serde(default)]
@@ -89,7 +89,7 @@ struct ProjectState {
     machines: BTreeMap<String, MachineRun>,
 }
 
-struct ProjectScope {
+pub(in crate::commands) struct ProjectScope {
     ctx: Ctx,
     manifest: PathBuf,
     owner: String,
@@ -2045,18 +2045,18 @@ fn exec_command(
     Ok(code)
 }
 
-/// `project stats`: one `veltile.dev/stats/v1` document by default and with
-/// `-o json`; `-o human` renders the same sample as text.
-fn stats(scope: &ProjectScope, machine: &str, output: Option<ProjectOutput>) -> Result<i32> {
-    check_name(machine)?;
-    let current = scope.read()?;
-    let sampled_at = event_time_ms();
-    let run = current.machines.get(machine).ok_or_else(|| {
-        invalid(format!(
-            "{machine}: machine is not admitted in this project"
-        ))
-    })?;
-    let (guest, guest_status) = if run.phase != Phase::Ready
+/// The guest half of one stats sample, shared verbatim by `project stats`
+/// and the dashboard's metrics lane: a run that is not recorded Ready or
+/// not observed running is `not_ready` without touching the guest channel;
+/// a failed sample fetch is `unreachable`; a parsed document whose status
+/// is not ok is `unavailable`. The `Err` arm is the observation failure,
+/// which must keep failing the CLI command exactly as before.
+pub(in crate::commands) fn stats_sample(
+    scope: &ProjectScope,
+    machine: &str,
+    run: &MachineRun,
+) -> Result<(serde_json::Value, &'static str)> {
+    let (guest, status) = if run.phase != Phase::Ready
         || scope.observe_run(machine, run)?.as_deref() != Some("running")
     {
         (
@@ -2083,6 +2083,21 @@ fn stats(scope: &ProjectScope, machine: &str, output: Option<ProjectOutput>) -> 
             ),
         }
     };
+    Ok((guest, status))
+}
+
+/// `project stats`: one `veltile.dev/stats/v1` document by default and with
+/// `-o json`; `-o human` renders the same sample as text.
+fn stats(scope: &ProjectScope, machine: &str, output: Option<ProjectOutput>) -> Result<i32> {
+    check_name(machine)?;
+    let current = scope.read()?;
+    let sampled_at = event_time_ms();
+    let run = current.machines.get(machine).ok_or_else(|| {
+        invalid(format!(
+            "{machine}: machine is not admitted in this project"
+        ))
+    })?;
+    let (guest, guest_status) = stats_sample(scope, machine, run)?;
     let document = serde_json::json!({
         "schema": "veltile.dev/stats/v1",
         "machine_id": machine,
@@ -2527,6 +2542,62 @@ pub(in crate::commands) fn tui_report(
         };
     }
     Ok(report)
+}
+
+/// One metrics-lane fetch for the dashboard: the same observation and
+/// sample `project stats` reads, pinned to the exact recorded run the
+/// report verified. The render path never calls this — the shell runs it
+/// on its bounded background lane only, superseded like the rows lane.
+/// `Ok` carries a guest document whose sample exists; `Err` carries the
+/// typed reason or failure message the bottom line renders verbatim.
+pub(in crate::commands) fn tui_metrics(
+    parent: &Ctx,
+    manifest: &Path,
+    machine: &str,
+    generation: &str,
+    attempt_id: &str,
+    deadline: Instant,
+    cancelled: impl Fn() -> bool,
+) -> Result<serde_json::Value, String> {
+    let refuse = |message: String| Err(message);
+    let scope = match ProjectScope::open(parent, manifest) {
+        Ok(scope) => scope,
+        Err(error) => return refuse(format!("{error:#}")),
+    };
+    let state = match read_tui_registry(&scope) {
+        Ok(state) => state,
+        Err(error) => return refuse(format!("{error:#}")),
+    };
+    // The sample renders beside the verified row, so it must be the sample
+    // of exactly that row's run: a registry that no longer holds this
+    // generation and attempt is a different run, not a fresher truth.
+    let Some(run) = state.machines.get(machine) else {
+        return refuse("machine left the project registry".into());
+    };
+    if run.generation != generation || run.attempt_id != attempt_id {
+        return refuse("exact current run is not verified".into());
+    }
+    if cancelled() || Instant::now() >= deadline {
+        return refuse("guest metrics budget elapsed".into());
+    }
+    let (guest, status) = match stats_sample(&scope, machine, run) {
+        Ok(sample) => sample,
+        Err(error) => return refuse(format!("{error:#}")),
+    };
+    match status {
+        "ok" => Ok(guest),
+        "not_ready" => refuse("not ready".into()),
+        "unreachable" => refuse("unreachable".into()),
+        // A parsed document without a sample: the document's own status
+        // word is the truthful reason (unreachable, unsupported, absent…).
+        _ => refuse(
+            guest
+                .get("status")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("unavailable")
+                .to_owned(),
+        ),
+    }
 }
 
 #[cfg(test)]

@@ -12,6 +12,24 @@ pub(super) struct Ticket {
 
 pub(super) type ReportResult = Result<ProjectReport, String>;
 
+/// One completed metrics-lane fetch: a guest sample document, or the typed
+/// reason / failure message the bottom line renders.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum MetricsOutcome {
+    Sample(serde_json::Value),
+    Reason(String),
+}
+
+/// The metrics lane's current request for the selected machine: its ticket
+/// identity and, once it arrives, the outcome. Superseded like the rows
+/// lane — selection changes and `r` drop the slot, and a late reply for a
+/// superseded ticket can never render.
+pub(super) struct MetricsSlot {
+    pub(super) ticket: Ticket,
+    pub(super) machine: MachineKey,
+    pub(super) outcome: Option<MetricsOutcome>,
+}
+
 pub(super) struct View {
     pub(super) manifest: PathBuf,
     epoch: u64,
@@ -21,6 +39,8 @@ pub(super) struct View {
     pub(super) snapshot: Option<(Instant, ReportResult)>,
     pub(super) selection: Option<MachineKey>,
     pub(super) show_metrics: bool,
+    metrics_sequence: u64,
+    pub(super) metrics: Option<MetricsSlot>,
 }
 
 impl View {
@@ -34,6 +54,8 @@ impl View {
             snapshot: None,
             selection: None,
             show_metrics: false,
+            metrics_sequence: 0,
+            metrics: None,
         }
     }
 
@@ -46,6 +68,46 @@ impl View {
         };
         self.expected = Some(ticket.clone());
         Some(ticket)
+    }
+
+    /// Issue a metrics ticket for one machine, superseding any earlier
+    /// metrics request. Its sequence is independent of the rows lane's.
+    pub(super) fn start_metrics(&mut self, machine: MachineKey) -> Option<Ticket> {
+        self.metrics_sequence = self.metrics_sequence.checked_add(1)?;
+        let ticket = Ticket {
+            manifest: self.manifest.clone(),
+            epoch: self.epoch,
+            sequence: self.metrics_sequence,
+        };
+        self.metrics = Some(MetricsSlot {
+            ticket: ticket.clone(),
+            machine,
+            outcome: None,
+        });
+        Some(ticket)
+    }
+
+    /// Apply a metrics reply only to the request that is still current.
+    pub(super) fn finish_metrics(&mut self, ticket: &Ticket, outcome: MetricsOutcome) -> bool {
+        let Some(slot) = &mut self.metrics else {
+            return false;
+        };
+        if &slot.ticket != ticket {
+            return false;
+        }
+        slot.outcome = Some(outcome);
+        true
+    }
+
+    pub(super) fn invalidate_metrics(&mut self) {
+        self.metrics = None;
+    }
+
+    /// The metrics slot while it still belongs to this machine.
+    pub(super) fn metrics_for(&self, machine: &MachineKey) -> Option<&MetricsSlot> {
+        self.metrics
+            .as_ref()
+            .filter(|slot| slot.machine == *machine)
     }
 
     pub(super) fn invalidate_rows(&mut self) {
@@ -173,5 +235,36 @@ mod tests {
         assert!(view.finish(&current, Err("current".into()), Instant::now()));
         // one ticket is answered exactly once
         assert!(!view.finish(&current, Err("duplicate".into()), Instant::now()));
+    }
+
+    /// The metrics lane is superseded like the rows lane: a reply for a
+    /// superseded ticket cannot land, and a new request has no outcome yet.
+    #[test]
+    fn metrics_replies_follow_their_ticket_and_supersede_with_the_selection() {
+        let mut view = View::new("a.yaml".into());
+        let key = MachineKey {
+            scope: ProjectScopeKey("a.yaml".into()),
+            machine: "agent".into(),
+        };
+        let stale = view.start_metrics(key.clone()).unwrap();
+        let current = view.start_metrics(key.clone()).unwrap();
+        assert_ne!(stale, current);
+        assert!(
+            !view.finish_metrics(&stale, MetricsOutcome::Reason("stale".into()),),
+            "a superseded metrics reply must be dropped"
+        );
+        let slot = view.metrics.as_ref().unwrap();
+        assert_eq!(slot.machine, key);
+        assert!(slot.outcome.is_none(), "the current request is in flight");
+        assert!(view.finish_metrics(
+            &current,
+            MetricsOutcome::Sample(serde_json::json!({"status": "ok", "sample": null})),
+        ));
+        assert!(view.metrics_for(&key).unwrap().outcome.is_some());
+        // A selection change drops the slot: nothing renders for the old
+        // machine afterwards.
+        view.invalidate_metrics();
+        assert!(view.metrics_for(&key).is_none());
+        assert!(!view.finish_metrics(&current, MetricsOutcome::Reason("late".into()),));
     }
 }

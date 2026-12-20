@@ -1,11 +1,14 @@
 //! The one terminal guard and event loop of the project dashboard.
 
 use super::{
-    model::{ReportResult, Ticket, View},
+    guest_metrics_summary,
+    model::{MetricsOutcome, ReportResult, Ticket, View},
     refresh_interval, truncate,
 };
 use crate::{
-    application::project::{Binding, Condition, ProbeBudget, ProjectReport, RuntimePhase},
+    application::project::{
+        Binding, Condition, MachineKey, ProbeBudget, ProjectReport, RuntimePhase,
+    },
     commands::project::lifecycle::{self, TUI_PROBE_QUEUED, TuiViewport},
     ctx::Ctx,
 };
@@ -32,6 +35,7 @@ use std::{
 };
 
 const PROJECT_ROWS_BUDGET: Duration = Duration::from_secs(4);
+const METRICS_BUDGET: Duration = Duration::from_secs(4);
 const STALE_AFTER: Duration = Duration::from_secs(6);
 
 struct TerminalGuard;
@@ -179,6 +183,132 @@ impl RowsLane {
     }
 }
 
+type MetricsUpdate = (Ticket, MetricsOutcome);
+
+struct ActiveMetrics {
+    ticket: Ticket,
+    receiver: mpsc::Receiver<MetricsUpdate>,
+    cancel: Arc<AtomicBool>,
+}
+
+/// The metrics lane, modelled on the rows lane: one bounded background
+/// fetch for the SELECTED machine's verified run, superseded by selection
+/// changes and `r`. The render path never makes a provider call — the
+/// bottom line reads only this lane's stored outcome and the report.
+#[derive(Default)]
+struct MetricsLane {
+    active: Option<ActiveMetrics>,
+}
+
+impl MetricsLane {
+    /// Cancel any current fetch and forget it (the lane is off or the
+    /// selection is not verifiable).
+    fn stop(&mut self, view: &mut View) {
+        if let Some(active) = &self.active {
+            active.cancel.store(true, Ordering::Relaxed);
+        }
+        self.active = None;
+        view.invalidate_metrics();
+    }
+
+    /// Supersede any current fetch and start one for the selection now.
+    fn restart(&mut self, view: &mut View, ctx: &Ctx) {
+        if !view.show_metrics {
+            self.stop(view);
+            return;
+        }
+        self.stop(view);
+        let Some((machine, generation, attempt)) = verified_selection(view) else {
+            return;
+        };
+        let Some(ticket) = view.start_metrics(machine.clone()) else {
+            return;
+        };
+        let (sender, receiver) = mpsc::sync_channel(1);
+        let read = Ctx {
+            cfg: ctx.cfg.clone(),
+            state: ctx.state.clone(),
+        };
+        let manifest = ticket.manifest.clone();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let worker_cancel = Arc::clone(&cancel);
+        let started = Instant::now();
+        let worker_ticket = ticket.clone();
+        // Exactly one reply; neither worker nor key loop blocks. The budget
+        // is the rows lane's pattern; the provider calls carry their own
+        // timeouts and a superseded reply is dropped by ticket identity.
+        match thread::Builder::new()
+            .name("vmcrate-tui-project-metrics".into())
+            .spawn(move || {
+                let outcome = match lifecycle::tui_metrics(
+                    &read,
+                    &manifest,
+                    &machine.machine,
+                    &generation,
+                    &attempt,
+                    started + METRICS_BUDGET,
+                    || worker_cancel.load(Ordering::Relaxed),
+                ) {
+                    Ok(document) => MetricsOutcome::Sample(document),
+                    Err(reason) => MetricsOutcome::Reason(reason),
+                };
+                let _ = sender.try_send((worker_ticket, outcome));
+            }) {
+            Ok(_) => {
+                self.active = Some(ActiveMetrics {
+                    ticket,
+                    receiver,
+                    cancel,
+                })
+            }
+            Err(error) => {
+                view.finish_metrics(
+                    &ticket,
+                    MetricsOutcome::Reason(format!("cannot start guest metrics: {error}")),
+                );
+            }
+        }
+    }
+
+    fn poll(&mut self, view: &mut View) -> bool {
+        let mut changed = false;
+        while let Some(active) = &self.active {
+            match active.receiver.try_recv() {
+                Ok((ticket, outcome)) => {
+                    changed |= view.finish_metrics(&ticket, outcome);
+                    self.active = None;
+                }
+                Err(mpsc::TryRecvError::Empty) => break,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    changed |= view.finish_metrics(
+                        &active.ticket,
+                        MetricsOutcome::Reason("guest metrics worker stopped".into()),
+                    );
+                    self.active = None;
+                }
+            }
+        }
+        changed
+    }
+}
+
+/// The selected machine's verified run identity, if the current report
+/// binds it exactly. Stored report state only — no provider call.
+fn verified_selection(view: &View) -> Option<(MachineKey, String, String)> {
+    let (_, Ok(report)) = view.snapshot.as_ref()? else {
+        return None;
+    };
+    let index = view.selection_index(report)?;
+    match &report.machines[index].binding {
+        Binding::Verified(run) => Some((
+            run.machine.clone(),
+            run.generation.clone(),
+            run.attempt.clone(),
+        )),
+        _ => None,
+    }
+}
+
 /// Run the interactive project dashboard until the user quits.
 pub(in crate::commands) fn run_dashboard(
     ctx: &Ctx,
@@ -191,12 +321,14 @@ pub(in crate::commands) fn run_dashboard(
     let refresh = refresh_interval(refresh);
     let mut view = View::new(manifest);
     let mut rows = RowsLane::default();
+    let mut metrics = MetricsLane::default();
     let _guard = TerminalGuard::enter()?;
     let mut redraw = true;
     let mut stale = false;
     let mut size = terminal::size()?;
     loop {
         redraw |= rows.tick(&mut view, ctx, refresh, visible_rows(usize::from(size.1)));
+        redraw |= metrics.poll(&mut view);
         let now_stale = view
             .snapshot
             .as_ref()
@@ -214,6 +346,7 @@ pub(in crate::commands) fn run_dashboard(
             Event::Resize(width, height) => {
                 size = (width, height);
                 rows.supersede(&mut view);
+                metrics.restart(&mut view, ctx);
                 redraw = true;
             }
             Event::Key(key) if key.kind != KeyEventKind::Release => {
@@ -223,13 +356,21 @@ pub(in crate::commands) fn run_dashboard(
                     break;
                 }
                 match key.code {
-                    KeyCode::Char('r') => rows.pending = true,
-                    KeyCode::Char('m') => view.show_metrics = !view.show_metrics,
+                    KeyCode::Char('r') => {
+                        rows.pending = true;
+                        metrics.restart(&mut view, ctx);
+                    }
+                    KeyCode::Char('m') => {
+                        view.show_metrics = !view.show_metrics;
+                        metrics.restart(&mut view, ctx);
+                    }
                     KeyCode::Down | KeyCode::Char('j') if view.move_selection(true) => {
-                        rows.supersede(&mut view)
+                        rows.supersede(&mut view);
+                        metrics.restart(&mut view, ctx);
                     }
                     KeyCode::Up | KeyCode::Char('k') if view.move_selection(false) => {
-                        rows.supersede(&mut view)
+                        rows.supersede(&mut view);
+                        metrics.restart(&mut view, ctx);
                     }
                     _ => {}
                 }
@@ -243,6 +384,33 @@ pub(in crate::commands) fn run_dashboard(
 
 fn visible_rows(height: usize) -> usize {
     height.saturating_sub(8).max(1)
+}
+
+/// The bottom line: the real sample of the selected machine's verified run,
+/// or the typed reason there is none. Every branch reads stored state —
+/// the report's binding and the metrics lane's outcome — so the render
+/// path never contacts a provider.
+fn metrics_line(view: &View, report: &ProjectReport, selected: Option<usize>) -> String {
+    let Some(index) = selected else {
+        return "Guest metrics unavailable: select a machine first".into();
+    };
+    let identity = match &report.machines[index].binding {
+        Binding::Verified(run) => run,
+        _ => return "Guest metrics unavailable: exact current run is not verified".into(),
+    };
+    let Some(slot) = view.metrics_for(&identity.machine) else {
+        return "Guest metrics: sampling".into();
+    };
+    match &slot.outcome {
+        Some(MetricsOutcome::Sample(document)) => format!(
+            "Guest metrics: {}",
+            guest_metrics_summary(document).unwrap_or_else(|| "unavailable".into())
+        ),
+        Some(MetricsOutcome::Reason(reason)) => {
+            format!("Guest metrics unavailable: {reason}")
+        }
+        None => "Guest metrics: sampling".into(),
+    }
 }
 
 fn draw_projects(view: &View, size: (u16, u16), busy: bool) -> Result<()> {
@@ -365,17 +533,9 @@ fn project_lines(
                 );
             }
             if view.show_metrics {
-                let reason = match selected
-                    .and_then(|index| report.machines.get(index))
-                    .map(|row| &row.binding)
-                {
-                    Some(Binding::Verified(_)) => "metrics reader is not available in this view",
-                    Some(_) => "exact current run is not verified",
-                    None => "select a machine first",
-                };
                 line(
                     height.saturating_sub(2),
-                    &format!("Guest metrics unavailable: {reason}"),
+                    &metrics_line(view, report, selected),
                 );
             }
         }
