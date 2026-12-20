@@ -76,7 +76,7 @@ module doc).
   ([src/commands/project/lifecycle.rs:1896](src/commands/project/lifecycle.rs)),
   exec/stats/logs
   ([src/commands/project/lifecycle.rs:2015](src/commands/project/lifecycle.rs),
-  [2000](src/commands/project/lifecycle.rs),
+  [2091](src/commands/project/lifecycle.rs),
   [2122](src/commands/project/lifecycle.rs)).
 - **[src/commands/project/lifecycle/tart.rs](src/commands/project/lifecycle/tart.rs)** —
   the `macos/arm64 full/tart` branch: the vmcrate-owned record
@@ -244,8 +244,8 @@ never a guess
 record is typed `uncertain` (exit 6) on both profiles — the outcome of that
 machine's earlier effects is unknown, so nothing is acted on — while a refusal
 that follows a successful observation keeps its own kind
-([src/commands/project/lifecycle.rs:862-870](src/commands/project/lifecycle.rs),
-[875-883](src/commands/project/lifecycle.rs) `plan`).
+([src/commands/project/lifecycle.rs:867-871](src/commands/project/lifecycle.rs),
+[913-916](src/commands/project/lifecycle.rs) `plan`).
 
 **Permissions.** The state root is created 0700 and re-validated on every
 open: real directory, owned by the current user, mode exactly 0700
@@ -430,7 +430,7 @@ Each of these is a decision, not a gap — see
   and the kernel identity; a bare VM name addresses nothing
   ([src/commands/project/lifecycle/tart.rs:1-7](src/commands/project/lifecycle/tart.rs)).
 - **No adoption of foreign VMs.** An existing registry name without a project
-  record is refused ([src/commands/project/lifecycle.rs:813-817](src/commands/project/lifecycle.rs),
+  record is refused ([src/commands/project/lifecycle.rs:845-851](src/commands/project/lifecycle.rs),
   [src/commands/project/lifecycle/tart.rs:232-241](src/commands/project/lifecycle/tart.rs));
   a record bound to another owner/generation is refused, never converted
   ([src/commands/project/lifecycle/tart.rs:150-156](src/commands/project/lifecycle/tart.rs)).

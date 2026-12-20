@@ -87,7 +87,7 @@ src/main.rs            — тонкий бинарник: разбор, дисп
   ([1086](src/commands/project/lifecycle.rs), [1482](src/commands/project/lifecycle.rs),
   [1617](src/commands/project/lifecycle.rs)), наблюдение и status
   ([1896](src/commands/project/lifecycle.rs)), exec/stats/logs
-  ([2015](src/commands/project/lifecycle.rs), [2000](src/commands/project/lifecycle.rs),
+  ([2015](src/commands/project/lifecycle.rs), [2091](src/commands/project/lifecycle.rs),
   [2122](src/commands/project/lifecycle.rs)).
 - [src/commands/project/lifecycle/tart.rs](src/commands/project/lifecycle/tart.rs) —
   ветка полного профиля: собственная запись машины `instance.conf`,
