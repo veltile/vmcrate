@@ -297,7 +297,7 @@ fn assert_calls_stay_within_the_project(project: &Project) {
 /// The whole lifecycle of one isolated machine, with every refusal and every
 /// provider call along the way.
 #[test]
-fn apply_creates_runs_observes_stops_and_destroys_an_isolated_machine() {
+fn apply_creates_runs_observes_and_stops_an_isolated_machine() {
     let p = Project::new(
         "pt-iso",
         &machine("web", "    policy: {exec: {mode: allow}}\n"),
@@ -562,29 +562,17 @@ fn apply_creates_runs_observes_stops_and_destroys_an_isolated_machine() {
     assert_eq!(p.listed(&vm).as_deref(), Some("stopped"));
     assert_stopped_row(&p);
 
-    // destroy: the preview names the disk and changes nothing.
-    let out = p.run(&["destroy"], &[]);
-    assert_success(&out, "destroy preview");
-    assert_eq!(stdout(&out), "web\twould delete its virtual disk\n");
-    assert!(p.env.tart_registry().contains(&vm));
-    assert_eq!(p.phase("web"), "stopped");
-    assert_eq!(p.has_calls_starting_with("delete "), 0);
-
-    let out = p.run(&["destroy", "--confirm"], &[]);
-    assert_success(&out, "destroy");
-    assert_eq!(stdout(&out), "web\tdestroyed\n");
-    assert!(stderr(&out).is_empty(), "{}", out_str(&out));
-    assert!(p.calls().contains(&format!("delete {vm}")));
-    assert!(p.calls().contains(&format!("delete-answer[{vm}] y")));
-    assert!(!p.slot("web").exists(), "the record outlived the machine");
-    assert!(!p.home.join("full").join("web").exists());
-    assert_eq!(p.env.tart_registry(), vec![USER_VM.to_owned()]);
-    assert_eq!(
-        document(&p.run(&["status", "-o", "json"], &[]))["machines"],
-        json!([])
-    );
-    assert_eq!(stdout(&p.run(&["status"], &[])), "no machines applied\n");
-    assert_eq!(stdout(&p.run(&["plan"], &[])), "web\tcreate\n");
+    let calls_before = p.calls().len();
+    for options in [vec!["destroy"], vec!["destroy", "--confirm"]] {
+        let out = p.run(&options, &[]);
+        assert_eq!(code(&out), Some(3), "{}", out_str(&out));
+        assert!(stderr(&out).contains("project destroy is unsupported for Tart"));
+        assert!(stdout(&out).is_empty());
+        assert_eq!(p.phase("web"), "stopped");
+        assert!(p.slot("web").exists());
+        assert!(p.env.tart_registry().contains(&vm));
+        assert_eq!(p.calls().len(), calls_before);
+    }
     assert_calls_stay_within_the_project(&p);
 }
 
@@ -615,8 +603,8 @@ fn an_explicit_network_grant_launches_on_the_shared_nat_without_a_holder() {
     assert!(!running(&p.holder()));
     assert_success(&p.run(&["stop"], &[]), "stop");
     let out = p.run(&["destroy", "--confirm"], &[]);
-    assert_success(&out, "destroy");
-    assert_eq!(stdout(&out), "web\tdestroyed\n");
+    assert_eq!(code(&out), Some(3), "{}", out_str(&out));
+    assert_eq!(p.phase("web"), "stopped");
     assert_calls_stay_within_the_project(&p);
 }
 
@@ -668,17 +656,17 @@ fn apply_refuses_before_any_effect_when_the_prerequisites_are_not_met() {
 }
 
 /// Destroy admits the whole set first: a running machine stops the command
-/// with nothing deleted, and the same command succeeds after `stop`.
+/// with nothing deleted, even after `stop`.
 #[test]
 fn destroy_refuses_a_running_machine_and_keeps_its_vm() {
     let p = Project::applied("pt-destroy", &["web"], &machine("web", ""));
     let vm = p.vm("web");
     let pid: u32 = p.record("web")["PID"].parse().unwrap();
     let out = p.run(&["destroy", "--confirm"], &[]);
-    assert_eq!(code(&out), Some(1), "{}", out_str(&out));
+    assert_eq!(code(&out), Some(3), "{}", out_str(&out));
     assert!(stdout(&out).is_empty());
     assert!(
-        stderr(&out).contains("stop and confirm the project is stopped before destroy"),
+        stderr(&out).contains("project destroy is unsupported for Tart"),
         "{}",
         stderr(&out)
     );
@@ -689,8 +677,8 @@ fn destroy_refuses_a_running_machine_and_keeps_its_vm() {
 
     assert_success(&p.run(&["stop"], &[]), "stop");
     let out = p.run(&["destroy", "--confirm"], &[]);
-    assert_success(&out, "destroy after stop");
-    assert_eq!(stdout(&out), "web\tdestroyed\n");
+    assert_eq!(code(&out), Some(3), "{}", out_str(&out));
+    assert_eq!(p.phase("web"), "stopped");
 }
 
 /// A record that is bound to another owner or generation is refused by every
@@ -742,11 +730,7 @@ fn a_record_bound_to_another_owner_is_refused_and_never_guessed() {
     assert_eq!(code(&out), Some(1));
     assert_eq!(document(&out)["error"]["kind"], "invalid");
 
-    for args in [
-        vec!["stop"],
-        vec!["stop", "--force"],
-        vec!["destroy", "--confirm"],
-    ] {
+    for args in [vec!["stop"], vec!["stop", "--force"]] {
         let out = p.run(&args, &[]);
         assert_eq!(code(&out), Some(1), "{args:?}: {}", out_str(&out));
         assert!(stdout(&out).is_empty(), "{args:?}");
@@ -769,11 +753,9 @@ fn a_record_bound_to_another_owner_is_refused_and_never_guessed() {
 /// The operator deleted the VM with `tart` itself. Kernel and provider agree
 /// nothing is there, so the observation is the fact `unlisted` — never
 /// "stopped", never a disagreement. Status says so, apply names the way
-/// out (stop records it, destroy retires the record), and destroy can drop
-/// the record, because the VM is gone and the record is all that is left
-/// of it.
+/// forward without deleting the project record, even after provider absence.
 #[test]
-fn a_vm_removed_outside_vmcrate_is_reported_and_its_record_can_be_destroyed() {
+fn a_vm_removed_outside_vmcrate_is_reported_and_its_record_is_preserved() {
     let p = Project::applied("pt-outside", &["web"], &machine("web", ""));
     assert_success(&p.run(&["stop"], &[]), "stop");
     let names = p.env.tmp.join("fake/names");
@@ -809,16 +791,18 @@ fn a_vm_removed_outside_vmcrate_is_reported_and_its_record_can_be_destroyed() {
     );
 
     let out = p.run(&["destroy", "--confirm"], &[]);
-    assert_success(&out, "destroy drops the record of a VM that is gone");
-    assert_eq!(stdout(&out), "web\tdestroyed\n");
-    assert!(!p.slot("web").exists(), "the record outlived the machine");
+    assert_eq!(code(&out), Some(3), "{}", out_str(&out));
+    assert!(
+        p.slot("web").exists(),
+        "the ownership record must be preserved"
+    );
     assert_eq!(
         p.has_calls_starting_with("delete "),
         0,
         "nothing was left to delete"
     );
     assert_eq!(p.env.tart_registry(), vec![USER_VM.to_owned()]);
-    assert_eq!(stdout(&p.run(&["plan"], &[])), "web\tcreate\n");
+    assert_eq!(stdout(&p.run(&["plan"], &[])), "web\tstart\n");
 }
 
 /// `project exec` keeps management failures apart from guest statuses: 200 in
@@ -1032,11 +1016,7 @@ fn a_vm_that_dies_after_launch_is_uncertain_and_never_guessed() {
         "{}",
         stderr(&out)
     );
-    for args in [
-        vec!["stop"],
-        vec!["stop", "--force"],
-        vec!["destroy", "--confirm"],
-    ] {
+    for args in [vec!["stop"], vec!["stop", "--force"]] {
         let out = p.run(&args, &[]);
         assert_eq!(code(&out), Some(1), "{args:?}: {}", out_str(&out));
         assert!(stdout(&out).is_empty(), "{args:?}");

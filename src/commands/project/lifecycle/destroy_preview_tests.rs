@@ -227,3 +227,28 @@ fn linux_preview_accepts_provider_workspace_link_and_fences_link_changes() {
     assert!(result.result.unwrap_err().to_string().contains("stale"));
     assert!(!fixture.purges.exists());
 }
+
+#[test]
+fn tart_destroy_refuses_before_probing_or_mutating_any_target() {
+    let fixture = populated_fixture();
+    let mut state = fixture.scope.read().unwrap();
+    state
+        .machines
+        .get_mut("worker-two")
+        .unwrap()
+        .desired
+        .backend = "tart".into();
+    fixture.scope.save(&state).unwrap();
+    let registry = fixture.scope.ctx.state.dir.join("project.json");
+    let before = fs::read(&registry).unwrap();
+
+    // Even attempting status on the earlier eligible microVM is too soon.
+    // Make it impossible to query this provider and check the refusal reason.
+    fs::remove_file(&fixture.parent.cfg.micro_bin).unwrap();
+    let error = project_destroy_preview(&fixture.parent, &fixture.manifest)
+        .err()
+        .expect("Tart must not be admitted by dashboard destroy");
+    assert!(error.to_string().contains("Tart deletes by name"));
+    assert!(!fixture.purges.exists());
+    assert_eq!(fs::read(registry).unwrap(), before);
+}

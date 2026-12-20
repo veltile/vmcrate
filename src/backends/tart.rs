@@ -627,15 +627,6 @@ pub(crate) fn clone_project_vm(
     Ok(())
 }
 
-/// Delete a stopped project VM and confirm the registry no longer lists it.
-pub(crate) fn delete_project_vm(cfg: &Config, vm_name: &str) -> Result<()> {
-    TartBackend.delete_checked_timeout(cfg, vm_name, super::MUTATE_TIMEOUT)?;
-    if project_vm_exists(cfg, vm_name)? {
-        bail!("Tart still lists '{vm_name}' after delete");
-    }
-    Ok(())
-}
-
 /// Start a detached child in its own process group with a private log.
 /// Returns the child's kernel identity, read before anything else can reuse
 /// the PID. Unix-only: process groups and 0600 logs are the guarantees.

@@ -3,8 +3,8 @@
 //! a VM the operator deleted outside vmcrate. Kernel and provider agree
 //! nothing is there, so the observation is the fact `unlisted`, the status
 //! never reads it as running, `apply` names the way forward, `stop` records
-//! `Stopped` without a provider stop, and `destroy --confirm` retires the
-//! record — which the fake never sees a `tart delete` for. The disagreements
+//! `Stopped` without a provider stop, and `destroy --confirm` preserves the
+//! record without a provider delete. The disagreements
 //! (listed running, unrecognised provider state) still refuse with their
 //! unchanged texts.
 #![cfg(all(target_os = "macos", target_arch = "aarch64"))]
@@ -177,8 +177,7 @@ fn set_phase(p: &Project, phase: &str) {
 
 /// For each recorded phase: the status names the fact (`unlisted`), apply
 /// names the way forward, stop records `Stopped` without a provider stop,
-/// and `destroy --confirm` retires the record — with no `tart delete` spent
-/// on the VM that is already gone.
+/// and `destroy --confirm` preserves the record without a provider delete.
 #[test]
 fn an_unlisted_vm_is_reconciled_from_every_recorded_phase() {
     for phase in ["ready", "starting", "stopping"] {
@@ -213,10 +212,10 @@ fn an_unlisted_vm_is_reconciled_from_every_recorded_phase() {
         assert_eq!(p.phase_of(), "stopped");
 
         let confirm = p.run(&["destroy", "--confirm"]);
-        assert_eq!(code(&confirm), Some(0), "{}", out_str(&confirm));
-        assert_eq!(stdout(&confirm), "web\tdestroyed\n");
+        assert_eq!(code(&confirm), Some(3), "{}", out_str(&confirm));
+        assert!(stdout(&confirm).is_empty());
         assert_eq!(p.deletes(), deletes_before, "a gone VM was never deleted");
-        assert_eq!(p.machines(), 0, "a machine survived destroy");
+        assert_eq!(p.machines(), 1, "ownership record must be preserved");
     }
 }
 

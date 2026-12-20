@@ -2356,23 +2356,37 @@ fn stop_one(
     scope.save(current)
 }
 
-/// The destroy admission for one machine: whether the runtime positively
-/// confirms that nothing is left to delete. For a microVM that is "no
-/// runtime record"; for the full profile it is the Tart destroy admission —
-/// a record bound to this owner and generation, no live recorded process,
-/// and a VM the provider lists stopped or no longer lists at all
-/// (`tart::destroy_admission`). Unknown is never stopped.
+fn tart_destroy_unsupported(name: &str) -> anyhow::Error {
+    // A local generation proves the previous run, not the current object
+    // at its Tart name. Absence also lacks durable, recoverable retirement.
+    exit::error(
+        Failure::Unsupported,
+        format!(
+            "{name}: project destroy is unsupported for Tart; Tart deletes by name and ownership cannot be verified"
+        ),
+    )
+}
+
 fn confirmed_stopped(scope: &ProjectScope, name: &str, run: &MachineRun) -> Result<bool> {
     if tart::is_tart(run) {
-        tart::destroy_admission(scope, name, run)
-    } else {
-        Ok(scope.observe(name, run)?.is_none())
+        return Err(tart_destroy_unsupported(name));
     }
+    Ok(scope.observe(name, run)?.is_none())
 }
 
 fn destroy(scope: &ProjectScope, confirmed: bool) -> Result<i32> {
+    // Fail without touching provider or project state for known Tart
+    // targets, then repeat under the normal mutation lock for mixed races.
+    let reject_tart = |state: &ProjectState| -> Result<()> {
+        if let Some((name, _)) = state.machines.iter().find(|(_, run)| tart::is_tart(run)) {
+            return Err(tart_destroy_unsupported(name));
+        }
+        Ok(())
+    };
+    reject_tart(&scope.read()?)?;
     let _guard = scope.lock()?;
     let mut current = scope.read()?;
+    reject_tart(&current)?;
     // The whole set is admitted before the first effect. The runtime
     // admission runs before the phase refusal, so a record bound to another
     // owner is reported as such, whatever the phase says.
@@ -2523,6 +2537,9 @@ fn destroy_file(
 }
 
 fn destroy_revision(scope: &ProjectScope, name: &str, run: &MachineRun) -> Result<DestroyRevision> {
+    if tart::is_tart(run) {
+        return Err(tart_destroy_unsupported(name));
+    }
     if !matches!(run.desired.backend.as_str(), "micro") {
         return Err(invalid(format!(
             "{name}: dashboard destroy has no exact disk proof for this backend"
@@ -2735,8 +2752,6 @@ fn destroy_one_with_disk(
             ));
         }
         Some(expected.disk_id.clone())
-    } else if tart::is_tart(run) {
-        None
     } else {
         Some(match run.disk_id.clone() {
             Some(disk_id) => disk_id,
@@ -2768,37 +2783,33 @@ fn destroy_one_with_disk(
         scope.save(current)?;
     }
     let run = &current.machines[name];
-    if tart::is_tart(run) {
-        tart::destroy(scope, name, run)?;
-    } else {
-        let attempt = run.attempt_id.clone();
-        let generation = run.generation.clone();
-        let disk_id = disk_id.context("missing recorded disk identity")?;
-        // Record a resolved identity before the purge: a crash mid-destroy
-        // leaves the binding the retry needs.
-        if current.machines[name].disk_id.is_none() {
-            current.machines.get_mut(name).unwrap().disk_id = Some(disk_id.clone());
-            scope.save(current)?;
+    let attempt = run.attempt_id.clone();
+    let generation = run.generation.clone();
+    let disk_id = disk_id.context("missing recorded disk identity")?;
+    // Record a resolved identity before the purge: a crash mid-destroy
+    // leaves the binding the retry needs.
+    if current.machines[name].disk_id.is_none() {
+        current.machines.get_mut(name).unwrap().disk_id = Some(disk_id.clone());
+        scope.save(current)?;
+    }
+    let purge = api::purge_project_run(
+        &scope.ctx.cfg,
+        name,
+        &scope.owner,
+        &generation,
+        &attempt,
+        &disk_id,
+    );
+    match classify_provider_result(purge) {
+        ProofVerdict::Valid => {}
+        // The runtime answered and refused: its failure, typed as such.
+        ProofVerdict::Unknown(reason) => {
+            return Err(exit::error(
+                Failure::Provider,
+                format!("{name}: purge refused: {reason}"),
+            ));
         }
-        let purge = api::purge_project_run(
-            &scope.ctx.cfg,
-            name,
-            &scope.owner,
-            &generation,
-            &attempt,
-            &disk_id,
-        );
-        match classify_provider_result(purge) {
-            ProofVerdict::Valid => {}
-            // The runtime answered and refused: its failure, typed as such.
-            ProofVerdict::Unknown(reason) => {
-                return Err(exit::error(
-                    Failure::Provider,
-                    format!("{name}: purge refused: {reason}"),
-                ));
-            }
-            verdict => require_valid(verdict, &format!("{name}: purge refused"))?,
-        }
+        verdict => require_valid(verdict, &format!("{name}: purge refused"))?,
     }
     current.machines.remove(name);
     scope.save(current)
