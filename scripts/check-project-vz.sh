@@ -206,7 +206,8 @@ if ! grep -Fq "exec denied by project policy for 'second'" "$deny_log"; then
 fi
 rm -f "$deny_log"
 # Exercise the shared Project route without toggling into global inventory.
-# TUI is read-only; positive guest metrics are tested separately through CLI.
+# The dashboard only reads: its metrics lane fetches the same read-only
+# guest sample the PYSTATS block below validates through the CLI.
 python3 -I -B - "$bin" <<'PYPTY'
 import errno
 import fcntl
