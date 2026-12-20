@@ -1,6 +1,6 @@
 00 vmcrate Projects | Project dashboard
 01 /fixture.yaml
-02 j/k or arrows select | p plan | s stop | m metrics | r refresh | q quit
+02 p plan | a apply | s stop | d destroy | m metrics | r refresh | q quit
 03 Rows 1-3/3 | stale
 04   MACHINE                  RUNTIME  BINDING  PROBE
 05   agent                    running  unknown  stale

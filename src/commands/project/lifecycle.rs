@@ -768,7 +768,7 @@ fn verify_runtimes(scope: &ProjectScope, desired: &BTreeMap<String, DesiredMachi
     Ok(())
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Eq, PartialEq)]
 enum Action {
     Create,
     Start,
@@ -1098,6 +1098,330 @@ fn apply(scope: &ProjectScope) -> Result<i32> {
     apply_actions(scope, &mut current, &desired, actions)
 }
 
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) struct ProjectApplyRow {
+    pub(crate) machine: String,
+    pub(crate) action: &'static str,
+}
+
+/// A single-use approval candidate. The UI must display rows from this value,
+/// then transfer the same value on an explicit confirmation.
+pub(crate) struct ProjectApplyPreview {
+    scope: ProjectScopeKey,
+    rows: Vec<ProjectApplyRow>,
+    state_dir: PathBuf,
+    runtime_bins: (String, String),
+    manifest_fingerprint: String,
+    registry_fingerprint: Option<[u8; 32]>,
+    actions: Vec<(String, Action)>,
+}
+
+impl ProjectApplyPreview {
+    pub(crate) fn scope(&self) -> &ProjectScopeKey {
+        &self.scope
+    }
+
+    pub(crate) fn rows(&self) -> &[ProjectApplyRow] {
+        &self.rows
+    }
+}
+
+pub(crate) struct ProjectApplyOutcome {
+    /// At most one static-label row per admitted machine, in execution order.
+    pub(crate) rows: Vec<ProjectApplyRow>,
+    pub(crate) result: Result<i32>,
+}
+
+fn apply_registry(scope: &ProjectScope) -> Result<(ProjectState, Option<[u8; 32]>)> {
+    let bytes = fs::read(scope.ctx.state.dir.join("project.json"));
+    let fingerprint = bytes.as_ref().ok().map(|raw| Sha256::digest(raw).into());
+    Ok((scope.decode_state(bytes)?, fingerprint))
+}
+
+/// Reject interrupted starts and policy changes rather than implicitly
+/// confirming them through a create/resume dialog. Registration and runtime
+/// proofs are read-only here; the backend repeats its own checks at execution.
+fn fence_apply_actions(
+    scope: &ProjectScope,
+    current: &ProjectState,
+    desired: &BTreeMap<String, DesiredMachine>,
+    actions: &[(String, Action)],
+) -> Result<Vec<ProjectApplyRow>> {
+    let mut rows = Vec::with_capacity(actions.len());
+    for (name, action) in actions {
+        let existing = current.machines.get(name);
+        let label = match (action, existing) {
+            (Action::Create, None) => "create",
+            (Action::Start, Some(run)) if run.phase == Phase::Stopped && !tart::is_tart(run) => {
+                let disk_id = run
+                    .disk_id
+                    .as_deref()
+                    .filter(|id| !id.is_empty())
+                    .with_context(|| {
+                        format!("{name}: stopped run has no recorded disk identity")
+                    })?;
+                api::require_project_disk(
+                    &scope.ctx.cfg,
+                    name,
+                    &scope.owner,
+                    &desired
+                        .get(name)
+                        .context("fenced action missing validated specification")?
+                        .digest,
+                    &run.generation,
+                )?;
+                let disk_path = scope
+                    .ctx
+                    .state
+                    .dir
+                    .join("micro")
+                    .join(name)
+                    .join("disk.json");
+                if read_created_disk_id(&disk_path, name)? != disk_id {
+                    return Err(invalid(format!("{name}: retained disk identity changed")));
+                }
+                "resume"
+            }
+            (Action::Keep, Some(run)) if run.phase == Phase::Ready && !tart::is_tart(run) => {
+                "unchanged"
+            }
+            _ => {
+                return exit::fail(
+                    Failure::Unsupported,
+                    format!(
+                        "{name}: '{}' lacks a supported dashboard apply proof; inspect state and use project CLI recovery if appropriate",
+                        action.label()
+                    ),
+                );
+            }
+        };
+        rows.push(ProjectApplyRow {
+            machine: name.clone(),
+            action: label,
+        });
+    }
+    Ok(rows)
+}
+
+pub(crate) fn project_apply_preview(parent: &Ctx, file: &Path) -> Result<ProjectApplyPreview> {
+    let scope = ProjectScope::open(parent, file)?;
+    let snapshot = manifest_snapshot(&scope)?;
+    let root = scope.manifest.parent().context("manifest has no parent")?;
+    let desired = desired_of(&snapshot.document, root)?;
+    let order = order_of(&snapshot.document)?;
+    preflight_purge_markers(&scope, &desired)?;
+    verify_runtimes(&scope, &desired)?;
+    verify_images(&desired)?;
+    let (current, registry_fingerprint) = apply_registry(&scope)?;
+    let actions = plan(&scope, &current, &desired, &order)?;
+    let rows = fence_apply_actions(&scope, &current, &desired, &actions)?;
+    Ok(ProjectApplyPreview {
+        scope: ProjectScopeKey(scope.manifest),
+        rows,
+        state_dir: scope.ctx.state.dir,
+        runtime_bins: (scope.ctx.cfg.tart_bin, scope.ctx.cfg.micro_bin),
+        manifest_fingerprint: snapshot.fingerprint,
+        registry_fingerprint,
+        actions,
+    })
+}
+
+impl ProjectApplyPreview {
+    fn accepts(
+        &self,
+        scope: &ProjectScope,
+        snapshot: &ManifestSnapshot,
+        registry_fingerprint: Option<[u8; 32]>,
+    ) -> Result<()> {
+        if scope.manifest != self.scope.0
+            || scope.ctx.state.dir != self.state_dir
+            || scope.ctx.cfg.tart_bin != self.runtime_bins.0
+            || scope.ctx.cfg.micro_bin != self.runtime_bins.1
+            || snapshot.fingerprint != self.manifest_fingerprint
+            || registry_fingerprint != self.registry_fingerprint
+        {
+            return Err(invalid(
+                "stale apply confirmation: project scope, manifest, or registry changed; preview again"
+                    .to_owned(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+pub(crate) fn project_apply_confirm(
+    parent: &Ctx,
+    approval: ProjectApplyPreview,
+) -> ProjectApplyOutcome {
+    let mut rows = Vec::new();
+    let result = (|| {
+        let scope = ProjectScope::open(parent, &approval.scope.0)?;
+        // Opening a different scope must not even acquire its mutation lock.
+        if scope.manifest != approval.scope.0 || scope.ctx.state.dir != approval.state_dir {
+            return Err(invalid(
+                "stale apply confirmation: project scope changed".to_owned(),
+            ));
+        }
+        let _guard = scope.lock()?;
+        let snapshot = manifest_snapshot(&scope)?;
+        let (mut current, registry_fingerprint) = apply_registry(&scope)?;
+        approval.accepts(&scope, &snapshot, registry_fingerprint)?;
+        let root = scope.manifest.parent().context("manifest has no parent")?;
+        let desired = desired_of(&snapshot.document, root)?;
+        let order = order_of(&snapshot.document)?;
+        preflight_purge_markers(&scope, &desired)?;
+        verify_runtimes(&scope, &desired)?;
+        verify_images(&desired)?;
+        let actions = plan(&scope, &current, &desired, &order)?;
+        let new_rows = fence_apply_actions(&scope, &current, &desired, &actions)?;
+        if actions != approval.actions || new_rows != approval.rows {
+            return Err(invalid(
+                "stale apply confirmation: actions changed; preview again".to_owned(),
+            ));
+        }
+        apply_actions_report(&scope, &mut current, &desired, actions, |progress| {
+            if let ApplyProgress::Machine { name, label, .. } = progress {
+                rows.push(ProjectApplyRow {
+                    machine: name.to_owned(),
+                    action: label,
+                });
+            }
+            Ok(())
+        })
+    })();
+    ProjectApplyOutcome { rows, result }
+}
+
+#[cfg(test)]
+mod fenced_apply_tests {
+    use super::*;
+
+    fn fixture() -> (crate::testutil::TempDir, Ctx, PathBuf) {
+        let scratch = crate::testutil::TempDir::new(&std::env::temp_dir(), "fence-apply");
+        let manifest = scratch.join("veltile.yaml");
+        fs::write(
+            &manifest,
+            b"apiVersion: veltile.dev/v1alpha1\nkind: Project\nmachines:\n  - name: dev\n    mode: micro\n    driver: micro\n    image: ./image\n    imageDigest: sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n",
+        )
+        .unwrap();
+        let cfg = crate::config::Config {
+            tart_bin: "/missing/tart".into(),
+            micro_bin: "/missing/vmicro".into(),
+            hyperv_powershell: String::new(),
+            hyperv_vmconnect: String::new(),
+            backend: BackendKind::Micro,
+            locale: crate::i18n::Locale::En,
+            default_cpu: "1".into(),
+            default_memory_mb: "512".into(),
+            state_dir: scratch.join("state"),
+        };
+        let ctx = Ctx {
+            state: State::new(cfg.state_dir.clone()),
+            cfg,
+        };
+        (scratch, ctx, manifest)
+    }
+
+    fn approval(scope: &ProjectScope) -> ProjectApplyPreview {
+        let snapshot = manifest_snapshot(scope).unwrap();
+        let (current, registry_fingerprint) = apply_registry(scope).unwrap();
+        let actions = vec![("dev".to_owned(), Action::Create)];
+        let rows = fence_apply_actions(scope, &current, &BTreeMap::new(), &actions).unwrap();
+        ProjectApplyPreview {
+            scope: ProjectScopeKey(scope.manifest.clone()),
+            rows,
+            state_dir: scope.ctx.state.dir.clone(),
+            runtime_bins: (
+                scope.ctx.cfg.tart_bin.clone(),
+                scope.ctx.cfg.micro_bin.clone(),
+            ),
+            manifest_fingerprint: snapshot.fingerprint,
+            registry_fingerprint,
+            actions,
+        }
+    }
+
+    #[test]
+    fn confirmation_binds_original_manifest_and_refuses_edit_before_provider_checks() {
+        let (_scratch, ctx, manifest) = fixture();
+        let scope = ProjectScope::open(&ctx, &manifest).unwrap();
+        let approved = approval(&scope);
+        assert_eq!(approved.scope().0, manifest.canonicalize().unwrap());
+        assert_eq!(
+            approved.rows(),
+            [ProjectApplyRow {
+                machine: "dev".into(),
+                action: "create"
+            }]
+        );
+        let snapshot = manifest_snapshot(&scope).unwrap();
+        assert!(approved.accepts(&scope, &snapshot, None).is_ok());
+        let mut changed = fs::read(&manifest).unwrap();
+        changed.extend_from_slice(b"# approved bytes have changed\n");
+        fs::write(&manifest, changed).unwrap();
+        let result = project_apply_confirm(&ctx, approved);
+        assert!(result.rows.is_empty());
+        assert!(
+            result
+                .result
+                .unwrap_err()
+                .to_string()
+                .contains("stale apply confirmation")
+        );
+        assert!(!scope.ctx.state.dir.join("project.json").exists());
+        assert!(!scope.ctx.state.dir.join("micro").exists());
+    }
+
+    #[test]
+    fn confirmation_rejects_registry_rewrite_even_with_same_decoded_state() {
+        let (_scratch, ctx, manifest) = fixture();
+        let scope = ProjectScope::open(&ctx, &manifest).unwrap();
+        scope.ctx.state.ensure().unwrap();
+        scope.save(&scope.read().unwrap()).unwrap();
+        let approved = approval(&scope);
+        let registry = scope.ctx.state.dir.join("project.json");
+        let mut changed = fs::read(&registry).unwrap();
+        changed.push(b'\n');
+        fs::write(&registry, &changed).unwrap();
+        assert!(scope.read().unwrap().machines.is_empty());
+        let result = project_apply_confirm(&ctx, approved);
+        assert!(result.rows.is_empty());
+        assert!(
+            result
+                .result
+                .unwrap_err()
+                .to_string()
+                .contains("stale apply confirmation")
+        );
+        assert_eq!(fs::read(registry).unwrap(), changed);
+        assert!(!scope.ctx.state.dir.join("micro").exists());
+    }
+
+    #[test]
+    fn interrupted_or_unproven_starts_are_not_dashboard_actions() {
+        let (_scratch, ctx, manifest) = fixture();
+        let scope = ProjectScope::open(&ctx, &manifest).unwrap();
+        let current = scope.read().unwrap();
+        let error = fence_apply_actions(
+            &scope,
+            &current,
+            &BTreeMap::new(),
+            &[("dev".into(), Action::Recover)],
+        )
+        .unwrap_err();
+        assert_eq!(exit::exit_code(&error), Failure::Unsupported.code());
+    }
+}
+
+enum ApplyProgress<'a> {
+    Machine {
+        name: &'a str,
+        label: &'static str,
+        code: Option<i32>,
+    },
+    Summary(&'a str),
+}
+
 /// Apply the planned actions in start order, one object at a time, and stop
 /// at the first failure. Every object is reported on stdout (`<machine>
 /// <outcome>`), so a partial application is visible instead of masked;
@@ -1107,6 +1431,37 @@ fn apply_actions(
     current: &mut ProjectState,
     desired: &BTreeMap<String, DesiredMachine>,
     actions: Vec<(String, Action)>,
+) -> Result<i32> {
+    apply_actions_report(
+        scope,
+        current,
+        desired,
+        actions,
+        |progress| match progress {
+            ApplyProgress::Machine {
+                name,
+                label,
+                code: Some(code),
+            } => out::line(format!("{name}\t{label}\t{code}")),
+            ApplyProgress::Machine {
+                name,
+                label,
+                code: None,
+            } => out::line(format!("{name}\t{label}")),
+            ApplyProgress::Summary(summary) => {
+                out::rescue(summary);
+                Ok(())
+            }
+        },
+    )
+}
+
+fn apply_actions_report(
+    scope: &ProjectScope,
+    current: &mut ProjectState,
+    desired: &BTreeMap<String, DesiredMachine>,
+    actions: Vec<(String, Action)>,
+    mut report: impl FnMut(ApplyProgress<'_>) -> Result<()>,
 ) -> Result<i32> {
     let total = actions.len();
     let mut completed = 0usize;
@@ -1123,23 +1478,32 @@ fn apply_actions(
         })?;
         match apply_one(scope, current, &name, action, spec) {
             Ok(label) => {
-                out::line(format!("{name}\t{label}"))?;
+                report(ApplyProgress::Machine {
+                    name: &name,
+                    label,
+                    code: None,
+                })?;
                 completed += 1;
             }
             Err(error) => {
                 let code = exit::exit_code(&error);
-                out::line(format!("{name}\tfailed\t{code}"))?;
+                report(ApplyProgress::Machine {
+                    name: &name,
+                    label: "failed",
+                    code: Some(code),
+                })?;
                 let pending = total - index - 1;
-                out::rescue(format!(
+                let summary = format!(
                     "apply stopped at '{name}' (exit {code}); {completed} machine(s) completed, {pending} not changed"
-                ));
-                return Err(error.context(format!(
-                    "apply stopped at '{name}' (exit {code}); {completed} machine(s) completed, {pending} not changed"
-                )));
+                );
+                report(ApplyProgress::Summary(&summary))?;
+                return Err(error.context(summary));
             }
         }
     }
-    out::rescue(format!("apply: {completed} machine(s) completed"));
+    report(ApplyProgress::Summary(&format!(
+        "apply: {completed} machine(s) completed"
+    )))?;
     Ok(0)
 }
 
@@ -1334,6 +1698,14 @@ fn apply_micro_one(
         return Ok(action.label());
     }
     if let Action::Create = action {
+        // Never turn a fresh create into adoption if the slot changed after
+        // planning. Only the CLI's explicitly reconciled Start path may
+        // continue its own already-prepared create.
+        if !api::project_slot_vacant(&scope.ctx.cfg, &name)? {
+            return Err(invalid(format!(
+                "{name}: create slot changed after admission; refusing adoption"
+            )));
+        }
         current.machines.insert(
             name.to_owned(),
             MachineRun {
@@ -1399,7 +1771,8 @@ fn apply_micro_one(
     }
     scope.save(current)?;
     let cfg = &scope.ctx.cfg;
-    if create_intent && api::project_slot_vacant(cfg, &name)? {
+    if create_intent && (matches!(action, Action::Create) || api::project_slot_vacant(cfg, &name)?)
+    {
         api::clone_with_digest(
             cfg,
             &name,
@@ -1876,6 +2249,259 @@ fn destroy(scope: &ProjectScope, confirmed: bool) -> Result<i32> {
     Ok(0)
 }
 
+/// Single-use capability. Display rows are not used to authorize deletion.
+pub(crate) struct ProjectDestroyPreview {
+    pub scope: ProjectScopeKey,
+    pub targets: Vec<String>,
+    proof: DestroyProof,
+}
+
+pub(crate) struct ProjectDestroyOutcome {
+    pub rows: Vec<String>,
+    pub result: Result<i32>,
+}
+
+const DESTROY_TARGET_LIMIT: usize = 128;
+
+#[derive(PartialEq, Eq)]
+struct DestroyProof {
+    scope: PathBuf,
+    state_root: PathBuf,
+    micro_bin: String,
+    fingerprint: String,
+    revisions: Vec<(String, DestroyRevision)>,
+}
+
+#[derive(PartialEq, Eq)]
+struct DestroyRevision {
+    run: Vec<u8>,
+    disk_id: String,
+    disk_record: DestroyFile,
+    instance_record: DestroyFile,
+    disk: DestroyFile,
+}
+
+#[derive(PartialEq, Eq)]
+struct DestroyFile {
+    identity: Vec<u64>,
+    content: Vec<u8>,
+}
+
+#[cfg(unix)]
+fn destroy_file(path: &Path, read_record: bool) -> Result<DestroyFile> {
+    use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
+
+    let signature = |m: fs::Metadata| -> Result<Vec<u64>> {
+        if !m.is_file() || m.nlink() != 1 || m.len() == 0 {
+            bail!("destroy requires a non-empty, singly linked regular file");
+        }
+        Ok(vec![
+            m.dev(),
+            m.ino(),
+            m.mode().into(),
+            m.uid().into(),
+            m.gid().into(),
+            m.len(),
+            m.mtime() as u64,
+            m.mtime_nsec() as u64,
+            m.ctime() as u64,
+            m.ctime_nsec() as u64,
+        ])
+    };
+    let before = signature(fs::symlink_metadata(path)?)?;
+    if !read_record {
+        return Ok(DestroyFile {
+            identity: before,
+            content: Vec::new(),
+        });
+    }
+    let mut file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)?;
+    if signature(file.metadata()?)? != before {
+        bail!("destroy file changed while opening");
+    }
+    let mut content = Vec::new();
+    const MAX_DESTROY_RECORD: u64 = 1024 * 1024;
+    (&mut file)
+        .take(MAX_DESTROY_RECORD + 1)
+        .read_to_end(&mut content)?;
+    if content.len() as u64 > MAX_DESTROY_RECORD
+        || signature(file.metadata()?)? != before
+        || signature(fs::symlink_metadata(path)?)? != before
+    {
+        bail!("destroy file changed or exceeded the record size limit");
+    }
+    Ok(DestroyFile {
+        identity: before,
+        content,
+    })
+}
+
+#[cfg(not(unix))]
+fn destroy_file(_path: &Path, _read_record: bool) -> Result<DestroyFile> {
+    bail!("dashboard destroy requires stable local file identity")
+}
+
+fn destroy_revision(scope: &ProjectScope, name: &str, run: &MachineRun) -> Result<DestroyRevision> {
+    if !matches!(run.desired.backend.as_str(), "micro") {
+        return Err(invalid(format!(
+            "{name}: dashboard destroy has no exact disk proof for this backend"
+        )));
+    }
+    if !matches!(run.phase, Phase::Stopped | Phase::Destroying) {
+        return Err(invalid(format!(
+            "{name}: stop and confirm the project is stopped before destroy"
+        )));
+    }
+    let micro = scope.ctx.state.dir.join("micro");
+    let instance = micro.join(name);
+    for dir in [&micro, &instance] {
+        if !fs::symlink_metadata(dir)?.is_dir() {
+            bail!("{name}: destroy requires a local registry directory");
+        }
+    }
+    let disk_record = destroy_file(&instance.join("disk.json"), true)?;
+    let disk_document: serde_json::Value = serde_json::from_slice(&disk_record.content)?;
+    let disk_id = disk_document["disk_id"]
+        .as_str()
+        .context("missing recorded disk identity")?;
+    if disk_id.len() != 32
+        || !disk_id
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+        || run.disk_id.as_deref().is_some_and(|id| id != disk_id)
+    {
+        return Err(invalid(format!(
+            "{name}: disk identity does not match the project registry"
+        )));
+    }
+    let disk_path = if cfg!(target_os = "linux") {
+        micro.join(format!("workspace-{name}-{}.ext4", run.generation))
+    } else {
+        instance.join("overlay.img")
+    };
+    Ok(DestroyRevision {
+        run: serde_json::to_vec(run)?,
+        disk_id: disk_id.to_owned(),
+        disk_record,
+        instance_record: destroy_file(&instance.join("instance.conf"), true)?,
+        disk: destroy_file(&disk_path, false)?,
+    })
+}
+
+fn destroy_proof(scope: &ProjectScope, current: &ProjectState) -> Result<DestroyProof> {
+    if current.machines.len() > DESTROY_TARGET_LIMIT {
+        return Err(invalid(format!(
+            "dashboard destroy is limited to {DESTROY_TARGET_LIMIT} targets"
+        )));
+    }
+    let fingerprint = manifest_snapshot(scope)?.fingerprint;
+    let revisions = current
+        .machines
+        .iter()
+        .map(|(name, run)| Ok((name.clone(), destroy_revision(scope, name, run)?)))
+        .collect::<Result<_>>()?;
+    Ok(DestroyProof {
+        scope: scope.manifest.clone(),
+        state_root: scope.ctx.state.dir.canonicalize()?,
+        micro_bin: scope.ctx.cfg.micro_bin.clone(),
+        fingerprint,
+        revisions,
+    })
+}
+
+fn destroy_admission(scope: &ProjectScope, current: &ProjectState) -> Result<()> {
+    for (name, run) in &current.machines {
+        if !confirmed_stopped(scope, name, run)? {
+            return Err(invalid(format!(
+                "{name}: stop and confirm the project is stopped before destroy"
+            )));
+        }
+        require_disk_ownership(scope, name, run, "disk ownership proof")?;
+    }
+    Ok(())
+}
+
+pub(crate) fn project_destroy_preview(
+    parent: &Ctx,
+    manifest: &Path,
+) -> Result<ProjectDestroyPreview> {
+    let scope = ProjectScope::open(parent, manifest)?;
+    let current = scope.read()?;
+    if current.machines.is_empty() {
+        return Err(invalid("no managed machines to destroy".into()));
+    }
+    let proof = destroy_proof(&scope, &current)?;
+    destroy_admission(&scope, &current)?;
+    if destroy_proof(&scope, &scope.read()?)? != proof {
+        return Err(invalid(
+            "destroy preview changed while checking ownership".into(),
+        ));
+    }
+    Ok(ProjectDestroyPreview {
+        scope: ProjectScopeKey(scope.manifest.clone()),
+        targets: proof
+            .revisions
+            .iter()
+            .map(|(name, _)| name.clone())
+            .collect(),
+        proof,
+    })
+}
+
+pub(crate) fn project_destroy_confirm(
+    parent: &Ctx,
+    preview: ProjectDestroyPreview,
+) -> ProjectDestroyOutcome {
+    let mut rows = Vec::new();
+    let result = (|| {
+        let scope = ProjectScope::open(parent, &preview.proof.scope)?;
+        let _guard = scope.lock()?;
+        let mut current = scope.read()?;
+        let check = |state: &ProjectState| -> Result<()> {
+            if destroy_proof(&scope, state)? != preview.proof {
+                return Err(invalid(
+                    "destroy preview is stale; review a new preview".into(),
+                ));
+            }
+            Ok(())
+        };
+        check(&current)?;
+        destroy_admission(&scope, &current)?;
+        check(&current)?;
+        let total = preview.proof.revisions.len();
+        for (index, (name, expected)) in preview.proof.revisions.iter().enumerate() {
+            let result = (|| {
+                if manifest_snapshot(&scope)?.fingerprint != preview.proof.fingerprint
+                    || destroy_revision(&scope, name, &current.machines[name])? != *expected
+                {
+                    return Err(invalid(
+                        "destroy preview is stale; review a new preview".into(),
+                    ));
+                }
+                destroy_one_with_disk(&scope, &mut current, name, Some(expected))
+            })();
+            if let Err(error) = result {
+                let code = exit::exit_code(&error);
+                rows.push(format!("{name}\tfailed\t{code}"));
+                return Err(error.context(format!(
+                    "destroy stopped at '{name}' (exit {code}); {index} machine(s) destroyed, {} not changed",
+                    total - index - 1
+                )));
+            }
+            rows.push(format!("{name}\tdestroyed"));
+        }
+        Ok(0)
+    })();
+    ProjectDestroyOutcome { rows, result }
+}
+
+#[cfg(all(test, unix))]
+#[path = "lifecycle/destroy_preview_tests.rs"]
+mod destroy_preview_tests;
+
 fn require_disk_ownership(
     scope: &ProjectScope,
     name: &str,
@@ -1900,6 +2526,15 @@ fn require_disk_ownership(
 /// before the phase change leaves the machine unchanged; the purge itself is
 /// the only step that can leave it registered in its `Destroying` phase.
 fn destroy_one(scope: &ProjectScope, current: &mut ProjectState, name: &str) -> Result<()> {
+    destroy_one_with_disk(scope, current, name, None)
+}
+
+fn destroy_one_with_disk(
+    scope: &ProjectScope,
+    current: &mut ProjectState,
+    name: &str,
+    expected: Option<&DestroyRevision>,
+) -> Result<()> {
     let run = &current.machines[name];
     let confirmed = confirmed_stopped(scope, name, run)?;
     if !matches!(run.phase, Phase::Stopped | Phase::Destroying) || !confirmed {
@@ -1911,7 +2546,14 @@ fn destroy_one(scope: &ProjectScope, current: &mut ProjectState, name: &str) -> 
     // writes it before the VM starts, so it exists even when no start ever
     // reached Ready. Resolve it BEFORE the phase changes: refusing a
     // Destroying machine here would leave it stuck between stop and destroy.
-    let disk_id = if tart::is_tart(run) {
+    let disk_id = if let Some(expected) = expected {
+        if destroy_revision(scope, name, run)? != *expected {
+            return Err(invalid(
+                "destroy preview is stale; review a new preview".into(),
+            ));
+        }
+        Some(expected.disk_id.clone())
+    } else if tart::is_tart(run) {
         None
     } else {
         Some(match run.disk_id.clone() {

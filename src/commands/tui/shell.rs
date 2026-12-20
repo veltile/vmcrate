@@ -10,7 +10,8 @@ use crate::{
         Binding, Condition, MachineKey, ProbeBudget, ProjectPlan, ProjectReport, RuntimePhase,
     },
     commands::project::lifecycle::{
-        self, ProjectStopOutcome, ProjectStopPreview, TUI_PROBE_QUEUED, TuiViewport,
+        self, ProjectApplyPreview, ProjectDestroyPreview, ProjectStopPreview, TUI_PROBE_QUEUED,
+        TuiViewport,
     },
     ctx::Ctx,
 };
@@ -455,26 +456,123 @@ impl PlanPanel {
     }
 }
 
-enum StopUpdate {
-    Preview(Result<ProjectStopPreview, String>),
-    Complete(ProjectStopOutcome),
+#[derive(Clone, Copy, Default)]
+enum ProjectAction {
+    Apply,
+    #[default]
+    Stop,
+    Destroy,
+}
+
+impl ProjectAction {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Apply => "Apply",
+            Self::Stop => "Stop",
+            Self::Destroy => "Destroy",
+        }
+    }
+
+    fn confirm_key(self) -> char {
+        match self {
+            Self::Apply | Self::Stop => 'y',
+            Self::Destroy => 'Y',
+        }
+    }
+}
+
+enum ActionTicket {
+    Apply(ProjectApplyPreview),
+    Stop(ProjectStopPreview),
+    Destroy(ProjectDestroyPreview),
+}
+
+impl ActionTicket {
+    fn start(ctx: &Ctx, manifest: &std::path::Path, action: ProjectAction) -> Result<Self> {
+        match action {
+            ProjectAction::Apply => {
+                lifecycle::project_apply_preview(ctx, manifest).map(Self::Apply)
+            }
+            ProjectAction::Stop => lifecycle::project_stop_preview(ctx, manifest).map(Self::Stop),
+            ProjectAction::Destroy => {
+                lifecycle::project_destroy_preview(ctx, manifest).map(Self::Destroy)
+            }
+        }
+    }
+
+    fn finish(self, ctx: &Ctx) -> (Vec<String>, Result<i32>) {
+        match self {
+            Self::Apply(ticket) => {
+                let outcome = lifecycle::project_apply_confirm(ctx, ticket);
+                let rows = outcome
+                    .rows
+                    .into_iter()
+                    .map(|row| format!("{}: {}", row.machine, row.action))
+                    .collect();
+                (rows, outcome.result)
+            }
+            Self::Stop(ticket) => {
+                let outcome = lifecycle::project_stop_confirm(ctx, ticket);
+                (outcome.rows, outcome.result)
+            }
+            Self::Destroy(ticket) => {
+                let outcome = lifecycle::project_destroy_confirm(ctx, ticket);
+                (outcome.rows, outcome.result)
+            }
+        }
+    }
+
+    fn scope(&self) -> &std::path::Path {
+        match self {
+            Self::Apply(ticket) => &ticket.scope().0,
+            Self::Stop(ticket) => &ticket.scope.0,
+            Self::Destroy(ticket) => &ticket.scope.0,
+        }
+    }
+
+    fn rows(&self) -> Vec<std::borrow::Cow<'_, str>> {
+        match self {
+            Self::Apply(ticket) => ticket
+                .rows()
+                .iter()
+                .map(|row| format!("{}: {}", row.machine, row.action).into())
+                .collect(),
+            Self::Stop(ticket) => ticket
+                .targets
+                .iter()
+                .map(|target| target.as_str().into())
+                .collect(),
+            Self::Destroy(ticket) => ticket
+                .targets
+                .iter()
+                .map(|target| target.as_str().into())
+                .collect(),
+        }
+    }
+}
+
+enum ActionUpdate {
+    Preview(Result<ActionTicket, String>),
+    Complete(Vec<String>, Result<i32>),
 }
 
 #[derive(Default)]
-struct StopPanel {
+struct ActionPanel {
     showing: bool,
     scroll: usize,
-    active: Option<mpsc::Receiver<StopUpdate>>,
-    preview: Option<ProjectStopPreview>,
+    active: Option<mpsc::Receiver<ActionUpdate>>,
+    preview: Option<ActionTicket>,
+    action: ProjectAction,
     message: Vec<String>,
     // Join on terminal errors as well as ordinary completion: an accepted
-    // stop must not be abandoned by returning from the dashboard.
+    // mutation must not be abandoned by returning from the dashboard.
     mutation: Option<thread::JoinHandle<()>>,
 }
 
-impl StopPanel {
-    fn open(&mut self, ctx: &Ctx, manifest: PathBuf) {
+impl ActionPanel {
+    fn open(&mut self, ctx: &Ctx, manifest: PathBuf, action: ProjectAction) {
         self.showing = true;
+        self.action = action;
         self.scroll = 0;
         self.preview = None;
         self.message.clear();
@@ -489,11 +587,11 @@ impl StopPanel {
         };
         let (send, receive) = mpsc::sync_channel(1);
         match thread::Builder::new()
-            .name("vmcrate-tui-stop-preview".into())
+            .name("vmcrate-tui-action-preview".into())
             .spawn(move || {
-                let result = lifecycle::project_stop_preview(&read, &manifest)
+                let result = ActionTicket::start(&read, &manifest, action)
                     .map_err(|error| format!("{error:#}"));
-                let _ = send.try_send(StopUpdate::Preview(result));
+                let _ = send.try_send(ActionUpdate::Preview(result));
             }) {
             Ok(_) => self.active = Some(receive),
             Err(error) => self.message.push(error.to_string()),
@@ -520,10 +618,10 @@ impl StopPanel {
         let (send, receive) = mpsc::sync_channel(1);
         self.scroll = 0;
         match thread::Builder::new()
-            .name("vmcrate-tui-stop".into())
+            .name("vmcrate-tui-action".into())
             .spawn(move || {
-                let outcome = lifecycle::project_stop_confirm(&ctx, preview);
-                let _ = send.try_send(StopUpdate::Complete(outcome));
+                let (rows, result) = preview.finish(&ctx);
+                let _ = send.try_send(ActionUpdate::Complete(rows, result));
             }) {
             Ok(worker) => {
                 self.active = Some(receive);
@@ -549,24 +647,36 @@ impl StopPanel {
         if !self.showing || !self.message.is_empty() {
             return false;
         }
+        let name = self.action.name();
         match result {
-            Some(StopUpdate::Preview(Ok(preview))) => self.preview = Some(preview),
-            Some(StopUpdate::Preview(Err(error))) => {
-                self.message.push(format!("Cannot preview stop: {error}"));
+            Some(ActionUpdate::Preview(Ok(preview))) => {
+                if preview.rows().is_empty() {
+                    self.message
+                        .push(format!("Nothing to {}", name.to_ascii_lowercase()));
+                } else {
+                    self.preview = Some(preview);
+                }
             }
-            Some(StopUpdate::Complete(outcome)) => {
-                self.message.push(match outcome.result {
-                    Ok(0) => "Stop completed".into(),
+
+            Some(ActionUpdate::Preview(Err(error))) => {
+                self.message.push(format!(
+                    "Cannot preview {}: {error}",
+                    name.to_ascii_lowercase()
+                ));
+            }
+            Some(ActionUpdate::Complete(rows, result)) => {
+                self.message.push(match result {
+                    Ok(0) => format!("{name} completed"),
                     Ok(code) => {
-                        format!("Stop did not complete cleanly (exit {code}); refresh status")
+                        format!("{name} did not complete cleanly (exit {code}); refresh status")
                     }
-                    Err(error) => format!("Stop failed; refresh status: {error:#}"),
+                    Err(error) => format!("{name} failed; refresh status: {error:#}"),
                 });
-                self.message.extend(outcome.rows);
+                self.message.extend(rows);
             }
-            None => self
-                .message
-                .push("Stop worker ended without a result; refresh status".into()),
+            None => self.message.push(format!(
+                "{name} worker ended without a result; refresh status"
+            )),
         }
         true
     }
@@ -576,7 +686,7 @@ impl StopPanel {
             width >= 53
                 && height >= 5
                 && preview
-                    .targets
+                    .rows()
                     .iter()
                     .all(|name| name.len().saturating_add(2) < usize::from(width))
         })
@@ -584,42 +694,92 @@ impl StopPanel {
 
     fn lines(&self, (width, height): (u16, u16)) -> Vec<(usize, String)> {
         let mut details = Vec::new();
+        let name = self.action.name();
         let hint = if self.mutation.is_some() {
-            details.push("Waiting for the stop result…".into());
-            "Stop is in progress; exit is disabled"
+            details.push(format!(
+                "Waiting for the {} result…",
+                name.to_ascii_lowercase()
+            ));
+            format!("{name} is in progress; exit is disabled")
         } else if let Some(preview) = &self.preview {
-            details.push(format!("Manifest: {}", preview.scope.0.display()));
-            details.push(format!("Machines in stop scope: {}", preview.targets.len()));
-            details.extend(preview.targets.iter().map(|name| format!("  {name}")));
+            let rows = preview.rows();
+            details.push(format!("Manifest: {}", preview.scope().display()));
+            details.push(format!("Project scope: {} rows", rows.len()));
+            if matches!(self.action, ProjectAction::Destroy) {
+                details.push("Destroys stopped machines and their managed data".into());
+            }
+            details.extend(rows.iter().map(|row| format!("  {row}")));
             if self.can_confirm((width, height)) {
-                "y confirm | Esc cancel | j/k scroll | q quit"
+                format!(
+                    "{} confirm | Esc cancel | j/k scroll | q quit",
+                    self.action.confirm_key()
+                )
             } else {
-                "Enlarge terminal to confirm | Esc cancel"
+                "Enlarge terminal to confirm | Esc cancel".into()
             }
         } else {
             if self.message.is_empty() {
-                details.push("Preparing a read-only stop preview…".into());
+                details.push(format!(
+                    "Preparing a read-only {} preview…",
+                    name.to_ascii_lowercase()
+                ));
             } else {
                 details.extend(self.message.iter().cloned());
             }
-            "Esc back | j/k scroll | q quit"
+            "Esc back | j/k scroll | q quit".into()
         };
+        let body_width = usize::from(width).saturating_sub(1);
+        let details: Vec<String> = details
+            .iter()
+            .flat_map(|text| wrap_action_detail(text, body_width))
+            .collect();
         let count = usize::from(height).saturating_sub(2);
         let offset = self.scroll.min(details.len().saturating_sub(count));
-        ["Stop project machines".to_owned(), hint.to_owned()]
-            .into_iter()
-            .chain(details.into_iter().skip(offset))
-            .take(usize::from(height))
-            .enumerate()
-            .map(|(i, text)| {
-                let safe: String = text.chars().filter(|c| !c.is_control()).collect();
-                (i, truncate(&safe, usize::from(width).saturating_sub(1)))
-            })
-            .collect()
+        [
+            truncate(&format!("{name} project machines"), body_width),
+            truncate(&hint, body_width),
+        ]
+        .into_iter()
+        .chain(details.into_iter().skip(offset))
+        .take(usize::from(height))
+        .enumerate()
+        .collect()
     }
 }
 
-impl Drop for StopPanel {
+/// Keep error causes and exact scope text available in the modal body instead
+/// of truncating them. A tab in a backend result separates its fields, while
+/// tabs and other terminal controls must never reach the renderer.
+fn wrap_action_detail(text: &str, width: usize) -> Vec<String> {
+    if width == 0 {
+        return Vec::new();
+    }
+    let mut result = Vec::new();
+    for line in text.split('\n') {
+        let mut safe = String::new();
+        for ch in line.chars() {
+            if ch == '\t' {
+                safe.push_str(" | ");
+            } else if !ch.is_control() {
+                safe.push(ch);
+            }
+        }
+
+        let mut rest = safe.as_str();
+        while let Some((limit, _)) = rest.char_indices().nth(width) {
+            let cut = rest[..limit]
+                .rfind(char::is_whitespace)
+                .filter(|&space| !rest[..space].trim().is_empty())
+                .unwrap_or(limit);
+            result.push(rest[..cut].trim_end().to_owned());
+            rest = rest[cut..].trim_start();
+        }
+        result.push(rest.to_owned());
+    }
+    result
+}
+
+impl Drop for ActionPanel {
     fn drop(&mut self) {
         if let Some(worker) = self.mutation.take() {
             let _ = worker.join();
@@ -641,19 +801,19 @@ pub(in crate::commands) fn run_dashboard(
     let mut rows = RowsLane::default();
     let mut metrics = MetricsLane::default();
     let mut plan = PlanPanel::default();
-    let mut stop = StopPanel::default();
+    let mut action_panel = ActionPanel::default();
     let _guard = TerminalGuard::enter()?;
     let mut redraw = true;
     let mut stale = false;
     let mut size = terminal::size()?;
     loop {
         redraw |= plan.poll();
-        let was_stopping = stop.mutation.is_some();
-        redraw |= stop.poll();
-        if was_stopping && stop.mutation.is_none() {
+        let was_mutating = action_panel.mutation.is_some();
+        redraw |= action_panel.poll();
+        if was_mutating && action_panel.mutation.is_none() {
             rows.supersede(&mut view);
         }
-        if stop.mutation.is_none() {
+        if action_panel.mutation.is_none() {
             redraw |= rows.tick(&mut view, ctx, refresh, visible_rows(usize::from(size.1)));
         }
         let rows_completed = std::mem::take(&mut rows.completed);
@@ -673,7 +833,7 @@ pub(in crate::commands) fn run_dashboard(
         // intermediate viewport report. This also prevents a manual
         // refresh from sampling once before and again after its row read.
         redraw |= metrics.poll(&mut view);
-        if stop.mutation.is_none() && (rows_completed || !rows.busy()) {
+        if action_panel.mutation.is_none() && (rows_completed || !rows.busy()) {
             redraw |= metrics.launch_pending(&mut view, ctx);
         }
         let now_stale = view
@@ -683,8 +843,8 @@ pub(in crate::commands) fn run_dashboard(
         redraw |= now_stale != stale;
         stale = now_stale;
         if redraw {
-            if stop.showing {
-                draw_lines(stop.lines(size))?;
+            if action_panel.showing {
+                draw_lines(action_panel.lines(size))?;
             } else if plan.showing {
                 draw_lines(plan.lines(usize::from(size.0), usize::from(size.1)))?;
             } else {
@@ -704,43 +864,49 @@ pub(in crate::commands) fn run_dashboard(
             Event::Key(key) if key.kind != KeyEventKind::Release => {
                 let ctrl_c =
                     key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL);
-                if stop.mutation.is_some() {
+                if action_panel.mutation.is_some() {
                     continue;
                 }
                 if ctrl_c || key.code == KeyCode::Char('q') {
                     break;
                 }
-                if stop.showing {
+                if action_panel.showing {
                     match key.code {
-                        KeyCode::Esc => stop.close(),
-                        KeyCode::Char('y')
-                            if key.kind == KeyEventKind::Press && key.modifiers.is_empty() =>
+                        KeyCode::Esc => action_panel.close(),
+                        KeyCode::Char(confirm)
+                            if confirm == action_panel.action.confirm_key()
+                                && key.kind == KeyEventKind::Press
+                                && (key.modifiers - KeyModifiers::SHIFT).is_empty() =>
                         {
-                            if stop.can_confirm(size) {
+                            if action_panel.can_confirm(size) {
                                 metrics.cancel_active();
                                 rows.supersede(&mut view);
-                                stop.confirm(ctx, size);
+                                action_panel.confirm(ctx, size);
                             }
                         }
                         KeyCode::Char('j') | KeyCode::Down => {
-                            stop.scroll = stop.scroll.saturating_add(1)
+                            action_panel.scroll = action_panel.scroll.saturating_add(1)
                         }
                         KeyCode::Char('k') | KeyCode::Up => {
-                            stop.scroll = stop.scroll.saturating_sub(1)
+                            action_panel.scroll = action_panel.scroll.saturating_sub(1)
                         }
                         _ => continue,
                     }
                     redraw = true;
                     continue;
                 }
-                if !plan.showing
-                    && key.code == KeyCode::Char('s')
-                    && key.kind == KeyEventKind::Press
-                    && key.modifiers.is_empty()
-                {
-                    stop.open(ctx, view.manifest.clone());
-                    redraw = true;
-                    continue;
+                if !plan.showing && key.kind == KeyEventKind::Press && key.modifiers.is_empty() {
+                    let action = match key.code {
+                        KeyCode::Char('a') => Some(ProjectAction::Apply),
+                        KeyCode::Char('s') => Some(ProjectAction::Stop),
+                        KeyCode::Char('d') => Some(ProjectAction::Destroy),
+                        _ => None,
+                    };
+                    if let Some(action) = action {
+                        action_panel.open(ctx, view.manifest.clone(), action);
+                        redraw = true;
+                        continue;
+                    }
                 }
                 if key.code == KeyCode::Char('p') || (plan.showing && key.code == KeyCode::Esc) {
                     plan.toggle(ctx, view.manifest.clone());
@@ -869,9 +1035,9 @@ fn project_lines(
     line(
         2,
         if width < 75 {
-            "↑/↓ select | p plan | s stop | q quit"
+            "p plan | a apply | s stop | d destroy"
         } else {
-            "j/k or arrows select | p plan | s stop | m metrics | r refresh | q quit"
+            "p plan | a apply | s stop | d destroy | m metrics | r refresh | q quit"
         },
     );
     match &view.snapshot {
@@ -1034,6 +1200,59 @@ mod tests {
         assert!(!view.finish(&current, Ok(report("/foreign.yaml")), now));
         assert!(view.finish(&current, Ok(report("/fixture.yaml")), now));
         assert_eq!(view.selection.unwrap().machine, "batch-builder");
+    }
+
+    #[test]
+    fn action_error_preserves_scrollable_cause_and_readable_result_fields() {
+        let panel = ActionPanel {
+            showing: true,
+            message: vec![
+                format!(
+                    "Stop failed; refresh status: {} terminal_proof_missing",
+                    "retained-runtime-receipt-".repeat(8)
+                ),
+                "second\tfailed\t6\x1b".into(),
+            ],
+            scroll: 0,
+            active: None,
+            preview: None,
+            action: ProjectAction::Stop,
+            mutation: None,
+        };
+        let display = panel.lines((80, 24));
+        assert!(
+            display
+                .iter()
+                .any(|(_, row)| row.contains("terminal_proof_missing"))
+        );
+        assert!(display.iter().any(|(_, row)| row == "second | failed | 6"));
+        assert!(
+            display
+                .iter()
+                .all(|(_, row)| row.chars().count() < 80 && !row.contains('\x1b'))
+        );
+        let small = panel.lines((55, 4));
+        assert!(
+            !small
+                .iter()
+                .any(|(_, row)| row.contains("terminal_proof_missing"))
+        );
+        let mut panel = panel;
+        panel.scroll = usize::MAX;
+        let last = panel.lines((55, 4));
+        assert!(
+            last.iter()
+                .any(|(_, row)| row.ends_with("terminal_proof_missing"))
+        );
+        assert!(last.iter().any(|(_, row)| row == "second | failed | 6"));
+    }
+
+    #[test]
+    fn action_scope_path_wraps_without_losing_characters() {
+        let path = "/very/long/project/path/to/a/veltile.yaml";
+        let wrapped = wrap_action_detail(path, 14);
+        assert!(wrapped.len() > 1);
+        assert_eq!(wrapped.concat(), path);
     }
 
     #[test]

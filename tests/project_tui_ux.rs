@@ -258,7 +258,7 @@ mod pty {
             );
             terminal.until("vmcrate Projects | Project dashboard");
             terminal
-                .until("j/k or arrows select | p plan | s stop | m metrics | r refresh | q quit");
+                .until("p plan | a apply | s stop | d destroy | m metrics | r refresh | q quit");
             terminal.until("No machines applied");
             terminal.send(b"r");
             terminal.send(quit);
@@ -279,6 +279,19 @@ mod pty {
         fs::write(image.join("vmlinux"), b"kernel").unwrap();
         fs::write(image.join("rootfs.ext4"), b"disk").unwrap();
         let digest = common::canonical_bundle_digest(&image);
+        let fake = fixture.0.join("fake-provider");
+        fs::write(
+            &fake,
+            r#"#!/bin/sh
+case "$1" in
+  --version|-V) printf '%s\n' 'vmicro 0.1.0-fake sha256-fake0123' ;;
+  capabilities) printf '%s\n' '{"schema_version":1,"delegated_spawn":true,"project_flush":true,"helpers":{"process_identity":true,"disk_id":true,"intent":true}}' ;;
+  *) printf '%s\n' "$*" >> unexpected-provider-call; exit 2 ;;
+esac
+"#,
+        )
+        .unwrap();
+        fs::set_permissions(&fake, fs::Permissions::from_mode(0o700)).unwrap();
         fs::write(
             fixture.0.join("veltile.yaml"),
             format!("apiVersion: veltile.dev/v1alpha1\nkind: Project\nmachines:\n  - name: demo\n    mode: micro\n    driver: micro\n    image: ./image\n    imageDigest: {digest}\n"),
@@ -296,10 +309,18 @@ mod pty {
         let before_back = terminal.output.len();
         terminal.send(b"\x1b");
         terminal.until_after("No machines applied", before_back);
+        terminal.send(b"a");
+        terminal.until("Apply project machines");
+        terminal.until_after("demo: create", before_back);
+        terminal.until("y confirm");
+        let before_cancel = terminal.output.len();
+        terminal.send(b"\x1b");
+        terminal.until_after("No machines applied", before_cancel);
         terminal.send(b"q");
         let (exit, output) = terminal.finish();
         assert!(exit.success(), "{output}");
         assert!(!fixture.0.join("state").exists());
+        assert!(!fixture.0.join("unexpected-provider-call").exists());
     }
 
     #[test]
@@ -322,6 +343,25 @@ mod pty {
         let (exit, output) = terminal.finish();
         assert!(exit.success(), "{output}");
         assert!(!output.contains("y confirm") && !output.contains("Stop completed"));
+        assert!(!fixture.0.join("state").exists());
+    }
+
+    #[test]
+    fn destroy_without_owned_stopped_targets_refuses_confirmation() {
+        let fixture = Fixture::new();
+        let mut terminal = Terminal::start(
+            fixture.command(&["project", "tui", "-f", "veltile.yaml"]),
+            100,
+            24,
+        );
+        terminal.until("No machines applied");
+        terminal.send(b"dY");
+        terminal.until("Destroy project machines");
+        terminal.until("Cannot preview destroy:");
+        terminal.send(b"yYq");
+        let (exit, output) = terminal.finish();
+        assert!(exit.success(), "{output}");
+        assert!(!output.contains("Y confirm") && !output.contains("Destroy completed"));
         assert!(!fixture.0.join("state").exists());
     }
 

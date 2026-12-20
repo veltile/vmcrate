@@ -161,7 +161,7 @@ producer or publishing record. A micro machine has no network device;
 | `vmcrate project status` | Observed state of the project's machines. |
 | `vmcrate project exec MACHINE -- ARGV…` | Run argv inside an admitted guest. No shell interpolation. |
 | `vmcrate project stats MACHINE` | Guest-agent metrics for one machine. |
-| `vmcrate project tui` | Live status and guest-metrics dashboard; press `p` for the same read-only plan as the CLI; the metrics toggle (key `m`) shows the same guest sample as `project stats` for the selected machine's verified run. |
+| `vmcrate project tui` | Live status and guest-metrics dashboard; press `p` for the shared read-only plan, `a` to preview Apply, `s` to preview a normal Stop, and `d` to preview deletion of stopped microVMs. Confirm Apply/Stop with `y`, or deletion with uppercase `Y`; ambiguous runs are refused instead of recovered automatically; the metrics toggle (key `m`) shows the same guest sample as `project stats` for the selected machine's verified run. |
 | `vmcrate project logs MACHINE` | Bounded tail of one machine's provider log stream. |
 | `vmcrate project stop` | Stop this project's machines; disks are retained. |
 | `vmcrate project destroy` | List owned disks; with `--confirm`, remove stopped ones. |

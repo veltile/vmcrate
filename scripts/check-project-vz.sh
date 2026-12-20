@@ -287,7 +287,7 @@ def completed_table(selection, require_verified=False):
     return pattern
 
 try:
-    expect(re.escape(b"vmcrate Projects | Read-only | VM actions via CLI"))
+    expect(re.escape(b"vmcrate Projects | Project dashboard"))
     expect(re.escape(os.fsencode(manifest)))
     expect(completed_table(b"second") + rb"(?=\x1b|$)")
     after_key = len(buffer)
