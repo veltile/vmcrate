@@ -181,9 +181,12 @@ fn cfg_tart(scope: &ProjectScope) -> Result<PathBuf> {
 }
 
 /// Observe one Tart machine: `running` while the recorded `tart run` process
-/// is alive, `stopped` once the provider lists it stopped, `None` when the
-/// project owns no record for it. A disagreement between the kernel and the
-/// provider is an error, never a guess.
+/// is alive, `stopped` once the provider lists it stopped, `unlisted` when
+/// the recorded process is gone and the provider no longer lists the VM at
+/// all — kernel and provider agree nothing is there, the case of a VM
+/// removed outside vmcrate — and `None` when the project owns no record for
+/// it. A disagreement between the kernel and the provider is an error, never
+/// a guess.
 pub(super) fn observe(
     scope: &ProjectScope,
     name: &str,
@@ -210,10 +213,7 @@ pub(super) fn observe(
                 held.vm_name
             )
         }
-        None => bail!(
-            "{name}: Tart no longer lists '{}'; the VM was removed outside vmcrate — remove the project record with `project destroy`",
-            held.vm_name
-        ),
+        None => Ok(Some("unlisted")),
     }
 }
 

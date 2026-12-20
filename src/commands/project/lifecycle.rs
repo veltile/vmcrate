@@ -262,6 +262,21 @@ fn project_machine_report(
                     }],
                 )
             }
+            // Kernel and provider agree nothing is there: a VM removed
+            // outside vmcrate. Not a disagreement and not "stopped" (the
+            // provider never confirmed a stop) — its own state, so the
+            // status never reads it as running.
+            "unlisted" => {
+                let binding = Binding::Unknown("tart_vm_unlisted".into());
+                (
+                    binding.clone(),
+                    vec![Condition::Binding(binding)],
+                    vec![Diagnostic {
+                        code: "tart_vm_unlisted",
+                        message: "the recorded process is gone and Tart no longer lists the VM; it was removed outside vmcrate".into(),
+                    }],
+                )
+            }
             _ => {
                 let binding = Binding::Unknown("process_unknown".into());
                 (
@@ -835,6 +850,13 @@ fn plan(
                     (Phase::Starting | Phase::Stopping, Some("stopped")) => bail!(
                         "'{name}': reconciliation_required: an interrupted {:?} left the VM stopped without a recorded receipt; run `project stop` to record it",
                         run.phase
+                    ),
+                    // Kernel and provider agree the VM is gone (removed
+                    // outside vmcrate): applying over it would guess. The
+                    // surface reconciles it instead — stop records Stopped,
+                    // destroy retires the record, apply starts afresh.
+                    (_, Some("unlisted")) => bail!(
+                        "'{name}': Tart no longer lists its VM (it was removed outside vmcrate); run `project stop` to record it, then `project destroy --confirm` and `apply` to create it afresh"
                     ),
                     _ => bail!(
                         "'{name}' has unconfirmed state ({:?}); inspect project status",
@@ -1424,6 +1446,14 @@ fn stop(scope: &ProjectScope, force: bool) -> Result<i32> {
         let stop_runtime = if tart::is_tart(run) {
             match (run.phase, observed.as_deref()) {
                 (Phase::Stopped, Some("stopped")) => false,
+                // Kernel and provider agree nothing is there (a VM removed
+                // outside vmcrate): no process to stop and no provider stop
+                // to spend. Recording `Stopped` is what lets destroy retire
+                // the record through the ordinary admission.
+                (
+                    Phase::Starting | Phase::Ready | Phase::Stopping | Phase::Stopped,
+                    Some("unlisted"),
+                ) => false,
                 (Phase::Ready | Phase::Starting | Phase::Stopping, Some("running" | "stopped")) => {
                     true
                 }
@@ -1769,6 +1799,8 @@ fn status_facts(
         "stopped"
     } else if diagnostic("agent_unreachable") {
         "agent_unreachable"
+    } else if diagnostic("tart_vm_unlisted") {
+        "unlisted"
     } else if diagnostic("runtime_observation_absent") {
         "unknown (no runtime record)"
     } else {

@@ -13,7 +13,8 @@ pub(super) struct StatusFacts {
     /// The recorded lifecycle phase.
     pub phase: &'static str,
     /// What the runtime and the kernel say: `running`, `stopped`,
-    /// `agent_unreachable`, `unknown` or `unknown (no runtime record)`.
+    /// `agent_unreachable`, `unlisted`, `unknown` or
+    /// `unknown (no runtime record)`.
     pub runtime: &'static str,
     /// `verified`, `missing`, or `unknown:<reason>` / `invalid:<reason>`.
     pub binding: String,
