@@ -635,7 +635,15 @@ pub struct ProjectDocument {
 /// contract: this touches one file and nothing else.
 pub fn load(path: &Path) -> Result<ProjectDocument, LoadError> {
     let text = std::fs::read_to_string(path).map_err(LoadError::Io)?;
-    let mut docs = yaml_rust2::YamlLoader::load_from_str(&text)
+    load_str(&text)
+}
+
+/// Parse, normalize, and validate the exact text of one project document
+/// (`load` without the file read). A command reads the manifest once and
+/// derives every machine, the start order and the fingerprint from that
+/// one snapshot through this seam.
+pub fn load_str(text: &str) -> Result<ProjectDocument, LoadError> {
+    let mut docs = yaml_rust2::YamlLoader::load_from_str(text)
         .map_err(|error| LoadError::Parse(error.to_string()))?;
     if docs.is_empty() {
         return Err(LoadError::Parse("the document is empty".into()));

@@ -13,7 +13,7 @@
 # notes say which counts are derived. For files whose only gates are
 # `#![cfg(unix)]` or none, the linux-x86_64 set compiles identically to
 # macos-aarch64, so the untagged minimum equals the macos-aarch64 count.
-lib:vmcrate 199                            # real 199 on macos-aarch64 (was 200: the dead config layer took normalize_name_and_prefix, the dead host-gate wrapper took hyperv_host_gate_unsupported_off_windows; the project scope owner-formula pin brought it back to 199); derived: same on linux-x86_64 (no target_os/target_arch-gated unit tests under src/)
+lib:vmcrate 202                            # real 202 on macos-aarch64 (was 199: the manifest-snapshot refactor added three pins — the fingerprint-over-exact-bytes pin, the one-snapshot-survives-an-overwrite regression, and the typed out-of-snapshot refusal); derived: same on linux-x86_64 (no target_os/target_arch-gated unit tests under src/)
 bin:vmcrate 0 none                         # thin binary over the lib, no #[cfg(test)] code: 0 unit tests by design; tagged `none` so it is registered but never required
 test:cli 2                                 # real 2 on macos-aarch64; derived: same on linux-x86_64 (#![cfg(unix)] only)
 test:guest_transport 5                     # real 5 on macos-aarch64 (was 4: the end-of-options marker pin became the no-separator argv pin and the leading-dash limitation test was added); derived: same on linux-x86_64 (#![cfg(unix)] only)
