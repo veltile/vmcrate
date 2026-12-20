@@ -81,8 +81,8 @@ fn exec_and_persistent_stream_preserve_binary_bytes() {
 }
 
 #[test]
-fn exec_passes_the_guest_argv_after_tarts_end_of_options_marker() {
-    let root = unique_root("argv-marker");
+fn exec_hands_the_guest_argv_to_tart_without_a_separator() {
+    let root = unique_root("argv-no-separator");
     let shim = root.join("fake-tart");
     fs::write(
         &shim,
@@ -93,8 +93,46 @@ fn exec_passes_the_guest_argv_after_tarts_end_of_options_marker() {
     let transport = TartGuestTransport::new(&shim, "test-agent").unwrap();
     let output = transport
         .exec(
-            // a guest argv whose first element starts with `-` must reach the
-            // guest verbatim, never tart's own argument parser
+            &[OsString::from("/usr/bin/true"), OsString::from("two words")],
+            None,
+            ExecLimits {
+                timeout: Duration::from_secs(5),
+                max_stdin_bytes: 0,
+                max_stdout_bytes: 1024,
+                max_stderr_bytes: 1024,
+            },
+        )
+        .unwrap();
+    assert!(output.status.success());
+    let argv = fs::read_to_string(root.join("fake-tart.argv")).unwrap();
+    assert_eq!(
+        argv, "exec\n-i\ntest-agent\n/usr/bin/true\ntwo words\n",
+        "the argv handed to tart is `<tart> exec -i <vm> <guest argv…>`: the \
+         guest argv follows the VM name directly, with no `--` — Tart 2.42 \
+         passes a `--` through to the guest, which fails with exit 125"
+    );
+    fs::remove_dir_all(root).unwrap();
+}
+
+/// The documented Tart 2.42 limitation: `tart exec` has no end-of-options
+/// separator, so a guest argv whose first element starts with `-` is passed
+/// through unchanged and tart's own parser decides what it means. The
+/// transport neither escapes nor rejects such an argv; wrapping the command
+/// in `sh -c '…'` is the documented way to run it (the comment at the exec
+/// builders in `src/guest_transport.rs`).
+#[test]
+fn a_leading_dash_guest_argv_reaches_tart_unchanged() {
+    let root = unique_root("argv-leading-dash");
+    let shim = root.join("fake-tart");
+    fs::write(
+        &shim,
+        "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$0.argv\"\nexec cat\n",
+    )
+    .unwrap();
+    fs::set_permissions(&shim, fs::Permissions::from_mode(0o700)).unwrap();
+    let transport = TartGuestTransport::new(&shim, "test-agent").unwrap();
+    let output = transport
+        .exec(
             &[OsString::from("-version"), OsString::from("--flag=value")],
             None,
             ExecLimits {
@@ -108,8 +146,8 @@ fn exec_passes_the_guest_argv_after_tarts_end_of_options_marker() {
     assert!(output.status.success());
     let argv = fs::read_to_string(root.join("fake-tart.argv")).unwrap();
     assert_eq!(
-        argv, "exec\n-i\ntest-agent\n--\n-version\n--flag=value\n",
-        "the guest argv must travel after the end-of-options marker"
+        argv, "exec\n-i\ntest-agent\n-version\n--flag=value\n",
+        "a leading-dash guest argv travels unchanged; tart's parser decides"
     );
     fs::remove_dir_all(root).unwrap();
 }

@@ -3,8 +3,8 @@
 //!
 //! - `TartAgentStdio` (back-compat alias [`TartGuestTransport`]): the
 //!   original Tart Guest Agent stdio channel. Every exec spawns a bounded
-//!   `tart exec -i <vm> -- <guest argv…>` child; behavior is unchanged and
-//!   pinned by `tests/guest_transport.rs`.
+//!   `tart exec -i <vm> <guest argv…>` child (no `--` separator — the exec
+//!   builders below say why); pinned by `tests/guest_transport.rs`.
 //!
 //! The former serial RPC transport (the vmcrate serial control protocol v1
 //! and its guest-side relay) moved to the separate `vmicro` project together
@@ -259,12 +259,16 @@ impl TartAgentStdio {
             bail!("interactive Tart exec requires a terminal on stdin and stdout");
         }
         let mut command = Command::new(&self.tart_bin);
+        // No `--` separator: Tart 2.42 passes everything after the VM name to
+        // the guest verbatim and a `--` would be executed as the guest program
+        // (verified live on 2026-12-20: exit 125). A guest argument that starts
+        // with `-` is therefore parsed by tart itself — a documented
+        // limitation; wrap such commands in `sh -c '…'`.
         command
             .arg("exec")
             .arg("-i")
             .arg("-t")
             .arg(&self.vm_name)
-            .arg("--") // end of tart's own options; the guest argv follows
             .args(argv);
         command.env_clear();
         command.env("PATH", "/usr/bin:/bin:/opt/homebrew/bin");
@@ -301,12 +305,12 @@ impl TartAgentStdio {
 
     fn command(&self, argv: &[OsString], stdin: bool) -> Command {
         let mut command = Command::new(&self.tart_bin);
-        command
-            .arg("exec")
-            .arg("-i")
-            .arg(&self.vm_name)
-            .arg("--") // end of tart's own options; the guest argv follows
-            .args(argv);
+        // No `--` separator: Tart 2.42 passes everything after the VM name to
+        // the guest verbatim and a `--` would be executed as the guest program
+        // (verified live on 2026-12-20: exit 125). A guest argument that starts
+        // with `-` is therefore parsed by tart itself — a documented
+        // limitation; wrap such commands in `sh -c '…'`.
+        command.arg("exec").arg("-i").arg(&self.vm_name).args(argv);
         command.env_clear();
         // PATH is needed when Tart itself resolves guest-side helper commands;
         // HOME is a harmless CLI config lookup path. No other host variables
