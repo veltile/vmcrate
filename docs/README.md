@@ -18,7 +18,8 @@ Current documentation for the release — one product surface:
 ## Reference
 
 - [micro/contract.md](micro/contract.md) — the vmcrate↔vmicro CLI / exit-code
-  contract (authoritative copy in the vmicro repository).
+  contract: a byte-identical copy of the paired vmicro repository's
+  `docs/contract.md`, resynced by copying at release time.
 - [sbom.md](sbom.md) — offline SBOM and third-party licence reports
   (`scripts/sbom.py`, `scripts/check-licenses.sh`).
 - [rc-build.md](rc-build.md) — how the release artefact pair is built,
