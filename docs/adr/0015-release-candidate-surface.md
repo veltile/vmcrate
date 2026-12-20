@@ -1,12 +1,12 @@
 # ADR 0015: The release-candidate surface — one declarative project contract
 
-Status: accepted for 0.1.0-rc.1; released as 0.1.0 (2026-12-20).
+Status: accepted for 0.1.0-rc.1; released as 0.1.1 (2026-12-20).
 Date: 2026-12-19.
 Scope: `vmcrate` product surface, its exit codes and output documents, and the
 removal of the legacy imperative VM manager.
 
-Amendment (0.1.0): the surface described here was released as 0.1.0 on
-2026-12-20 ([release notes](../releases/0.1.0.md)). Since rc.1 the dead
+Amendment (0.1.1): the surface described here was released as 0.1.1 on
+2026-12-20 ([release notes](../releases/0.1.1.md)). Since rc.1 the dead
 configuration layer, the dead `api` wrappers and the dead agent-sandbox guest
 tree are removed; `VMCRATE_VM_NAME_PREFIX` is no longer read — the only
 breaking change since rc.1; the MIT and Apache-2.0 license texts were added;
