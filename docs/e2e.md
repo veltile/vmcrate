@@ -46,7 +46,8 @@ live-run label in the [support matrix](support-matrix.md).
    <dir>`. The rootfs bytes of two such builds differ in timestamp fields only, so take
    the bundle digest from the build actually used.
 3. For `full/tart`: the pinned image already in the local Tart cache
-   (`tart pull <repository@sha256:…>`). `apply` never downloads.
+   (`tart pull <repository@sha256:…>`). Keep the cached image present during
+   Apply; Tart owns the clone and may pull if the image is evicted after admission.
 4. A scratch directory with a disposable manifest (one machine is enough; the examples
    below use `dev`, `mode: full`, `driver: tart` — substitute the profile you verify).
 

@@ -1383,6 +1383,43 @@ mod fenced_apply_tests {
         (scratch, ctx, manifest)
     }
 
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    #[test]
+    fn frozen_tart_apply_confirmation_cannot_spend_under_registry_override() {
+        const CHILD: &str = "VMCRATE_TART_SCOPE_CONFIRM_TEST";
+        if std::env::var_os(CHILD).is_none() {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "commands::project::lifecycle::fenced_apply_tests::frozen_tart_apply_confirmation_cannot_spend_under_registry_override"])
+                .env(CHILD, "1")
+                .env("TART_HOME", "")
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+            assert!(
+                String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+                "{output:?}"
+            );
+            return;
+        }
+        let (_scratch, ctx, manifest) = fixture();
+        fs::write(&manifest, concat!(
+            "apiVersion: veltile.dev/v1alpha1\nkind: Project\nmachines:\n",
+            "  - name: dev\n    mode: full\n    driver: tart\n",
+            "    image: ghcr.io/cirruslabs/ubuntu\n",
+            "    imageDigest: sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n",
+        )).unwrap();
+        let scope = ProjectScope::open(&ctx, &manifest).unwrap();
+        // Construct a frozen preview from unchanged state without consulting
+        // a provider. Confirmation must still re-run the registry boundary.
+        let frozen = approval(&scope);
+        let outcome = project_apply_confirm(&ctx, frozen);
+        assert!(outcome.rows.is_empty());
+        let error = outcome.result.unwrap_err();
+        assert_eq!(exit::exit_code(&error), Failure::Unsupported.code());
+        assert!(error.to_string().contains("TART_HOME"), "{error:#}");
+        assert!(!scope.ctx.state.dir.join("project.json").exists());
+    }
+
     fn approval(scope: &ProjectScope) -> ProjectApplyPreview {
         let snapshot = manifest_snapshot(scope).unwrap();
         let (current, registry_fingerprint) = apply_registry(scope).unwrap();
@@ -2209,6 +2246,9 @@ fn stop_targets(
 ) -> Result<Vec<StopTarget>> {
     // Every machine is admitted before the first effect: one that cannot be
     // confirmed stops the whole command with nothing changed.
+    if current.machines.values().any(tart::is_tart) {
+        tart_backend::require_default_project_registry()?;
+    }
     let mut targets = Vec::new();
     for (name, run) in &current.machines {
         let (observed, tart_identity) = if !verified_only {
@@ -2356,6 +2396,9 @@ fn stop_one(
     force: bool,
     tart_identity: Option<tart_backend::ProcessIdentity>,
 ) -> Result<()> {
+    if tart::is_tart(&current.machines[name]) {
+        tart_backend::require_default_project_registry()?;
+    }
     if stop_runtime {
         if current.machines[name].phase != Phase::Stopping {
             current.machines.get_mut(name).unwrap().phase = Phase::Stopping;
@@ -3189,6 +3232,9 @@ pub(in crate::commands) fn stats_sample(
     machine: &str,
     run: &MachineRun,
 ) -> Result<(serde_json::Value, &'static str)> {
+    if tart::is_tart(run) {
+        tart_backend::require_default_project_registry()?;
+    }
     let (guest, status) = if run.phase != Phase::Ready
         || scope.observe_run(machine, run)?.as_deref() != Some("running")
     {
@@ -3516,7 +3562,7 @@ fn static_plan(scope: &ProjectScope) -> Result<ProjectPlan> {
         }
         let (action, runtime_evidence) = match run.map(|run| run.phase) {
             // Whether the VM name is free and the pinned image is cached are
-            // provider observations; apply never downloads.
+            // provider observations; Apply requires the pin to be cached before clone.
             None if tart::is_tart_backend(machine) => ("create", true),
             None => {
                 let socket = scope
@@ -3582,6 +3628,9 @@ fn ready_machine<'a>(
         .machines
         .get(name)
         .ok_or_else(|| invalid(format!("{name}: machine is not admitted in this project")))?;
+    if tart::is_tart(run) {
+        tart_backend::require_default_project_registry()?;
+    }
     // A machine that is mid-flight may hide a provider/kernel disagreement:
     // the observation's error is the more useful fact, so it travels first
     // and unedited. Phases that cannot have a runtime record are refused

@@ -92,8 +92,17 @@ machines:
 ```
 
 The repository name carries no tag; the `imageDigest` is the pin, and it must be the
-digest you actually admit. `project apply` never downloads: pull the pinned
-reference into the local Tart cache yourself first.
+digest you actually admit. Apply requires the pinned reference in the local
+Tart cache before cloning. Managed clone disables automatic cache pruning,
+but Tart controls the clone and may pull if its cached image disappears after
+admission.
+
+The managed Tart beta uses the default registry only. Any ambient `TART_HOME`
+makes Apply, Exec, Stats, and Stop (including force) unsupported in CLI/TUI.
+Validation, static Plan, and local Logs do not contact Tart and still work.
+Unsetting an override is not a recovery procedure for older registry state.
+Existing-name reuse, resume from stopped, and Destroy remain unsupported;
+guest-agent calls use a project-derived name, not a held peer-pinned channel.
 
 ```bash
 tart pull ghcr.io/cirruslabs/ubuntu@sha256:9e9d40768b0ebc54a2f63077bfd248c69c9f9bf0246539aa3d8668f5d0b35723

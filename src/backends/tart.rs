@@ -518,9 +518,22 @@ pub(crate) fn pinned_image_reference(image: &str, digest: &str) -> Result<String
     Ok(format!("{repository}@{digest}"))
 }
 
+/// Managed operations require Tart's default registry because detached
+/// launch and guest-agent commands use a separately sanitized environment.
+pub(crate) fn require_default_project_registry() -> Result<()> {
+    if std::env::var_os("TART_HOME").is_some() {
+        return Err(exit::error(
+            Failure::Unsupported,
+            "managed Tart requires TART_HOME to be unset; custom Tart registries are unsupported",
+        ));
+    }
+    Ok(())
+}
+
 /// The resolved Tart executable and its version, or a refusal naming the
 /// verified release. Nothing is cloned or started before this check.
 pub(crate) fn verified_tart(cfg: &Config) -> Result<(PathBuf, String)> {
+    require_default_project_registry()?;
     let path = which(&cfg.tart_bin)
         .map(|path| path.canonicalize().unwrap_or(path))
         .with_context(|| format!("Tart not found at '{}'", cfg.tart_bin))?;
@@ -562,6 +575,7 @@ fn parse_list(json: &[u8]) -> Result<Vec<ListedRow>> {
 }
 
 fn list_rows(cfg: &Config) -> Result<Vec<ListedRow>> {
+    require_default_project_registry()?;
     let out = super::run_bounded(
         Command::new(&cfg.tart_bin).args(["list", "--format", "json"]),
         super::QUERY_TIMEOUT,
@@ -573,9 +587,8 @@ fn list_rows(cfg: &Config) -> Result<Vec<ListedRow>> {
     parse_list(&out.stdout)
 }
 
-/// Whether the pinned image is already in the local Tart cache. This
-/// candidate never downloads: an absent image is an explicit `tart pull`
-/// away, done by the operator, never a side effect of `apply`.
+/// Whether the pinned image is already in the local Tart cache. Admission
+/// requires a pre-cached image; Tart controls its own subsequent clone.
 pub(crate) fn pinned_image_cached(cfg: &Config, reference: &str) -> Result<bool> {
     Ok(list_rows(cfg)?
         .iter()
@@ -610,7 +623,11 @@ pub(crate) fn clone_project_vm(
         bail!("Tart VM '{vm_name}' already exists; refusing to overwrite it");
     }
     let out = super::run_bounded(
-        Command::new(&cfg.tart_bin).args(["clone", reference, vm_name]),
+        Command::new(&cfg.tart_bin)
+            // Tart 2.42's clone can reclaim unrelated OCI/IPSW cache
+            // entries unless this per-command opt-out is set.
+            .env("TART_NO_AUTO_PRUNE", "1")
+            .args(["clone", reference, vm_name]),
         // A cached clone is an APFS copy-on-write and returns in seconds; the
         // bound only catches a clone that silently started downloading.
         Duration::from_secs(120),
@@ -663,6 +680,7 @@ pub(crate) fn launch_isolated(
     runtime_path: &Path,
     log_file: &Path,
 ) -> Result<ProcessIdentity> {
+    require_default_project_registry()?;
     let exe = exe
         .canonicalize()
         .context("cannot resolve the vmcrate executable")?;
@@ -728,6 +746,7 @@ pub(crate) fn launch_shared_network(
     vm_name: &str,
     log_file: &Path,
 ) -> Result<ProcessIdentity> {
+    require_default_project_registry()?;
     if !cfg!(target_os = "macos") {
         bail!("Tart runs on macOS hosts only");
     }

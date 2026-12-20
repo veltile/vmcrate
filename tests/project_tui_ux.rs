@@ -323,6 +323,42 @@ esac
         assert!(!fixture.0.join("unexpected-provider-call").exists());
     }
 
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    #[test]
+    fn tart_registry_override_keeps_tui_plan_static_but_cannot_confirm_apply() {
+        let fixture = Fixture::under(PathBuf::from("/tmp"));
+        fs::write(fixture.0.join("veltile.yaml"), concat!(
+            "apiVersion: veltile.dev/v1alpha1\nkind: Project\nmachines:\n",
+            "  - name: demo\n    mode: full\n    driver: tart\n",
+            "    image: ghcr.io/cirruslabs/ubuntu\n",
+            "    imageDigest: sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n",
+        )).unwrap();
+        let fake = fixture.0.join("tart");
+        fs::write(
+            &fake,
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> invoked-tart\nexit 97\n",
+        )
+        .unwrap();
+        fs::set_permissions(&fake, fs::Permissions::from_mode(0o700)).unwrap();
+        let mut config = fixture.command(&["project", "tui", "-f", "veltile.yaml"]);
+        config.env("TART_HOME", "").env("VMCRATE_TART_BIN", &fake);
+        let mut terminal = Terminal::start(config, 120, 24);
+        terminal.until("No machines applied");
+        terminal.send(b"p");
+        terminal.until("demo: create");
+        terminal.send(b"\x1b");
+        let before = terminal.output.len();
+        terminal.until_after("No machines applied", before);
+        terminal.send(b"a");
+        terminal.until("managed Tart requires TART_HOME to be unset");
+        terminal.send(b"yq");
+        let (exit, output) = terminal.finish();
+        assert!(exit.success(), "{output}");
+        assert!(!output.contains("y confirm"));
+        assert!(!fixture.0.join("invoked-tart").exists());
+        assert!(!fixture.0.join("state").exists());
+    }
+
     #[test]
     fn stop_without_an_owned_target_cannot_confirm_or_write() {
         let fixture = Fixture::new();

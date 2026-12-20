@@ -297,6 +297,71 @@ fn assert_calls_stay_within_the_project(project: &Project) {
 /// The whole lifecycle of one isolated machine, with every refusal and every
 /// provider call along the way.
 #[test]
+fn ambient_tart_registry_is_refused_before_provider_or_journal_changes() {
+    let machines = machine("web", "    policy:\n      exec: {mode: allow}\n");
+    let fresh = Project::new("tarrf", &machines);
+    let active = Project::applied("tarra", &["web"], &machines);
+    // Both candidate provider roots have the same exact machine name. The
+    // tests guard against touching either one rather than choosing a root.
+    let vm = active.vm("web");
+    fresh.env.tart_register(&[&vm]);
+    let override_root = fresh.env.tmp.join("fake");
+    let state = active.home.join("project.json");
+    let snapshot = fs::read(&state).unwrap();
+    let calls = active.calls();
+    let runtime = json_file(&active.slot("web").join("runtime.json"));
+    let pid = runtime["pid"].as_u64().unwrap() as u32;
+    for setting in [override_root.to_str().unwrap(), "", "relative/registry"] {
+        let env = [("TART_HOME", setting)];
+        for command in [
+            &["apply"][..],
+            &["exec", "web", "-o", "json", "--", "/usr/bin/true"][..],
+            &["stats", "web"][..],
+            &["stop"][..],
+            &["stop", "--force"][..],
+        ] {
+            let out = active.run(command, &env);
+            assert_eq!(code(&out), Some(3), "{command:?}: {}", out_str(&out));
+            assert!(out_str(&out).contains("TART_HOME"), "{}", out_str(&out));
+        }
+        let out = fresh.run(&["apply"], &env);
+        assert_eq!(code(&out), Some(3), "{}", out_str(&out));
+        assert!(!fresh.home.join("project.json").exists());
+        assert!(fresh.calls().is_empty());
+
+        for command in [&["validate"][..], &["plan"][..], &["logs", "web"][..]] {
+            let out = active.run(command, &env);
+            assert_success(&out, "read-only static/local route");
+        }
+        assert_eq!(active.calls(), calls);
+        assert_eq!(fs::read(&state).unwrap(), snapshot);
+        assert!(alive(pid), "the managed process must not be signaled");
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt as _;
+        // Env::run takes UTF-8 values, so launch this command with an actual
+        // byte string rather than converting the malformed environment value.
+        let out = Command::new(env!("CARGO_BIN_EXE_vmcrate"))
+            .args(["project", "stop", "--force", "-f"])
+            .arg(&active.file)
+            .env("VMCRATE_STATE_DIR", active.env.state_dir())
+            .env("VMCRATE_TART_BIN", &active.env.shim)
+            .env("VMCRATE_FAKE_DIR", active.env.tmp.join("fake"))
+            .env("TART_HOME", std::ffi::OsStr::from_bytes(b"\xff"))
+            .output()
+            .unwrap();
+        assert_eq!(code(&out), Some(3), "{}", out_str(&out));
+        assert_eq!(fs::read(&state).unwrap(), snapshot);
+        assert_eq!(active.calls(), calls);
+        assert!(alive(pid));
+    }
+
+    // Safe regular test cleanup with the original fixture environment.
+    assert_success(&active.run(&["stop"], &[]), "ordinary fake stop");
+}
+
+#[test]
 fn apply_creates_runs_observes_and_stops_an_isolated_machine() {
     let p = Project::new(
         "pt-iso",
@@ -346,8 +411,9 @@ fn apply_creates_runs_observes_and_stops_an_isolated_machine() {
     );
     assert!(!p.home.exists(), "plan wrote project state");
 
-    // apply: clone → set → isolated run → agent probe.
-    let out = p.run(&["apply"], &[]);
+    // apply: clone → set → isolated run → agent probe. The provider
+    // must receive the managed clone's no-prune opt-out.
+    let out = p.run(&["apply"], &[("FAKE_TART_REQUIRE_NO_AUTO_PRUNE", "1")]);
     assert_success(&out, "apply");
     assert_eq!(stdout(&out), "web\trunning\n");
     assert!(stderr(&out).is_empty(), "{}", out_str(&out));
@@ -627,14 +693,14 @@ fn an_explicit_network_grant_launches_on_the_shared_nat_without_a_holder() {
 /// deleted, and the typed code says which check refused.
 #[test]
 fn apply_refuses_before_any_effect_when_the_prerequisites_are_not_met() {
-    // The pinned image is not in the local cache: apply never downloads.
+    // A missing cache entry fails admission before clone.
     let p = Project::new("pt-cache", &machine("web", ""));
     p.env.tart_cache(&[]);
     let out = p.run(&["apply"], &[]);
     assert_eq!(code(&out), Some(1), "{}", out_str(&out));
     assert!(stdout(&out).is_empty(), "{}", out_str(&out));
     assert!(
-        stderr(&out).contains(&format!("run `tart pull {}` yourself", reference())),
+        stderr(&out).contains(&format!("run `tart pull {}` before Apply", reference())),
         "{}",
         stderr(&out)
     );

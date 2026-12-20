@@ -68,6 +68,9 @@ case "$cmd" in
     printf '[%s]\n' "${rows%,}"
     exit 0 ;;
   clone)
+    if [ "${FAKE_TART_REQUIRE_NO_AUTO_PRUNE:-}" = "1" ] && [ "${TART_NO_AUTO_PRUNE:-}" != "1" ]; then
+      echo "fake tart: managed clone did not disable automatic prune" >&2; exit 2
+    fi
     image="$1"; name="$2"
     cached "$image" || { echo "fake tart: cannot clone $image: not in the local cache" >&2; exit 1; }
     if listed "$name"; then echo "fake tart: VM $name already exists" >&2; exit 1; fi
@@ -440,6 +443,7 @@ impl Env {
     fn base_cmd(&self, args: &[&str]) -> Command {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_vmcrate"));
         cmd.args(args)
+            .env_remove("TART_HOME")
             .env("HOME", self.tmp.join("home"))
             .env("XDG_CONFIG_HOME", self.tmp.join("home/.config"))
             .env("VMCRATE_STATE_DIR", self.state_dir())

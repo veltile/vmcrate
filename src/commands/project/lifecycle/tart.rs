@@ -197,6 +197,7 @@ pub(super) fn observe_stop_target(
     name: &str,
     run: &MachineRun,
 ) -> Result<(Option<&'static str>, Option<ProcessIdentity>)> {
+    tart::require_default_project_registry()?;
     let Some(held) = held(scope, name, run)? else {
         return Ok((None, None));
     };
@@ -299,8 +300,7 @@ fn transport(scope: &ProjectScope, vm_name: &str) -> Result<TartGuestTransport> 
 }
 
 /// Admission for a fresh create, before any effect: the derived name must be
-/// free, and the pinned image must already be in the local cache (apply never
-/// downloads).
+/// free, and the pinned image must already be in the local cache.
 pub(super) fn admit_create(
     scope: &ProjectScope,
     name: &str,
@@ -320,7 +320,7 @@ pub(super) fn admit_create(
         return fail(
             Failure::Invalid,
             format!(
-                "'{name}': the pinned image is not in the local Tart cache; run `tart pull {}` yourself — apply never downloads",
+                "'{name}': the pinned image is not in the local Tart cache; run `tart pull {}` before Apply",
                 spec.image
             ),
         );
@@ -384,6 +384,7 @@ pub(super) fn launch(_scope: &ProjectScope, _name: &str, _run: &MachineRun) -> R
 
 #[cfg(unix)]
 pub(super) fn launch(scope: &ProjectScope, name: &str, run: &MachineRun) -> Result<()> {
+    tart::require_default_project_registry()?;
     let held = held(scope, name, run)?
         .with_context(|| format!("{name}: no Tart record; the machine was never created"))?;
     let dir = slot(scope, name);
@@ -520,6 +521,7 @@ pub(super) fn stop(
     force: bool,
     expected_identity: Option<ProcessIdentity>,
 ) -> Result<()> {
+    tart::require_default_project_registry()?;
     let Some(held) = held(scope, name, run)? else {
         if expected_identity.is_some() {
             return Err(stale_stop_preview());
@@ -582,6 +584,7 @@ pub(super) fn exec(
     argv: Vec<String>,
     timeout: Duration,
 ) -> Result<ExecResult> {
+    tart::require_default_project_registry()?;
     let held =
         held(scope, name, run)?.with_context(|| format!("{name}: no Tart record for exec"))?;
     let Some(identity) = alive(&held) else {
@@ -633,6 +636,7 @@ pub(super) fn stats(
     name: &str,
     run: &MachineRun,
 ) -> Result<crate::metrics::GuestStats> {
+    tart::require_default_project_registry()?;
     let held =
         held(scope, name, run)?.with_context(|| format!("{name}: no Tart record for stats"))?;
     if alive(&held).is_none() {
