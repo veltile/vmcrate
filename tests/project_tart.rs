@@ -766,9 +766,12 @@ fn a_record_bound_to_another_owner_is_refused_and_never_guessed() {
     assert_eq!(p.phase("web"), "ready");
 }
 
-/// The operator deleted the VM with `tart` itself. Status says so instead of
-/// "stopped", apply refuses — and destroy can drop the record, because the
-/// VM is gone and the record is all that is left of it.
+/// The operator deleted the VM with `tart` itself. Kernel and provider agree
+/// nothing is there, so the observation is the fact `unlisted` — never
+/// "stopped", never a disagreement. Status says so, apply names the way
+/// out (stop records it, destroy retires the record), and destroy can drop
+/// the record, because the VM is gone and the record is all that is left
+/// of it.
 #[test]
 fn a_vm_removed_outside_vmcrate_is_reported_and_its_record_can_be_destroyed() {
     let p = Project::applied("pt-outside", &["web"], &machine("web", ""));
@@ -778,14 +781,14 @@ fn a_vm_removed_outside_vmcrate_is_reported_and_its_record_can_be_destroyed() {
 
     let out = p.run(&["status"], &[]);
     assert_eq!(code(&out), Some(1), "{}", out_str(&out));
-    assert_eq!(stdout(&out), "web\tunknown\tstopped\n");
+    assert_eq!(stdout(&out), "web\tunlisted\tstopped\n");
     let doc = document(&p.run(&["status", "-o", "json"], &[]));
     let diagnostics = doc["machines"][0]["diagnostics"]
         .as_array()
         .cloned()
         .unwrap_or_default();
     assert_eq!(diagnostics.len(), 1);
-    assert_eq!(diagnostics[0]["code"], "runtime_observation_failed");
+    assert_eq!(diagnostics[0]["code"], "tart_vm_unlisted");
     assert!(
         diagnostics[0]["message"]
             .as_str()
@@ -793,13 +796,14 @@ fn a_vm_removed_outside_vmcrate_is_reported_and_its_record_can_be_destroyed() {
             .contains("removed outside vmcrate"),
         "{diagnostics:#?}"
     );
-    // Apply observes a recorded machine whose provider entry is gone: the
-    // observation fails, so the outcome of the recorded machine's earlier
-    // effects is unknown — Uncertain (6), not a pre-effect Invalid.
+    assert_eq!(doc["machines"][0]["runtime"], "unlisted");
+    // Apply cannot create over a recorded machine: it refuses with the way
+    // forward instead of an observation error — the state is a fact both
+    // sides agree on, not an uncertain outcome.
     let out = p.run(&["apply"], &[]);
-    assert_eq!(code(&out), Some(6));
+    assert_eq!(code(&out), Some(1));
     assert!(
-        stderr(&out).contains("removed outside vmcrate"),
+        stderr(&out).contains("Tart no longer lists its VM (it was removed outside vmcrate)"),
         "{}",
         stderr(&out)
     );
