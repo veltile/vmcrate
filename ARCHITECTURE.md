@@ -28,7 +28,9 @@ change machine state. The TUI uses the same read-only plan and offers fenced
 Apply, Stop and Destroy: preview alone has no effects; explicit confirmation
 revalidates the approved scope and state under the project lock
 ([src/commands/project/lifecycle.rs:1-5](src/commands/project/lifecycle.rs)
-module doc).
+module doc). The dashboard also dispatches explicit, confirmed Exec using a
+JSON argv array, and bounded read-only Logs. Neither action shells out to the
+vmcrate CLI.
 
 ## 2. Entry points and the command plane
 
@@ -97,7 +99,12 @@ module doc).
   with no lock taken for the dashboard query. Confirmed actions call
   `project_apply_confirm`, `project_stop_confirm`, and `project_destroy_confirm`
   in [lifecycle.rs](src/commands/project/lifecycle.rs); the TUI does not spawn
-  the CLI. Tart resume and destruction are not available through the TUI.
+  the CLI. The `e` action stages literal JSON argv against a verified run and
+  requires confirmation before execution. The `l` action uses the same bounded
+  log read as the CLI, with no state mutation. CLI and TUI both refuse Tart
+  resume and destruction; fresh Apply and ordinary Stop are available. Apply
+  reports a running Tart VM unchanged only when its recorded process identity
+  is verified.
 - **[src/commands/remote.rs](src/commands/remote.rs)** — `project exec` for the
   microVM profiles: one monotonic `Deadline` computed at entry covers the
   status probe, the spawn and the child wait; the runtime's reserved statuses
@@ -470,7 +477,7 @@ Each of these is a decision, not a gap — see
 | I15 | Apply never downloads; images come from the local cache / local bundle verified by digest | [src/commands/project/lifecycle/tart.rs:242-250](src/commands/project/lifecycle/tart.rs), [src/commands/project/lifecycle.rs:954-975](src/commands/project/lifecycle.rs) | fake-cache behaviour in [tests/common/mod.rs:46-47](tests/common/mod.rs), [70-74](tests/common/mod.rs); digest recipe [tests/common/mod.rs:519-529](tests/common/mod.rs) |
 | I16 | Network is deny by default; `allow` exists only on the Tart profile; deny means a discard-only holder-held socket | [src/commands/project/lifecycle.rs:586-612](src/commands/project/lifecycle.rs), [src/isolated_network.rs:1-5](src/isolated_network.rs) | admission refusals in [src/commands/project/lifecycle.rs:606-612](src/commands/project/lifecycle.rs); holder contract [src/isolated_network.rs:57-117](src/isolated_network.rs) |
 | I17 | Cross-process mutations exclude each other; a timeout is the typed `Busy` (exit 5) | [src/operation_lock.rs:17-51](src/operation_lock.rs), [71-115](src/operation_lock.rs) | [tests/operation_locks.rs](tests/operation_locks.rs) |
-| I18 | Destroy requires a confirmed-stopped machine and a disk-ownership proof; `--confirm` separates preview from deletion | [src/commands/project/lifecycle.rs:1605-1659](src/commands/project/lifecycle.rs), [1661-1679](src/commands/project/lifecycle.rs) | [tests/project_beta.rs:115](tests/project_beta.rs) (`native_project_binds_runtime_previews_destroy_and_enforces_exec`) |
+| I18 | MicroVM Destroy requires a confirmed-stopped machine and disk-ownership proof; `--confirm` or uppercase `Y` separates preview from deletion. Tart has no project Destroy authority | [src/commands/project/lifecycle.rs:1605-1659](src/commands/project/lifecycle.rs), [1661-1679](src/commands/project/lifecycle.rs) | [tests/project_beta.rs:115](tests/project_beta.rs) (`native_project_binds_runtime_previews_destroy_and_enforces_exec`) |
 | I19 | `status` exits 0 only when every admitted machine is in a confirmed steady state | [src/commands/project/lifecycle.rs:1896-1924](src/commands/project/lifecycle.rs), [src/commands/project/format.rs:30-40](src/commands/project/format.rs) | golden status cases [tests/project_cli_ux.rs:114](tests/project_cli_ux.rs), [tests/project_cli_ux_snapshots/](tests/project_cli_ux_snapshots) |
 | I20 | The vmicro binary is digest-pinned before any invocation; the project contract is probed before first use | [src/backends/micro.rs:182-258](src/backends/micro.rs), [856-904](src/backends/micro.rs) | [tests/micro_integrity.rs](tests/micro_integrity.rs), [tests/project_recovery.rs:41](tests/project_recovery.rs) |
 

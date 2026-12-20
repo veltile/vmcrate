@@ -111,10 +111,12 @@ vmcrate project stats -f veltile.yaml dev
 vmcrate project stop -f veltile.yaml
 ```
 
-`stop` keeps the machines' disks; `vmcrate project destroy` lists the owned disks and
-`--confirm` removes the stopped ones. To grant the machine outbound network access,
-add `network: { mode: allow }` — the Tart profile only; its guest traffic then rides
-Tart's shared NAT.
+`stop` keeps the disk. Fresh `apply` and ordinary `stop` are available for Tart;
+reapplying a running Tart VM leaves it unchanged only when the exact recorded
+process identity is verified. Resuming a stopped Tart VM and destroying a Tart
+VM are refused from both CLI and TUI. The project does not adopt or delete a VM
+by name. To allow networking, add `network: { mode: allow }` on the Tart
+profile; guest traffic then uses Tart's shared NAT.
 
 ## Quickstart — microVM (macOS or arm64 Linux)
 
@@ -161,10 +163,10 @@ producer or publishing record. A micro machine has no network device;
 | `vmcrate project status` | Observed state of the project's machines. |
 | `vmcrate project exec MACHINE -- ARGV…` | Run argv inside an admitted guest. No shell interpolation. |
 | `vmcrate project stats MACHINE` | Guest-agent metrics for one machine. |
-| `vmcrate project tui` | Live status and guest-metrics dashboard; press `p` for the shared read-only plan, `a` to preview Apply, `s` to preview a normal Stop, and `d` to preview deletion of stopped microVMs. Confirm Apply/Stop with `y`, or deletion with uppercase `Y`; ambiguous runs are refused instead of recovered automatically; the metrics toggle (key `m`) shows the same guest sample as `project stats` for the selected machine's verified run. |
+| `vmcrate project tui` | Live status and guest-metrics dashboard; press `p` for the shared read-only plan, `a` to preview Apply, `s` to preview a normal Stop, and `d` to preview deletion of stopped microVMs. Confirm Apply/Stop with `y`, or deletion with uppercase `Y`; ambiguous runs are refused instead of recovered automatically. Press `e` to enter a JSON argument array (for example `["/usr/bin/true"]`), then explicitly confirm Exec for the selected run; `l` opens the same bounded, read-only Logs as the CLI. The metrics toggle (key `m`) shows the same guest sample as `project stats` for the selected machine's verified run. |
 | `vmcrate project logs MACHINE` | Bounded tail of one machine's provider log stream. |
 | `vmcrate project stop` | Stop this project's machines; disks are retained. |
-| `vmcrate project destroy` | List owned disks; with `--confirm`, remove stopped ones. |
+| `vmcrate project destroy` | Preview owned disks of stopped microVMs; `--confirm` removes them after ownership checks. Tart is refused. |
 
 `plan`, `apply`, `status`, `exec`, `stats`, `tui`, `logs`, `stop` and `destroy` take
 `-f FILE` (default `veltile.yaml`). `exec` takes `--timeout N` (seconds, 1–300, default
@@ -235,10 +237,10 @@ them by the status output: [docs/recovery.md](docs/recovery.md).
 
 | Profile | Evidence |
 |---|---|
-| `macos/arm64 full/tart` | **Live PASS:** TUI Plan, initial Apply and ordinary Stop; CLI guest Exec/Stats/Logs and Destroy. TUI Destroy was correctly refused; TUI resume was not exercised. |
-| `macos/arm64 micro/micro` | An earlier Apple Virtualization CLI E2E passed. **Current TUI HOLD:** Apply passed, but Stop could not prove the process identity (`cannot read process identity`); no end-to-end PASS for the current candidate. |
-| `linux/arm64 micro/micro` | **Nested lab PASS:** Firecracker/KVM on Linux ARM64 as root, both with a direct Apple Virtualization lab and in UTM. The current TUI checks covered Plan, cancellation, Apply, Stop, resume with data retained, and confirmed Destroy with empty state. An earlier UTM candidate passed 26 checks, including guest Exec/Stats and isolation. Native bare metal, non-root and x86-64 remain unverified. |
-| Windows and x86-64 hosts | not claimed by this release |
+| `macos/arm64 full/tart` | Earlier live evidence: TUI Plan, fresh Apply and ordinary Stop; CLI guest Exec/Stats/Logs. CLI Destroy passed on an older revision only and is now intentionally refused. No fresh full E2E is claimed for the new dashboard flows. |
+| `macos/arm64 micro/micro` | An earlier Apple Virtualization CLI E2E passed. **Earlier TUI HOLD:** Apply passed, but Stop could not prove the process identity (`cannot read process identity`); no end-to-end PASS for the current candidate. |
+| `linux/arm64 micro/micro` | **Nested lab PASS:** Firecracker/KVM on Linux ARM64 as root, both with a direct Apple Virtualization lab and in UTM. Earlier TUI checks covered Plan, cancellation, Apply, Stop, resume with data retained, and confirmed Destroy with empty state. An earlier UTM candidate passed 26 checks, including guest Exec/Stats and isolation. A native Linux preflight receipt is not live VM evidence. Native bare metal, non-root and x86-64 remain unverified. |
+| Windows and x86-64 hosts | Not claimed. Windows CI tests fail-closed host behavior; it does not exercise Hyper-V. |
 
 These results are not interchangeable: the nested Linux run does not establish
 production-host support, and no live route between guests is implemented. See the [support matrix](docs/support-matrix.md), [E2E recipe](docs/e2e.md), and the
