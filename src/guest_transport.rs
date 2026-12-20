@@ -3,8 +3,8 @@
 //!
 //! - `TartAgentStdio` (back-compat alias [`TartGuestTransport`]): the
 //!   original Tart Guest Agent stdio channel. Every exec spawns a bounded
-//!   `tart exec -i <vm>` child; behavior is unchanged and pinned by
-//!   `tests/guest_transport.rs`.
+//!   `tart exec -i <vm> -- <guest argv…>` child; behavior is unchanged and
+//!   pinned by `tests/guest_transport.rs`.
 //!
 //! The former serial RPC transport (the vmcrate serial control protocol v1
 //! and its guest-side relay) moved to the separate `vmicro` project together
@@ -209,10 +209,9 @@ impl TartAgentStdio {
             .stderr
             .take()
             .ok_or_else(|| anyhow!("Tart guest stderr pipe missing"))?;
-        // Start the readers before writing stdin: a guest that emits output
-        // while still consuming a large stdin must not fill the pipes and
-        // deadlock the parent. Separate threads also keep stderr from blocking
-        // stdout.
+        // Start the readers before writing stdin: a guest that emits output while
+        // still consuming a large stdin must not fill the pipes and deadlock the
+        // parent. Separate threads also keep stderr from blocking stdout.
         let out_limit = limits.max_stdout_bytes;
         let err_limit = limits.max_stderr_bytes;
         let out_thread = std::thread::spawn(move || read_capped(&mut out, out_limit));
@@ -247,9 +246,8 @@ impl TartAgentStdio {
         })
     }
 
-    /// Run an interactive command attached to the caller's controlling
-    /// terminal. Tart owns PTY allocation and SIGWINCH resize forwarding.
-    /// This path intentionally does not create a background process group.
+    /// Run an interactive command attached to the caller's controlling terminal; Tart owns
+    /// PTY allocation and SIGWINCH resize forwarding; deliberately no background process group.
     #[cfg(unix)]
     pub fn exec_interactive_tty(&self, argv: &[OsString]) -> Result<ExitStatus> {
         if argv.is_empty() {
@@ -266,6 +264,7 @@ impl TartAgentStdio {
             .arg("-i")
             .arg("-t")
             .arg(&self.vm_name)
+            .arg("--") // end of tart's own options; the guest argv follows
             .args(argv);
         command.env_clear();
         command.env("PATH", "/usr/bin:/bin:/opt/homebrew/bin");
@@ -287,9 +286,8 @@ impl TartAgentStdio {
             .context("cannot start interactive Tart guest command")
     }
 
-    /// Fail closed: the interactive path probes the caller's terminal with
-    /// `isatty(3)` and Tart is a macOS host tool, so there is no Windows
-    /// counterpart to honor (house pattern of `fsx::windows`).
+    /// Fail closed: the interactive path probes the caller's terminal with `isatty(3)` and Tart is
+    /// a macOS host tool, so there is no Windows counterpart (house pattern of `fsx::windows`).
     #[cfg(not(unix))]
     pub fn exec_interactive_tty(&self, argv: &[OsString]) -> Result<ExitStatus> {
         if argv.is_empty() {
@@ -303,7 +301,12 @@ impl TartAgentStdio {
 
     fn command(&self, argv: &[OsString], stdin: bool) -> Command {
         let mut command = Command::new(&self.tart_bin);
-        command.arg("exec").arg("-i").arg(&self.vm_name).args(argv);
+        command
+            .arg("exec")
+            .arg("-i")
+            .arg(&self.vm_name)
+            .arg("--") // end of tart's own options; the guest argv follows
+            .args(argv);
         command.env_clear();
         // PATH is needed when Tart itself resolves guest-side helper commands;
         // HOME is a harmless CLI config lookup path. No other host variables
@@ -631,10 +634,9 @@ impl GuestExecStream {
         self.stdin.take();
     }
 
-    /// Wait until stdout has data. The `WouldBlock` arms in `read_some` are
-    /// reachable only while the pipe is non-blocking, which is a Unix-only
-    /// setup (`set_nonblocking`); non-Unix hosts fail closed — streams cannot
-    /// be constructed there in the first place (see `spawn_stream`).
+    /// Wait until stdout has data. The `WouldBlock` arms in `read_some` are reachable only
+    /// while the pipe is non-blocking, which is a Unix-only setup (`set_nonblocking`); non-Unix
+    /// hosts fail closed — streams cannot be constructed there at all (see `spawn_stream`).
     #[cfg(unix)]
     fn wait_stdout_readable(
         &mut self,
@@ -772,10 +774,9 @@ fn read_capped(reader: &mut impl Read, cap: usize) -> Result<Vec<u8>> {
 /// Drain a detached stderr pipe with a hard byte cap and, when configured, a
 /// deadline and cancellation check.
 ///
-/// `spawn_stream` has no consumer for stderr, so this thread is its only
-/// reader. `io::copy(.., io::sink())` would spin forever for a guest that
-/// keeps writing stderr; after `cap` bytes the read end is closed so the
-/// guest sees EPIPE instead of consuming unbounded host CPU.
+/// `spawn_stream` has no consumer for stderr, so this thread is its only reader.
+/// `io::copy(.., io::sink())` would spin forever for a guest that keeps writing stderr; after `cap`
+/// bytes the read end is closed so the guest sees EPIPE instead of consuming unbounded host CPU.
 #[cfg(unix)]
 fn drain_stderr(
     mut stderr: ChildStderr,
@@ -898,9 +899,8 @@ fn write_deadline(
     Ok(())
 }
 
-/// Fail closed: a blocking pipe write can stall past any deadline in the
-/// kernel, so honoring `deadline` honestly requires the Unix non-blocking
-/// descriptor machinery.
+/// Fail closed: a blocking pipe write can stall past any deadline in the kernel, so honoring
+/// `deadline` honestly requires the Unix non-blocking descriptor machinery.
 #[cfg(not(unix))]
 fn write_deadline(
     _writer: &mut ChildStdin,
