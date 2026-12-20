@@ -1051,3 +1051,89 @@ fn a_vm_that_dies_after_launch_is_uncertain_and_never_guessed() {
     assert_eq!(p.has_calls_starting_with("delete "), 0);
     assert_eq!(p.phase("web"), "starting");
 }
+
+/// The provider log verdict is decided over BOTH tart sources exactly like
+/// the micro source: both missing is the explicit "not logged yet" marker
+/// (exit 0), any other read failure of either source is the typed
+/// `uncertain` refusal naming the tart source (exit 6), and a readable
+/// tail is the same concatenation as always — tart stream first, then the
+/// project log. Nothing is swallowed into an empty success.
+#[test]
+fn logs_without_any_tart_log_source_marks_none_yet() {
+    let p = Project::applied(
+        "pt-log-none",
+        &["web"],
+        &machine("web", "    policy: {exec: {mode: allow}}\n"),
+    );
+    let _ = fs::remove_file(p.slot("web").join("tart.log"));
+    let _ = fs::remove_file(p.home.join("logs").join("web.log"));
+    let out = p.run(&["logs", "web"], &[]);
+    assert_eq!(code(&out), Some(0), "{}", out_str(&out));
+    assert_eq!(
+        stdout(&out),
+        "[provider]\n(no provider log yet)\n\n[boot] unavailable\n[agent] unavailable\n"
+    );
+}
+
+#[test]
+fn logs_refuses_when_the_tart_stream_cannot_be_read() {
+    let p = Project::applied(
+        "pt-log-tartdir",
+        &["web"],
+        &machine("web", "    policy: {exec: {mode: allow}}\n"),
+    );
+    let tart_log = p.slot("web").join("tart.log");
+    let _ = fs::remove_file(&tart_log);
+    fs::create_dir(&tart_log).unwrap();
+    let out = p.run(&["logs", "web"], &[]);
+    assert_eq!(code(&out), Some(6), "{}", out_str(&out));
+    assert!(
+        stderr(&out).contains("cannot read the provider log for 'web': tart: "),
+        "{}",
+        out_str(&out)
+    );
+    assert!(stdout(&out).is_empty(), "{}", out_str(&out));
+}
+
+#[test]
+fn logs_refuses_when_the_project_log_cannot_be_read() {
+    let p = Project::applied(
+        "pt-log-projdir",
+        &["web"],
+        &machine("web", "    policy: {exec: {mode: allow}}\n"),
+    );
+    let project_log = p.home.join("logs").join("web.log");
+    let _ = fs::remove_file(&project_log);
+    fs::create_dir(&project_log).unwrap();
+    let out = p.run(&["logs", "web"], &[]);
+    assert_eq!(code(&out), Some(6), "{}", out_str(&out));
+    assert!(
+        stderr(&out).contains("cannot read the provider log for 'web': tart: "),
+        "{}",
+        out_str(&out)
+    );
+    assert!(stdout(&out).is_empty(), "{}", out_str(&out));
+}
+
+/// The readable case keeps the exact two-source concatenation: the machine's
+/// `tart run` stream first, then the project log, redacted and bounded.
+#[test]
+fn logs_concatenates_the_tart_stream_and_the_project_log_in_order() {
+    let p = Project::applied(
+        "pt-log-tail",
+        &["web"],
+        &machine("web", "    policy: {exec: {mode: allow}}\n"),
+    );
+    fs::write(
+        p.slot("web").join("tart.log"),
+        "tart run boot line\nsecond line\n",
+    )
+    .unwrap();
+    fs::write(p.home.join("logs").join("web.log"), "holder line\n").unwrap();
+    let out = p.run(&["logs", "web"], &[]);
+    assert_eq!(code(&out), Some(0), "{}", out_str(&out));
+    assert_eq!(
+        stdout(&out),
+        "[provider]\ntart run boot line\nsecond line\nholder line\n\n[boot] unavailable\n[agent] unavailable\n"
+    );
+}

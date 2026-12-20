@@ -2129,8 +2129,8 @@ fn logs(scope: &ProjectScope, machine: &str) -> Result<i32> {
     })?;
     let (log, read_ok) = if tart::is_tart(run) {
         match tart::log_tail(scope, machine, run) {
-            Ok(log) => (log, true),
-            Err(error) if is_not_found(&error) => (String::new(), false),
+            Ok(tart::LogTail::Text(log)) => (log, true),
+            Ok(tart::LogTail::NoneYet) => (String::new(), false),
             Err(error) => {
                 return exit::fail(
                     Failure::Uncertain,
