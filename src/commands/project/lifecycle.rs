@@ -2533,3 +2533,49 @@ mod readiness_deadline_tests {
         assert_eq!(clock.get(), deadline);
     }
 }
+
+#[cfg(test)]
+mod scope_owner_tests {
+    use super::*;
+
+    /// docs/recovery.md teaches the operator to compute the project's state
+    /// directory with `shasum`: `p` followed by the first 24 hex characters
+    /// of the SHA-256 over the canonical manifest path, under
+    /// `<VMCRATE_STATE_DIR>/p/`. Pin the formula against drift.
+    #[test]
+    fn scope_directory_is_p_plus_24_hex_of_the_canonical_manifest_path() {
+        let fixture = crate::testutil::TempDir::new(&std::env::temp_dir(), "project-owner-formula");
+        let manifest = fixture.join("bewray.yaml");
+        fs::write(&manifest, "apiVersion: veltile.dev/v1alpha1\n").unwrap();
+        let cfg = crate::config::Config {
+            tart_bin: "tart".to_owned(),
+            micro_bin: "vmicro".to_owned(),
+            hyperv_powershell: String::new(),
+            hyperv_vmconnect: String::new(),
+            backend: BackendKind::Micro,
+            locale: crate::i18n::Locale::En,
+            default_cpu: "1".to_owned(),
+            default_memory_mb: "512".to_owned(),
+            state_dir: fixture.join("state"),
+        };
+        let parent = Ctx {
+            state: State::new(cfg.state_dir.clone()),
+            cfg,
+        };
+        let scope = ProjectScope::open(&parent, &manifest).unwrap();
+
+        let canonical = manifest.canonicalize().unwrap();
+        let owner = format!(
+            "p{:x}",
+            Sha256::digest(canonical.as_os_str().as_encoded_bytes())
+        );
+        assert_eq!(scope.owner, owner);
+        // The scope directory name: `p` + the first 24 hex characters.
+        assert_eq!(owner.len(), 65);
+        let expected = fixture
+            .join("state")
+            .join("p")
+            .join(format!("p{}", &owner[1..25]));
+        assert_eq!(scope.ctx.cfg.state_dir, expected);
+    }
+}

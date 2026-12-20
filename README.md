@@ -212,6 +212,9 @@ Admission enforces 1–8 vCPUs and 256–8192 MiB of RAM per machine, and 8 vCPU
 fields `profile`, `ttl` and `disk_gb` are refused by this release, as are `routes`
 (no runtime serves them) and every `policy.transfer`/`policy.tty` grant.
 
+A failed start has two kinds with different ways out; the recovery document sorts
+them by the status output: [docs/recovery.md](docs/recovery.md).
+
 ## Safety model
 
 - Deny by default: a machine without an explicit `policy.exec: { mode: allow }` cannot
