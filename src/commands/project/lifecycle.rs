@@ -1114,6 +1114,7 @@ pub(crate) struct ProjectApplyPreview {
     manifest_fingerprint: String,
     registry_fingerprint: Option<[u8; 32]>,
     actions: Vec<(String, Action)>,
+    tart_proofs: TartApplyProofs,
 }
 
 impl ProjectApplyPreview {
@@ -1141,17 +1142,32 @@ fn apply_registry(scope: &ProjectScope) -> Result<(ProjectState, Option<[u8; 32]
 /// Reject interrupted starts and policy changes rather than implicitly
 /// confirming them through a create/resume dialog. Registration and runtime
 /// proofs are read-only here; the backend repeats its own checks at execution.
+type TartApplyProofs = BTreeMap<String, tart::ApplyProof>;
+
 fn fence_apply_actions(
     scope: &ProjectScope,
     current: &ProjectState,
     desired: &BTreeMap<String, DesiredMachine>,
     actions: &[(String, Action)],
-) -> Result<Vec<ProjectApplyRow>> {
+) -> Result<(Vec<ProjectApplyRow>, TartApplyProofs)> {
     let mut rows = Vec::with_capacity(actions.len());
+    let mut tart_proofs = BTreeMap::new();
     for (name, action) in actions {
         let existing = current.machines.get(name);
         let label = match (action, existing) {
             (Action::Create, None) => "create",
+            (Action::Keep, Some(run)) if run.phase == Phase::Ready && tart::is_tart(run) => {
+                tart_proofs.insert(name.clone(), tart::apply_proof(scope, name, run)?);
+                "unchanged"
+            }
+            (Action::Start, Some(run)) if run.phase == Phase::Stopped && tart::is_tart(run) => {
+                return exit::fail(
+                    Failure::Unsupported,
+                    format!(
+                        "{name}: dashboard resume cannot verify the identity of the parked Tart VM"
+                    ),
+                );
+            }
             (Action::Start, Some(run)) if run.phase == Phase::Stopped && !tart::is_tart(run) => {
                 let disk_id = run
                     .disk_id
@@ -1200,7 +1216,7 @@ fn fence_apply_actions(
             action: label,
         });
     }
-    Ok(rows)
+    Ok((rows, tart_proofs))
 }
 
 pub(crate) fn project_apply_preview(parent: &Ctx, file: &Path) -> Result<ProjectApplyPreview> {
@@ -1214,7 +1230,7 @@ pub(crate) fn project_apply_preview(parent: &Ctx, file: &Path) -> Result<Project
     verify_images(&desired)?;
     let (current, registry_fingerprint) = apply_registry(&scope)?;
     let actions = plan(&scope, &current, &desired, &order)?;
-    let rows = fence_apply_actions(&scope, &current, &desired, &actions)?;
+    let (rows, tart_proofs) = fence_apply_actions(&scope, &current, &desired, &actions)?;
     Ok(ProjectApplyPreview {
         scope: ProjectScopeKey(scope.manifest),
         rows,
@@ -1223,6 +1239,7 @@ pub(crate) fn project_apply_preview(parent: &Ctx, file: &Path) -> Result<Project
         manifest_fingerprint: snapshot.fingerprint,
         registry_fingerprint,
         actions,
+        tart_proofs,
     })
 }
 
@@ -1273,21 +1290,32 @@ pub(crate) fn project_apply_confirm(
         verify_runtimes(&scope, &desired)?;
         verify_images(&desired)?;
         let actions = plan(&scope, &current, &desired, &order)?;
-        let new_rows = fence_apply_actions(&scope, &current, &desired, &actions)?;
-        if actions != approval.actions || new_rows != approval.rows {
+        let (new_rows, new_tart_proofs) =
+            fence_apply_actions(&scope, &current, &desired, &actions)?;
+        if actions != approval.actions
+            || new_rows != approval.rows
+            || new_tart_proofs != approval.tart_proofs
+        {
             return Err(invalid(
                 "stale apply confirmation: actions changed; preview again".to_owned(),
             ));
         }
-        apply_actions_report(&scope, &mut current, &desired, actions, |progress| {
-            if let ApplyProgress::Machine { name, label, .. } = progress {
-                rows.push(ProjectApplyRow {
-                    machine: name.to_owned(),
-                    action: label,
-                });
-            }
-            Ok(())
-        })
+        apply_actions_report(
+            &scope,
+            &mut current,
+            &desired,
+            actions,
+            Some(&approval.tart_proofs),
+            |progress| {
+                if let ApplyProgress::Machine { name, label, .. } = progress {
+                    rows.push(ProjectApplyRow {
+                        machine: name.to_owned(),
+                        action: label,
+                    });
+                }
+                Ok(())
+            },
+        )
     })();
     ProjectApplyOutcome { rows, result }
 }
@@ -1326,7 +1354,8 @@ mod fenced_apply_tests {
         let snapshot = manifest_snapshot(scope).unwrap();
         let (current, registry_fingerprint) = apply_registry(scope).unwrap();
         let actions = vec![("dev".to_owned(), Action::Create)];
-        let rows = fence_apply_actions(scope, &current, &BTreeMap::new(), &actions).unwrap();
+        let (rows, tart_proofs) =
+            fence_apply_actions(scope, &current, &BTreeMap::new(), &actions).unwrap();
         ProjectApplyPreview {
             scope: ProjectScopeKey(scope.manifest.clone()),
             rows,
@@ -1338,6 +1367,7 @@ mod fenced_apply_tests {
             manifest_fingerprint: snapshot.fingerprint,
             registry_fingerprint,
             actions,
+            tart_proofs,
         }
     }
 
@@ -1397,6 +1427,122 @@ mod fenced_apply_tests {
         assert!(!scope.ctx.state.dir.join("micro").exists());
     }
 
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    fn tart_fixture(phase: Phase) -> (crate::testutil::TempDir, Ctx, PathBuf, PathBuf) {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let (scratch, mut ctx, manifest) = fixture();
+        fs::write(
+            &manifest,
+            b"apiVersion: veltile.dev/v1alpha1\nkind: Project\nmachines:\n  - name: dev\n    mode: full\n    driver: tart\n    image: ghcr.io/cirruslabs/ubuntu\n    imageDigest: sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n",
+        )
+        .unwrap();
+        let shim = scratch.join("tart");
+        ctx.cfg.tart_bin = shim.to_str().unwrap().to_owned();
+        let scope = ProjectScope::open(&ctx, &manifest).unwrap();
+        let vm_name = tart_backend::project_vm_name(&scope.owner, "dev").unwrap();
+        fs::write(&shim, format!(
+            "#!/bin/sh\ncase \"$1\" in\n  --version) echo 2.42.0;;\n  list) echo '[{{\"Source\":\"local\",\"Name\":\"{vm_name}\",\"State\":\"stopped\"}}]';;\n  *) exit 99;;\nesac\n"
+        )).unwrap();
+        fs::set_permissions(&shim, fs::Permissions::from_mode(0o700)).unwrap();
+        let snapshot = manifest_snapshot(&scope).unwrap();
+        let mut specs = desired_of(&snapshot.document, manifest.parent().unwrap()).unwrap();
+        let spec = specs.remove("dev").unwrap();
+        let generation = "a".repeat(32);
+        let attempt = "b".repeat(32);
+        let run = MachineRun {
+            desired: spec.clone(),
+            generation: generation.clone(),
+            attempt_id: attempt.clone(),
+            disk_id: None,
+            operation: Some("start".into()),
+            phase,
+            launch_events: crate::metrics::LaunchEvents::default(),
+        };
+        scope.ctx.state.ensure().unwrap();
+        scope
+            .save(&ProjectState {
+                owner: scope.owner.clone(),
+                machines: BTreeMap::from([("dev".into(), run)]),
+            })
+            .unwrap();
+
+        let mut identity = tart_backend::process_identity(std::process::id()).unwrap();
+        if phase == Phase::Stopped {
+            identity.start_seconds -= 1; // models a parked attempt whose PID is already reused.
+        }
+        let slot = scope.ctx.state.dir.join("full/dev");
+        fs::create_dir_all(&slot).unwrap();
+        let record = slot.join("instance.conf");
+        fs::write(&record, format!(
+            "BACKEND=tart\nOWNER_RUN_ID={}\nGENERATION={generation}\nATTEMPT_ID={attempt}\nTART_NAME={vm_name}\nIMAGE={}\nIMAGE_DIGEST={}\nCPU={}\nMEMORY_MB={}\nNETWORK={}\nPID={}\nPROC_START={}\n",
+            scope.owner, spec.image, spec.digest, spec.cpu, spec.memory,
+            if spec.network { "allow" } else { "deny" }, identity.pid, identity.start_seconds
+        )).unwrap();
+        fs::write(
+            slot.join("runtime.json"),
+            serde_json::to_vec(&identity).unwrap(),
+        )
+        .unwrap();
+        (scratch, ctx, manifest, record)
+    }
+
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    #[test]
+    fn tart_unchanged_confirms_without_rewriting_the_registry() {
+        let (_fixture, ctx, manifest, record) = tart_fixture(Phase::Ready);
+        let registry = record.parent().unwrap().join("../../project.json");
+        let before = fs::read(&registry).unwrap();
+        let preview = project_apply_preview(&ctx, &manifest).unwrap();
+        assert_eq!(
+            preview.rows(),
+            [ProjectApplyRow {
+                machine: "dev".into(),
+                action: "unchanged"
+            }]
+        );
+        let outcome = project_apply_confirm(&ctx, preview);
+        assert_eq!(outcome.result.unwrap(), 0);
+        assert_eq!(outcome.rows[0].action, "unchanged");
+        assert_eq!(fs::read(registry).unwrap(), before);
+    }
+
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    #[test]
+    fn tart_parked_name_is_not_sufficient_for_dashboard_resume() {
+        let (_fixture, ctx, manifest, record) = tart_fixture(Phase::Stopped);
+        let registry = record.parent().unwrap().join("../../project.json");
+        let before = fs::read(&registry).unwrap();
+        let error = project_apply_preview(&ctx, &manifest).err().unwrap();
+        assert_eq!(exit::exit_code(&error), Failure::Unsupported.code());
+        assert!(error.to_string().contains("cannot verify the identity"));
+        assert_eq!(fs::read(registry).unwrap(), before);
+    }
+
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    #[test]
+    fn tart_unchanged_confirmation_refuses_a_changed_attempt_record() {
+        let (_fixture, ctx, manifest, record) = tart_fixture(Phase::Ready);
+        let preview = project_apply_preview(&ctx, &manifest).unwrap();
+        let registry = record.parent().unwrap().join("../../project.json");
+        let before = fs::read(&registry).unwrap();
+        let changed = fs::read_to_string(&record).unwrap().replace(
+            &format!("ATTEMPT_ID={}\n", "b".repeat(32)),
+            &format!("ATTEMPT_ID={}\n", "c".repeat(32)),
+        );
+        fs::write(record, changed).unwrap();
+        let outcome = project_apply_confirm(&ctx, preview);
+        assert!(outcome.rows.is_empty());
+        assert!(
+            outcome
+                .result
+                .unwrap_err()
+                .to_string()
+                .contains("Tart run proof does not match")
+        );
+        assert_eq!(fs::read(registry).unwrap(), before);
+    }
+
     #[test]
     fn interrupted_or_unproven_starts_are_not_dashboard_actions() {
         let (_scratch, ctx, manifest) = fixture();
@@ -1437,6 +1583,7 @@ fn apply_actions(
         current,
         desired,
         actions,
+        None,
         |progress| match progress {
             ApplyProgress::Machine {
                 name,
@@ -1461,6 +1608,7 @@ fn apply_actions_report(
     current: &mut ProjectState,
     desired: &BTreeMap<String, DesiredMachine>,
     actions: Vec<(String, Action)>,
+    tart_proofs: Option<&TartApplyProofs>,
     mut report: impl FnMut(ApplyProgress<'_>) -> Result<()>,
 ) -> Result<i32> {
     let total = actions.len();
@@ -1476,7 +1624,24 @@ fn apply_actions_report(
                 "{name}: plan snapshot is inconsistent: the start order names a machine this snapshot does not define"
             ))
         })?;
-        match apply_one(scope, current, &name, action, spec) {
+        let result = (|| {
+            if let Some(proof) = tart_proofs.and_then(|proofs| proofs.get(&name)) {
+                let run = current
+                    .machines
+                    .get(&name)
+                    .context("Tart Apply run disappeared")?;
+                if tart::apply_proof(scope, &name, run)? != *proof {
+                    return Err(invalid(format!(
+                        "{name}: stale Tart Apply proof; preview again"
+                    )));
+                }
+                if action == Action::Keep {
+                    return Ok("unchanged");
+                }
+            }
+            apply_one(scope, current, &name, action, spec)
+        })();
+        match result {
             Ok(label) => {
                 report(ApplyProgress::Machine {
                     name: &name,

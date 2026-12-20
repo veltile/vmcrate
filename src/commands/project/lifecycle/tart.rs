@@ -222,6 +222,78 @@ pub(super) fn observe_stop_target(
     }
 }
 
+/// Provider identity retained by a one-shot dashboard Apply. This is not a
+/// transferable claim of ownership or authorization to act on a Tart name.
+#[derive(Debug, Eq, PartialEq)]
+pub(super) struct ApplyProof {
+    vm_name: String,
+    identity: ProcessIdentity,
+}
+
+#[cfg(not(unix))]
+pub(super) fn apply_proof(
+    _scope: &ProjectScope,
+    _name: &str,
+    _run: &MachineRun,
+) -> Result<ApplyProof> {
+    fail(
+        Failure::Unsupported,
+        "Tart Apply is unavailable on this host",
+    )
+}
+
+#[cfg(unix)]
+pub(super) fn apply_proof(
+    scope: &ProjectScope,
+    name: &str,
+    run: &MachineRun,
+) -> Result<ApplyProof> {
+    for path in [scope.ctx.state.dir.join("full"), slot(scope, name)] {
+        if !fs::symlink_metadata(path)?.is_dir() {
+            return Err(invalid(format!(
+                "{name}: Tart proof directory is not a real directory"
+            )));
+        }
+    }
+    let runtime_path = slot(scope, name).join(RUNTIME_FILE);
+    if !fs::symlink_metadata(&runtime_path)?.is_file() {
+        return Err(invalid(format!(
+            "{name}: Tart runtime proof is not a regular file"
+        )));
+    }
+    let held = held(scope, name, run)?.with_context(|| format!("{name}: no owned Tart record"))?;
+    let field = |key: &str| held.fields.get(key).map(String::as_str);
+    let identity = held.identity.filter(|identity| {
+        identity.start_seconds > 0
+            && field("PID").and_then(|value| value.parse().ok()) == Some(identity.pid)
+            && field("PROC_START").and_then(|value| value.parse().ok())
+                == Some(identity.start_seconds)
+    });
+    if field("ATTEMPT_ID") != Some(run.attempt_id.as_str())
+        || field("BACKEND") != Some("tart")
+        || field("IMAGE") != Some(run.desired.image.as_str())
+        || field("IMAGE_DIGEST") != Some(run.desired.digest.as_str())
+        || field("CPU").and_then(|value| value.parse().ok()) != Some(run.desired.cpu)
+        || field("MEMORY_MB").and_then(|value| value.parse().ok()) != Some(run.desired.memory)
+        || field("NETWORK") != Some(if run.desired.network { "allow" } else { "deny" })
+    {
+        return Err(invalid(format!(
+            "{name}: Tart run proof does not match the project record"
+        )));
+    }
+    let identity = identity
+        .with_context(|| format!("{name}: Tart record has no matching published identity"))?;
+    if run.phase != Phase::Ready || !tart::identity_alive(identity) {
+        return Err(invalid(format!(
+            "{name}: the exact Tart attempt is no longer live"
+        )));
+    }
+    Ok(ApplyProof {
+        vm_name: held.vm_name,
+        identity,
+    })
+}
+
 fn transport(scope: &ProjectScope, vm_name: &str) -> Result<TartGuestTransport> {
     TartGuestTransport::new(cfg_tart(scope)?, vm_name)
 }
