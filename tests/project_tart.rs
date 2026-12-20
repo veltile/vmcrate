@@ -537,30 +537,39 @@ fn apply_creates_runs_observes_and_stops_an_isolated_machine() {
     assert!(wait_gone(&p.holder()), "the network holder outlived its VM");
     assert_eq!(p.listed(&vm).as_deref(), Some("stopped"));
     assert_stopped_row(&p);
-    assert_eq!(stdout(&p.run(&["plan"], &[])), "web\tstart\n");
+    assert_eq!(stdout(&p.run(&["plan"], &[])), "web\tresume-blocked\n");
 
-    // Start again: a new attempt and process, the same machine and generation.
+    // A parked name does not prove identity. Preflight the *whole* project:
+    // even an earlier fresh machine must not be cloned on this attempt.
+    let manifest = fs::read_to_string(&p.file).unwrap();
+    fs::write(&p.file, format!("{manifest}{}", machine("alpha", ""))).unwrap();
+    let registry = fs::read(p.home.join("project.json")).unwrap();
+    let runtime = fs::read(p.slot("web").join("runtime.json")).unwrap();
+    let calls = p.calls().len();
     let out = p.run(&["apply"], &[]);
-    assert_success(&out, "apply after stop");
-    assert_eq!(stdout(&out), "web\trunning\n");
-    let second = p.record("web");
-    assert_eq!(second["GENERATION"], record["GENERATION"]);
-    assert_ne!(second["ATTEMPT_ID"], record["ATTEMPT_ID"]);
-    let second_pid: u32 = second["PID"].parse().unwrap();
-    assert!(alive(second_pid));
-
-    // `--force` is a power cut: the agent is not asked again.
-    let out = p.run(&["stop", "--force"], &[]);
-    assert_success(&out, "forced stop");
-    assert_eq!(stdout(&out), "web\tstopped\n");
-    assert_eq!(
-        p.has_calls_starting_with(&format!("guest[{vm}] {POWEROFF}")),
-        1
+    assert_eq!(code(&out), Some(3), "{}", out_str(&out));
+    assert!(stdout(&out).is_empty());
+    assert!(
+        stderr(&out).contains("cannot verify the identity"),
+        "{}",
+        stderr(&out)
     );
-    assert!(wait_dead(second_pid));
-    assert!(wait_gone(&p.holder()));
+    assert_eq!(fs::read(p.home.join("project.json")).unwrap(), registry);
+    assert_eq!(
+        fs::read(p.slot("web").join("runtime.json")).unwrap(),
+        runtime
+    );
+    assert_eq!(p.record("web"), record);
     assert_eq!(p.listed(&vm).as_deref(), Some("stopped"));
-    assert_stopped_row(&p);
+    assert_eq!(p.listed(&p.vm("alpha")), None);
+    assert!(
+        p.calls()[calls..]
+            .iter()
+            .all(|call| call.starts_with("list ") || call == "--version"),
+        "{:?}",
+        &p.calls()[calls..]
+    );
+    fs::write(&p.file, manifest).unwrap();
 
     let calls_before = p.calls().len();
     for options in [vec!["destroy"], vec!["destroy", "--confirm"]] {
@@ -601,7 +610,13 @@ fn an_explicit_network_grant_launches_on_the_shared_nat_without_a_holder() {
     assert_eq!(p.record("web")["NETWORK"], "allow");
     assert!(!p.slot("web").join("holder.conf").exists());
     assert!(!running(&p.holder()));
-    assert_success(&p.run(&["stop"], &[]), "stop");
+    let pid: u32 = p.record("web")["PID"].parse().unwrap();
+    assert_success(&p.run(&["stop", "--force"], &[]), "forced stop");
+    assert!(wait_dead(pid));
+    assert_eq!(
+        p.has_calls_starting_with(&format!("guest[{vm}] {POWEROFF}")),
+        0
+    );
     let out = p.run(&["destroy", "--confirm"], &[]);
     assert_eq!(code(&out), Some(3), "{}", out_str(&out));
     assert_eq!(p.phase("web"), "stopped");
@@ -945,14 +960,21 @@ fn a_vm_that_fails_to_start_is_a_provider_failure_until_stop_records_it() {
     assert_eq!(stdout(&out), "web\tstopped\n");
     assert_stopped_row(&p);
 
-    // … and the existing VM is started, never cloned again.
+    // … but a local stopped journal is not a stable provider identity.
     fs::remove_file(p.env.tmp.join("fake/run-refuses")).unwrap();
+    let registry = fs::read(p.home.join("project.json")).unwrap();
     let out = p.run(&["apply"], &[]);
-    assert_success(&out, "apply after a recorded stop");
-    assert_eq!(stdout(&out), "web\trunning\n");
+    assert_eq!(code(&out), Some(3), "{}", out_str(&out));
+    assert!(stdout(&out).is_empty());
+    assert!(
+        stderr(&out).contains("cannot verify the identity"),
+        "{}",
+        stderr(&out)
+    );
     assert_eq!(p.has_calls_starting_with("clone "), 1);
-    assert_eq!(p.phase("web"), "ready");
-    assert_eq!(p.listed(&vm).as_deref(), Some("running"));
+    assert_eq!(fs::read(p.home.join("project.json")).unwrap(), registry);
+    assert_eq!(p.phase("web"), "stopped");
+    assert_eq!(p.listed(&vm).as_deref(), Some("stopped"));
 }
 
 /// The VM dies after its identity was published while Tart keeps listing it

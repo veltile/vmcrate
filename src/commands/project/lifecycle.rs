@@ -752,6 +752,42 @@ fn order_of(document: &ProjectDocument) -> Result<Vec<String>> {
         .collect())
 }
 
+fn changed_machine_spec(name: &str, run: &MachineRun) -> anyhow::Error {
+    if tart::is_tart(run) {
+        invalid(format!(
+            "'{name}' has a changed machine specification; preserve the original Tart record and disk; Apply will not replace them"
+        ))
+    } else {
+        invalid(format!(
+            "'{name}' has a changed machine specification; stop and destroy before replacing it"
+        ))
+    }
+}
+
+fn removed_machine_spec(name: &str, run: &MachineRun) -> anyhow::Error {
+    if tart::is_tart(run) {
+        invalid(format!(
+            "removing '{name}' would replace the existing Tart project scope; preserve the project record and disk"
+        ))
+    } else {
+        invalid(format!(
+            "removing '{name}' requires explicit project stop and destroy"
+        ))
+    }
+}
+
+/// Unlike a held process, a parked VM in Tart's shared registry is only
+/// addressed by name. Neither a local project record nor a successful stop
+/// gives the controller a stable identity for that persistent provider object.
+fn unverified_tart_resume(name: &str) -> anyhow::Error {
+    exit::error(
+        Failure::Unsupported,
+        format!(
+            "{name}: apply cannot verify the identity of the parked Tart VM; no resume is attempted"
+        ),
+    )
+}
+
 /// Verify every runtime the project needs, before the first effect. Each
 /// profile checks only what its own driver requires; a mixed project checks
 /// both, and neither is contacted when no machine uses it.
@@ -813,9 +849,9 @@ fn plan(
     // Re-observe after earlier checks (and, on apply, under the project
     // lock). This check never replaces the runtime provider lock.
     preflight_purge_markers(scope, desired)?;
-    for name in current.machines.keys() {
+    for (name, run) in &current.machines {
         if !desired.contains_key(name) {
-            bail!("removing '{name}' requires explicit project stop and destroy");
+            return Err(removed_machine_spec(name, run));
         }
     }
     let mut actions = Vec::new();
@@ -859,9 +895,7 @@ fn plan(
                 let mut previous = run.desired.clone();
                 previous.exec = spec.exec;
                 if &previous != spec {
-                    bail!(
-                        "'{name}' has a changed machine specification; stop and destroy before replacing it"
-                    );
+                    return Err(changed_machine_spec(name, run));
                 }
                 // The machine already has a record, so a failed observation
                 // leaves the outcome of its earlier effects unknown: that
@@ -883,18 +917,16 @@ fn plan(
                         Action::Create
                     }
                     (Phase::Prepared | Phase::CreatePending | Phase::Stopped, Some("stopped")) => {
-                        Action::Start
+                        return Err(unverified_tart_resume(name));
                     }
                     (Phase::Starting | Phase::Stopping, Some("stopped")) => bail!(
                         "'{name}': reconciliation_required: an interrupted {:?} left the VM stopped without a recorded receipt; run `project stop` to record it",
                         run.phase
                     ),
-                    // Kernel and provider agree the VM is gone (removed
-                    // outside vmcrate): applying over it would guess. The
-                    // surface reconciles it instead — stop records Stopped,
-                    // destroy retires the record, apply starts afresh.
+                    // Agreeing that no VM is listed is not an authorization
+                    // to retire its durable record or recreate in its place.
                     (_, Some("unlisted")) => bail!(
-                        "'{name}': Tart no longer lists its VM (it was removed outside vmcrate); run `project stop` to record it, then `project destroy --confirm` and `apply` to create it afresh"
+                        "'{name}': Tart no longer lists its VM (it was removed outside vmcrate); preserve the project record and any disk; Apply will not replace it"
                     ),
                     _ => bail!(
                         "'{name}' has unconfirmed state ({:?}); inspect project status",
@@ -906,9 +938,7 @@ fn plan(
                 let mut previous = run.desired.clone();
                 previous.exec = spec.exec;
                 if &previous != spec {
-                    bail!(
-                        "'{name}' has a changed machine specification; stop and destroy before replacing it"
-                    );
+                    return Err(changed_machine_spec(name, run));
                 }
                 // Same as the Tart arm: the recorded machine's state could
                 // not be confirmed, so the outcome of its earlier effects
@@ -1723,30 +1753,27 @@ fn apply_tart_one(
         scope.save(current)?;
         return Ok(action.label());
     }
-    let creating = matches!(action, Action::Create);
-    if creating {
-        current.machines.insert(
-            name.to_owned(),
-            MachineRun {
-                desired: spec.clone(),
-                generation: generation()?,
-                attempt_id: attempt_id()?,
-                disk_id: None,
-                operation: Some("create".into()),
-                phase: Phase::CreatePending,
-                launch_events: crate::metrics::LaunchEvents::default(),
-            },
-        );
-        scope.save(current)?;
-        let run = &current.machines[name];
-        tart::create(scope, name, run)?;
+    if !matches!(action, Action::Create) {
+        // A future planner must never route a by-name resume to the launch
+        // path. Only a fresh clone admitted during this operation may start.
+        return Err(unverified_tart_resume(name));
     }
+    current.machines.insert(
+        name.to_owned(),
+        MachineRun {
+            desired: spec.clone(),
+            generation: generation()?,
+            attempt_id: attempt_id()?,
+            disk_id: None,
+            operation: Some("create".into()),
+            phase: Phase::CreatePending,
+            launch_events: crate::metrics::LaunchEvents::default(),
+        },
+    );
+    scope.save(current)?;
+    let run = &current.machines[name];
+    tart::create(scope, name, run)?;
     let run = current.machines.get_mut(name).unwrap();
-    if !creating {
-        run.attempt_id = attempt_id()?;
-    }
-    run.desired.exec = spec.exec;
-    run.operation = Some(if creating { "create" } else { "start" }.into());
     run.launch_events = crate::metrics::LaunchEvents {
         admitted_ms: event_time_ms(),
         image_verified_ms: event_time_ms(),
@@ -3433,18 +3460,17 @@ pub(crate) fn project_plan(parent: &Ctx, manifest: &Path) -> Result<ProjectPlan>
 /// retained history cannot be read without observing the machine, so apply
 /// decides (keep, recover, start, or refuse with `reconciliation_required`).
 /// `finish-destroy`: an interrupted destroy is completed by `project
-/// destroy`; apply refuses until then.
+/// destroy`; apply refuses until then. `resume-blocked`: a parked Tart name
+/// cannot identify a persistent VM object in the shared provider registry.
 fn static_plan(scope: &ProjectScope) -> Result<ProjectPlan> {
     let snapshot = manifest_snapshot(scope)?;
     let root = scope.manifest.parent().context("manifest has no parent")?;
     let desired = desired_of(&snapshot.document, root)?;
     verify_images(&desired)?;
     let current = scope.read()?;
-    for name in current.machines.keys() {
+    for (name, run) in &current.machines {
         if !desired.contains_key(name) {
-            return Err(invalid(format!(
-                "removing '{name}' requires explicit project stop and destroy"
-            )));
+            return Err(removed_machine_spec(name, run));
         }
     }
     let profiles: BTreeMap<String, Profile> = desired
@@ -3485,9 +3511,7 @@ fn static_plan(scope: &ProjectScope) -> Result<ProjectPlan> {
             let mut previous = run.desired.clone();
             previous.exec = machine.exec;
             if &previous != machine {
-                return Err(invalid(format!(
-                    "'{name}' has a changed machine specification; stop and destroy before replacing it"
-                )));
+                return Err(changed_machine_spec(&name, run));
             }
         }
         let (action, runtime_evidence) = match run.map(|run| run.phase) {
@@ -3519,6 +3543,12 @@ fn static_plan(scope: &ProjectScope) -> Result<ProjectPlan> {
                     // this owner from history that must be preserved.
                     crate::backends::micro::CreateHistory::NeedsRuntimeEvidence => ("verify", true),
                 }
+            }
+            Some(Phase::Stopped) if tart::is_tart_backend(machine) => ("resume-blocked", false),
+            Some(Phase::Prepared | Phase::CreatePending | Phase::ResumePending)
+                if tart::is_tart_backend(machine) =>
+            {
+                ("verify", true)
             }
             Some(
                 Phase::Prepared | Phase::CreatePending | Phase::ResumePending | Phase::Stopped,

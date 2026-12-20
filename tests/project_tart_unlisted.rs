@@ -24,7 +24,7 @@ use std::{
 const IMAGE: &str = "ghcr.io/cirruslabs/ubuntu";
 const DIGEST: &str = "sha256:9e9d4076e5a9e2ff3d3d63a7bd11556ba07a2d79b8ba2e8c8a2d7a4adef3e5ba";
 const USER_VM: &str = "sandbox-dev";
-const APPLY_WAY_FORWARD: &str = "Tart no longer lists its VM (it was removed outside vmcrate); run `project stop` to record it, then `project destroy --confirm` and `apply` to create it afresh";
+const APPLY_WAY_FORWARD: &str = "Tart no longer lists its VM (it was removed outside vmcrate); preserve the project record and any disk; Apply will not replace it";
 
 fn stdout(out: &Output) -> String {
     String::from_utf8_lossy(&out.stdout).into_owned()

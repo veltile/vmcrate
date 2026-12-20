@@ -69,16 +69,13 @@ obtain one, so `vmcrate project stop`, `stop --force`, `project apply`
 (exit 1 with `reconciliation_required`) and `project destroy --confirm`
 all refuse, and nothing is deleted or guessed.
 
-- Tart machines (`full/tart`) are reconciled by the product in every
-  interrupted state, including a VM that was removed outside vmcrate: the
-  status reports the machine `unlisted`, `vmcrate project stop` records
-  `Stopped` (no provider stop is needed and none is spent),
-  `project destroy --confirm` retires the record, and the next `apply`
-  creates the machine afresh. No receipt is involved and no state
-  directory is ever removed by hand.
-- micro machines (`micro/micro`) are the case this procedure exists for:
-  no surface command can confirm the attempt, so the state directory must
-  be forgotten by hand.
+- For a Tart machine (`full/tart`), an unlisted provider name does not authorize
+  replacing the project record. A listed, parked VM also cannot be identified by
+  its name and power state alone: CLI and dashboard Apply refuse the resume.
+  Preserve the record and any disk. Do not apply the microVM-only state removal
+  procedure below to Tart.
+- For micro machines (`micro/micro`), no surface command can confirm an attempt
+  the runtime never recorded. The following procedure is only for this case.
 
 ### The way out — forget the project's state directory
 
