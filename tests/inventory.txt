@@ -5,7 +5,7 @@
 #
 # macos-aarch64 counts are REAL: full `cargo test --workspace --locked
 # --all-targets --no-fail-fast` on darwin-arm64 (cargo 1.100.1, 2026-12-20),
-# 17 targets, 299 passed, exit 0. This crate has no doc-tests (cargo printed
+# 17 targets, 300 passed, exit 0. This crate has no doc-tests (cargo printed
 # no `Doc-tests` block).
 #
 # linux-x86_64 minimums are DERIVED from the `#![cfg(...)]`/`#[cfg(...)]`
@@ -13,7 +13,7 @@
 # notes say which counts are derived. For files whose only gates are
 # `#![cfg(unix)]` or none, the linux-x86_64 set compiles identically to
 # macos-aarch64, so the untagged minimum equals the macos-aarch64 count.
-lib:vmcrate 198                            # real 198 on macos-aarch64 (was 200: the dead config layer took normalize_name_and_prefix, the dead host-gate wrapper took hyperv_host_gate_unsupported_off_windows); derived: same on linux-x86_64 (no target_os/target_arch-gated unit tests under src/)
+lib:vmcrate 199                            # real 199 on macos-aarch64 (was 200: the dead config layer took normalize_name_and_prefix, the dead host-gate wrapper took hyperv_host_gate_unsupported_off_windows; the project scope owner-formula pin brought it back to 199); derived: same on linux-x86_64 (no target_os/target_arch-gated unit tests under src/)
 bin:vmcrate 0 none                         # thin binary over the lib, no #[cfg(test)] code: 0 unit tests by design; tagged `none` so it is registered but never required
 test:cli 2                                 # real 2 on macos-aarch64; derived: same on linux-x86_64 (#![cfg(unix)] only)
 test:guest_transport 4                     # real 4 on macos-aarch64; derived: same on linux-x86_64 (#![cfg(unix)] only)

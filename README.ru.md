@@ -217,6 +217,9 @@ vmcrate project exec -f bewray.yaml sandbox -- /path/to/program
 манифеста `profile`, `ttl` и `disk_gb` этим релизом отклоняются, как и `routes`
 (ни один рантайм их не обслуживает) и любые разрешения `policy.transfer`/`policy.tty`.
 
+Неудавшийся старт бывает двух видов, и выход из них разный; документ о
+восстановлении различает их по выводу status: [docs/recovery.md](docs/recovery.md).
+
 ## Модель безопасности
 
 - Запрещено по умолчанию: машина без явного `policy.exec: { mode: allow }` недоступна
