@@ -125,13 +125,23 @@ pub(crate) fn clone_with_digest(
     clone_record(cfg, image, name, expected_digest)
 }
 
-/// Per-VM state root under the vmcrate state dir (the vmicro socket layout
-/// nests the control socket inside this directory, see [`SOCKET_NAME`]).
+/// Per-VM state root under the vmcrate state dir, shared with vmicro:
+/// [`vmicro_command`] exports it as `VMICRO_STATE_DIR`, so `<root>/<vm>/`
+/// holds vmcrate's registry marker ([`INSTANCE_FILE`]) next to the runtime's
+/// own files (see [`instance_dir`]). `<state>/micro` for a standalone VM,
+/// `<state>/p/<owner>/micro` for a project machine (`ProjectScope::open`).
 const REGISTRY_ROOT: &str = "micro";
-/// The registry marker inside a per-VM dir (`clone` writes it).
+/// The registry marker inside a per-VM dir, written by `clone_record` and
+/// the project spawn path: a 0600 `KEY=value` conf with `IMAGE`,
+/// `IMAGE_DIGEST`, `BINARY`, `CPU`, `MEMORY_MB` and — for a project
+/// machine — `PROJECT_INTENT`, `ATTEMPT_ID`, `EXPECTED_DISK_ID`,
+/// `OWNER_RUN_ID`, `DELEGATION` (`set_delegation`) and `PID`
+/// (`run_detached`).
 const INSTANCE_FILE: &str = "instance.conf";
-/// The control socket handed to vmicro through the spawn spec (the contract
-/// socket layout: `…/micro/<vm-id>/rpc.sock`).
+/// The per-VM control socket vmcrate passes as the spawn spec's
+/// `vsock_socket`, so it lands inside the per-VM dir vmcrate already
+/// manages: `<root>/<vm>/rpc.sock` (docs/micro/contract.md, "Socket
+/// layout"; `run_detached` builds the path).
 #[cfg(unix)]
 const SOCKET_NAME: &str = "rpc.sock";
 
@@ -152,12 +162,18 @@ const SPAWN_EXIT_PATIENCE: Duration = Duration::from_secs(2);
 #[cfg(unix)]
 const SPAWN_POLL: Duration = Duration::from_millis(50);
 
-/// `$STATE_DIR/micro` — the per-VM registry root.
+/// `$STATE_DIR/micro` — the shared vmcrate/vmicro per-VM root.
 fn instance_root(cfg: &Config) -> PathBuf {
     cfg.state_dir.join(REGISTRY_ROOT)
 }
 
-/// `$STATE_DIR/micro/<vm>` — one instance dir (marker + control socket).
+/// `$STATE_DIR/micro/<vm>` — one instance dir: vmcrate's `instance.conf`
+/// (see [`INSTANCE_FILE`]) beside the files vmicro writes there — its
+/// registry record `instance.json`, the [`SOCKET_NAME`] control socket, the
+/// default `overlay.img` and the created disk's `disk.json` identity
+/// (docs/micro/contract.md; `require_project_disk` and the project start
+/// path read the last two). The run log is not here: it is
+/// `<state>/logs/<vm>.log` (`State::log_file`).
 fn instance_dir(cfg: &Config, name: &str) -> PathBuf {
     instance_root(cfg).join(name)
 }
