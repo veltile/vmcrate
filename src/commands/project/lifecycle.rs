@@ -671,8 +671,26 @@ fn invalid(message: String) -> anyhow::Error {
     .into()
 }
 
-fn load_document(scope: &ProjectScope) -> Result<ProjectDocument> {
-    crate::project::load(&scope.manifest).map_err(|error| match error {
+/// One parsed manifest plus the fingerprint over its exact bytes. Every
+/// derivation of a command works on this single snapshot, so an editor
+/// autosave between two reads can no longer split the composition, the
+/// start order and the plan fingerprint across different file contents
+/// (the previous code read the manifest three to four times per command,
+/// panicked on an index into a stale map, or mismatched its own hash).
+struct ManifestSnapshot {
+    document: ProjectDocument,
+    fingerprint: String,
+}
+
+/// Read the manifest exactly once, parse the exact bytes (`String`, not a
+/// lossy conversion — an invalid-UTF-8 file is a refused project), and hash
+/// those same bytes. Read-only: this touches one file and nothing else.
+fn manifest_snapshot(scope: &ProjectScope) -> Result<ManifestSnapshot> {
+    let bytes = fs::read(&scope.manifest)?;
+    let fingerprint = format!("sha256:{:x}", Sha256::digest(&bytes));
+    let text = String::from_utf8(bytes)
+        .map_err(|error| invalid(format!("invalid project YAML: {error}")))?;
+    let document = crate::project::load_str(&text).map_err(|error| match error {
         crate::project::LoadError::Invalid(violations) => {
             let issues = violations
                 .into_iter()
@@ -685,13 +703,17 @@ fn load_document(scope: &ProjectScope) -> Result<ProjectDocument> {
             invalid(format!("invalid project YAML: {message}"))
         }
         crate::project::LoadError::Io(error) => error.into(),
+    })?;
+    Ok(ManifestSnapshot {
+        document,
+        fingerprint,
     })
 }
 
-fn desired(scope: &ProjectScope) -> Result<BTreeMap<String, DesiredMachine>> {
+fn desired_of(document: &ProjectDocument, root: &Path) -> Result<BTreeMap<String, DesiredMachine>> {
     let ProjectDocument {
         machines, routes, ..
-    } = load_document(scope)?;
+    } = document;
     if !routes.is_empty() {
         return exit::fail(
             Failure::Unsupported,
@@ -701,8 +723,8 @@ fn desired(scope: &ProjectScope) -> Result<BTreeMap<String, DesiredMachine>> {
             ),
         );
     }
-    let root = scope.manifest.parent().context("manifest has no parent")?;
     let desired: BTreeMap<_, _> = machines
+        .clone()
         .into_iter()
         .map(|spec| decide_machine(root, spec))
         .collect::<Result<_>>()?;
@@ -717,8 +739,7 @@ fn desired(scope: &ProjectScope) -> Result<BTreeMap<String, DesiredMachine>> {
 /// The manifest's machines in start order: every machine follows all of its
 /// `dependsOn` entries; independent machines start in name order (the
 /// registry order), so the result is deterministic for every document.
-fn dependency_order(scope: &ProjectScope) -> Result<Vec<String>> {
-    let document = load_document(scope)?;
+fn order_of(document: &ProjectDocument) -> Result<Vec<String>> {
     let order = crate::project::start_order(&document.machines)
         .context("the project has a dependency cycle")?;
     Ok(order
@@ -783,6 +804,7 @@ fn plan(
     scope: &ProjectScope,
     current: &ProjectState,
     desired: &BTreeMap<String, DesiredMachine>,
+    order: &[String],
 ) -> Result<Vec<(String, Action)>> {
     // Re-observe after earlier checks (and, on apply, under the project
     // lock). This check never replaces the runtime provider lock.
@@ -793,28 +815,40 @@ fn plan(
         }
     }
     let mut actions = Vec::new();
-    for name in dependency_order(scope)? {
-        let spec = &desired[&name];
+    for name in order {
+        // Defense in depth: `order` and `desired` derive from the SAME
+        // manifest snapshot (one `manifest_snapshot` read per command), and
+        // `order_of` maps `start_order` indices back onto that document's
+        // own machines, so every name in the start order is a machine of
+        // this map. The lookup below is therefore unreachable while that
+        // holds — it exists so a future second manifest read becomes a
+        // typed refusal instead of the stale-snapshot panic the review
+        // found (`&desired[&name]` on a newer machine).
+        let spec = desired.get(name).ok_or_else(|| {
+            invalid(format!(
+                "{name}: plan snapshot is inconsistent: the start order names a machine this snapshot does not define"
+            ))
+        })?;
         let socket = scope
             .ctx
             .state
             .dir
             .join("micro")
-            .join(&name)
+            .join(name)
             .join("rpc.sock");
         if !tart::is_tart_backend(spec) && socket.as_os_str().as_encoded_bytes().len() >= 104 {
             bail!("'{name}': project socket path is too long; choose a shorter VMCRATE_STATE_DIR");
         }
-        let action = match current.machines.get(&name) {
+        let action = match current.machines.get(name) {
             None if tart::is_tart_backend(spec) => {
-                tart::admit_create(scope, &name, spec)?;
+                tart::admit_create(scope, name, spec)?;
                 Action::Create
             }
             None => {
-                if !api::project_slot_vacant(&scope.ctx.cfg, &name)? {
+                if !api::project_slot_vacant(&scope.ctx.cfg, name)? {
                     bail!("'{name}' has unowned runtime state; refusing adoption");
                 }
-                api::require_project_create_history_absent(&scope.ctx.cfg, &name, &scope.owner)?;
+                api::require_project_create_history_absent(&scope.ctx.cfg, name, &scope.owner)?;
                 Action::Create
             }
             Some(run) if tart::is_tart(run) => {
@@ -830,7 +864,7 @@ fn plan(
                 // error is Uncertain, never a pre-effect Invalid. A
                 // successful observation apply cannot act on keeps its
                 // refusal in the match below.
-                let observed = tart::observe(scope, &name, run)
+                let observed = tart::observe(scope, name, run)
                     .kind_with(Failure::Uncertain, || {
                         format!("{name}: apply could not observe the recorded machine")
                     })?;
@@ -841,7 +875,7 @@ fn plan(
                     (Phase::Ready, Some("running")) => Action::Keep,
                     (Phase::Starting, Some("running")) => Action::Recover,
                     (Phase::Prepared | Phase::CreatePending, None) => {
-                        tart::admit_create(scope, &name, spec)?;
+                        tart::admit_create(scope, name, spec)?;
                         Action::Create
                     }
                     (Phase::Prepared | Phase::CreatePending | Phase::Stopped, Some("stopped")) => {
@@ -876,11 +910,9 @@ fn plan(
                 // not be confirmed, so the outcome of its earlier effects
                 // is unknown (exit 6), while the refusals on a successful
                 // observation below stay Invalid.
-                let observed = scope
-                    .observe(&name, run)
-                    .kind_with(Failure::Uncertain, || {
-                        format!("{name}: apply could not observe the recorded machine")
-                    })?;
+                let observed = scope.observe(name, run).kind_with(Failure::Uncertain, || {
+                    format!("{name}: apply could not observe the recorded machine")
+                })?;
                 match (run.phase, observed.as_deref()) {
                     (Phase::Stopping, None) => {
                         bail!("'{name}' has no matching stop receipt; refusing resume")
@@ -1052,13 +1084,16 @@ fn read_created_disk_id(disk_path: &Path, name: &str) -> Result<String> {
 }
 
 fn apply(scope: &ProjectScope) -> Result<i32> {
-    let desired = desired(scope)?;
+    let snapshot = manifest_snapshot(scope)?;
+    let root = scope.manifest.parent().context("manifest has no parent")?;
+    let desired = desired_of(&snapshot.document, root)?;
     preflight_purge_markers(scope, &desired)?;
     verify_runtimes(scope, &desired)?;
     verify_images(&desired)?;
     let _guard = scope.lock()?;
     let mut current = scope.read()?;
-    let actions = plan(scope, &current, &desired)?;
+    let order = order_of(&snapshot.document)?;
+    let actions = plan(scope, &current, &desired, &order)?;
     apply_actions(scope, &mut current, &desired, actions)
 }
 
@@ -1075,7 +1110,16 @@ fn apply_actions(
     let total = actions.len();
     let mut completed = 0usize;
     for (index, (name, action)) in actions.into_iter().enumerate() {
-        let spec = &desired[&name];
+        // Defense in depth: the actions come from `plan`, which walked the
+        // start order of the same manifest snapshot `desired` derives from,
+        // so every action name is a machine of this map and the lookup is
+        // unreachable. It keeps a future second manifest read a typed
+        // refusal instead of a stale-snapshot panic.
+        let spec = desired.get(&name).ok_or_else(|| {
+            invalid(format!(
+                "{name}: plan snapshot is inconsistent: the start order names a machine this snapshot does not define"
+            ))
+        })?;
         match apply_one(scope, current, &name, action, spec) {
             Ok(label) => {
                 out::line(format!("{name}\t{label}"))?;
@@ -1892,7 +1936,13 @@ fn exec_admitted(
     let run = ready_machine(scope, &current, machine)?;
     // The last admitted rules are authoritative until the manifest is
     // applied; changed/un-applied documents cannot grant rights.
-    if !run.desired.exec || !desired(scope)?.get(machine).is_some_and(|s| s.exec) {
+    let snapshot = manifest_snapshot(scope)?;
+    let root = scope.manifest.parent().context("manifest has no parent")?;
+    if !run.desired.exec
+        || !desired_of(&snapshot.document, root)?
+            .get(machine)
+            .is_some_and(|s| s.exec)
+    {
         return exit::fail(
             Failure::Denied,
             format!("exec denied by project policy for '{machine}'"),
@@ -2169,7 +2219,9 @@ struct StaticPlan {
 /// `finish-destroy`: an interrupted destroy is completed by `project
 /// destroy`; apply refuses until then.
 fn static_plan(scope: &ProjectScope) -> Result<StaticPlan> {
-    let desired = desired(scope)?;
+    let snapshot = manifest_snapshot(scope)?;
+    let root = scope.manifest.parent().context("manifest has no parent")?;
+    let desired = desired_of(&snapshot.document, root)?;
     verify_images(&desired)?;
     let current = scope.read()?;
     for name in current.machines.keys() {
@@ -2204,8 +2256,14 @@ fn static_plan(scope: &ProjectScope) -> Result<StaticPlan> {
     preflight_purge_markers(scope, &desired)?;
     let mut rows = Vec::new();
     let mut needs_runtime = false;
-    for name in dependency_order(scope)? {
-        let machine = &desired[&name];
+    for name in order_of(&snapshot.document)? {
+        // Defense in depth: the order and `desired` derive from the same
+        // snapshot, so this lookup is unreachable (see `plan`).
+        let machine = desired.get(&name).ok_or_else(|| {
+            invalid(format!(
+                "{name}: plan snapshot is inconsistent: the start order names a machine this snapshot does not define"
+            ))
+        })?;
         let run = current.machines.get(&name);
         if let Some(run) = run {
             let mut previous = run.desired.clone();
@@ -2260,7 +2318,7 @@ fn static_plan(scope: &ProjectScope) -> Result<StaticPlan> {
         });
     }
     Ok(StaticPlan {
-        fingerprint: format!("sha256:{:x}", Sha256::digest(fs::read(&scope.manifest)?)),
+        fingerprint: snapshot.fingerprint,
         profiles,
         profile_labels,
         rows,
@@ -2609,5 +2667,157 @@ mod scope_owner_tests {
             .join("p")
             .join(format!("p{}", &owner[1..25]));
         assert_eq!(scope.ctx.cfg.state_dir, expected);
+    }
+}
+
+#[cfg(test)]
+mod manifest_snapshot_tests {
+    use super::*;
+    use crate::application::exit::exit_code;
+
+    /// A parent context whose state root is a scratch directory, the same
+    /// shape `scope_owner_tests` uses.
+    fn parent_ctx(fixture: &crate::testutil::TempDir) -> Ctx {
+        let cfg = crate::config::Config {
+            tart_bin: "tart".to_owned(),
+            micro_bin: "vmicro".to_owned(),
+            hyperv_powershell: String::new(),
+            hyperv_vmconnect: String::new(),
+            backend: BackendKind::Micro,
+            locale: crate::i18n::Locale::En,
+            default_cpu: "1".to_owned(),
+            default_memory_mb: "512".to_owned(),
+            state_dir: fixture.join("state"),
+        };
+        Ctx {
+            state: State::new(cfg.state_dir.clone()),
+            cfg,
+        }
+    }
+
+    fn scope_for(parent: &Ctx, manifest: &Path) -> ProjectScope {
+        ProjectScope::open(parent, manifest).unwrap()
+    }
+
+    fn manifest_text(machine: &str, digest: &str) -> String {
+        format!(
+            "apiVersion: veltile.dev/v1alpha1\nkind: Project\nmachines:\n  - name: {machine}\n    mode: micro\n    driver: micro\n    image: ./image\n    imageDigest: {digest}\n"
+        )
+    }
+
+    fn write_image_bundle(fixture: &crate::testutil::TempDir) {
+        let bundle = fixture.join("image");
+        fs::create_dir_all(&bundle).unwrap();
+        fs::write(bundle.join("vmlinux"), b"kernel").unwrap();
+        fs::write(bundle.join("rootfs.ext4"), b"disk").unwrap();
+    }
+
+    #[test]
+    fn manifest_snapshot_fingerprint_is_sha256_over_the_exact_bytes() {
+        let fixture = crate::testutil::TempDir::new(&std::env::temp_dir(), "snapshot-fingerprint");
+        write_image_bundle(&fixture);
+        let manifest = fixture.join("bewray.yaml");
+        fs::write(
+            &manifest,
+            manifest_text(
+                "dev",
+                "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+            ),
+        )
+        .unwrap();
+        let parent = parent_ctx(&fixture);
+        let scope = scope_for(&parent, &manifest);
+        let snapshot = manifest_snapshot(&scope).unwrap();
+        let bytes = fs::read(&manifest).unwrap();
+        assert_eq!(
+            snapshot.fingerprint,
+            format!("sha256:{:x}", Sha256::digest(&bytes))
+        );
+    }
+
+    /// The regression the review demands: the machines, the start order and
+    /// the fingerprint all come from ONE snapshot, so overwriting the file
+    /// between derivations cannot change any of them.
+    #[test]
+    fn one_snapshot_survives_a_manifest_overwrite_between_derivations() {
+        let fixture = crate::testutil::TempDir::new(&std::env::temp_dir(), "snapshot-one-read");
+        write_image_bundle(&fixture);
+        let manifest = fixture.join("bewray.yaml");
+        let original = manifest_text(
+            "dev",
+            "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        );
+        fs::write(&manifest, &original).unwrap();
+        let parent = parent_ctx(&fixture);
+        let scope = scope_for(&parent, &manifest);
+
+        let snapshot = manifest_snapshot(&scope).unwrap();
+        let root = scope.manifest.parent().unwrap();
+        let before_desired = desired_of(&snapshot.document, root).unwrap();
+        let before_order = order_of(&snapshot.document).unwrap();
+
+        // The editor autosave: a different, valid project replaces the file
+        // on disk AFTER the snapshot was taken.
+        fs::write(
+            &manifest,
+            manifest_text(
+                "other",
+                "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            ),
+        )
+        .unwrap();
+
+        // Deriving again from the SAME snapshot must not see any of it.
+        let after_desired = desired_of(&snapshot.document, root).unwrap();
+        let after_order = order_of(&snapshot.document).unwrap();
+        assert_eq!(before_desired, after_desired);
+        assert_eq!(before_order, after_order);
+        assert_eq!(before_desired.keys().collect::<Vec<_>>(), ["dev"]);
+        assert_eq!(after_order, ["dev"]);
+        let original_bytes = original.as_bytes();
+        assert_eq!(
+            snapshot.fingerprint,
+            format!("sha256:{:x}", Sha256::digest(original_bytes))
+        );
+        // And the file on disk really did change: the snapshot is not a
+        // re-read in disguise.
+        let current = manifest_snapshot(&scope).unwrap();
+        assert_ne!(current.fingerprint, snapshot.fingerprint);
+        assert!(current.document.machines.iter().all(|m| m.name == "other"));
+    }
+
+    /// With one snapshot the typed lookup below is unreachable; this pins
+    /// that a name outside the snapshot is a refusal (exit 1) naming the
+    /// machine and the inconsistency — never a stale-map panic.
+    #[test]
+    fn a_name_outside_the_snapshot_is_a_typed_refusal_not_a_panic() {
+        let fixture = crate::testutil::TempDir::new(&std::env::temp_dir(), "snapshot-refusal");
+        write_image_bundle(&fixture);
+        let manifest = fixture.join("bewray.yaml");
+        fs::write(
+            &manifest,
+            manifest_text(
+                "dev",
+                "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            ),
+        )
+        .unwrap();
+        let parent = parent_ctx(&fixture);
+        let scope = scope_for(&parent, &manifest);
+        let mut current = scope.read().unwrap();
+        let desired = BTreeMap::new();
+        let error = apply_actions(
+            &scope,
+            &mut current,
+            &desired,
+            vec![("ghost".to_owned(), Action::Start)],
+        )
+        .unwrap_err();
+        assert_eq!(exit_code(&error), Failure::Invalid.code());
+        assert!(
+            error.to_string().contains("ghost")
+                && error.to_string().contains("plan snapshot is inconsistent"),
+            "{error}"
+        );
     }
 }
