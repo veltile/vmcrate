@@ -185,11 +185,16 @@ impl RowsLane {
     }
 }
 
-type MetricsUpdate = (Ticket, MetricsOutcome);
+struct MetricsRequest {
+    ticket: Ticket,
+    machine: MachineKey,
+    generation: String,
+    attempt: String,
+}
 
 struct ActiveMetrics {
     ticket: Ticket,
-    receiver: mpsc::Receiver<MetricsUpdate>,
+    receiver: mpsc::Receiver<MetricsOutcome>,
     cancel: Arc<AtomicBool>,
 }
 
@@ -200,26 +205,25 @@ struct ActiveMetrics {
 #[derive(Default)]
 struct MetricsLane {
     active: Option<ActiveMetrics>,
+    pending: Option<MetricsRequest>,
 }
 
 impl MetricsLane {
-    /// Cancel any current fetch and forget it (the lane is off or the
-    /// selection is not verifiable).
-    fn stop(&mut self, view: &mut View) {
+    fn cancel_active(&self) {
         if let Some(active) = &self.active {
             active.cancel.store(true, Ordering::Relaxed);
         }
-        self.active = None;
-        view.invalidate_metrics();
     }
 
-    /// Supersede any current fetch and start one for the selection now.
-    fn restart(&mut self, view: &mut View, ctx: &Ctx) {
+    /// Invalidate the displayed outcome now, but keep the worker occupied
+    /// until its current synchronous provider call has returned.
+    fn supersede(&mut self, view: &mut View) {
+        self.cancel_active();
+        self.pending = None;
+        view.invalidate_metrics();
         if !view.show_metrics {
-            self.stop(view);
             return;
         }
-        self.stop(view);
         let Some((machine, generation, attempt)) = verified_selection(view) else {
             return;
         };
@@ -228,6 +232,35 @@ impl MetricsLane {
         else {
             return;
         };
+        self.pending = Some(MetricsRequest {
+            ticket,
+            machine,
+            generation,
+            attempt,
+        });
+    }
+
+    fn launch_pending(&mut self, view: &mut View, ctx: &Ctx) -> bool {
+        if self.active.is_some() {
+            return false;
+        }
+        let Some(MetricsRequest {
+            ticket,
+            machine,
+            generation,
+            attempt,
+        }) = self.pending.take()
+        else {
+            return false;
+        };
+        let current =
+            verified_selection(view).is_some_and(|(key, current_generation, current_attempt)| {
+                key == machine && current_generation == generation && current_attempt == attempt
+            });
+        if !current {
+            view.invalidate_metrics();
+            return true;
+        }
         let (sender, receiver) = mpsc::sync_channel(1);
         let read = Ctx {
             cfg: ctx.cfg.clone(),
@@ -237,7 +270,6 @@ impl MetricsLane {
         let cancel = Arc::new(AtomicBool::new(false));
         let worker_cancel = Arc::clone(&cancel);
         let started = Instant::now();
-        let worker_ticket = ticket.clone();
         // Exactly one reply; neither worker nor key loop blocks. The budget
         // is the rows lane's pattern; the provider calls carry their own
         // timeouts and a superseded reply is dropped by ticket identity.
@@ -256,7 +288,7 @@ impl MetricsLane {
                     Ok(document) => MetricsOutcome::Sample(document),
                     Err(reason) => MetricsOutcome::Reason(reason),
                 };
-                let _ = sender.try_send((worker_ticket, outcome));
+                let _ = sender.try_send(outcome);
             }) {
             Ok(_) => {
                 self.active = Some(ActiveMetrics {
@@ -272,14 +304,15 @@ impl MetricsLane {
                 );
             }
         }
+        true
     }
 
     fn poll(&mut self, view: &mut View) -> bool {
         let mut changed = false;
         while let Some(active) = &self.active {
             match active.receiver.try_recv() {
-                Ok((ticket, outcome)) => {
-                    changed |= view.finish_metrics(&ticket, outcome);
+                Ok(outcome) => {
+                    changed |= view.finish_metrics(&active.ticket, outcome);
                     self.active = None;
                 }
                 Err(mpsc::TryRecvError::Empty) => break,
@@ -293,6 +326,12 @@ impl MetricsLane {
             }
         }
         changed
+    }
+}
+
+impl Drop for MetricsLane {
+    fn drop(&mut self) {
+        self.cancel_active();
     }
 }
 
@@ -332,18 +371,25 @@ pub(in crate::commands) fn run_dashboard(
     let mut size = terminal::size()?;
     loop {
         redraw |= rows.tick(&mut view, ctx, refresh, visible_rows(usize::from(size.1)));
-        redraw |= metrics.poll(&mut view);
+        let rows_completed = std::mem::take(&mut rows.completed);
         // Preview rows can lack bindings. Sample only after an accepted final
         // report and let a slower fetch finish if it still targets this run.
-        if std::mem::take(&mut rows.completed) && view.show_metrics {
+        if rows_completed && view.show_metrics {
             let same_run =
                 verified_selection(&view).is_some_and(|(machine, generation, attempt)| {
                     view.metrics_for(&machine, (&generation, &attempt))
                         .is_some()
                 });
-            if !same_run || metrics.active.is_none() {
-                metrics.restart(&mut view, ctx);
+            if !same_run || (metrics.active.is_none() && metrics.pending.is_none()) {
+                metrics.supersede(&mut view);
             }
+        }
+        // A queued sample is selected from the settled rows, not an
+        // intermediate viewport report. This also prevents a manual
+        // refresh from sampling once before and again after its row read.
+        redraw |= metrics.poll(&mut view);
+        if rows_completed || !rows.busy() {
+            redraw |= metrics.launch_pending(&mut view, ctx);
         }
         let now_stale = view
             .snapshot
@@ -362,7 +408,6 @@ pub(in crate::commands) fn run_dashboard(
             Event::Resize(width, height) => {
                 size = (width, height);
                 rows.supersede(&mut view);
-                metrics.restart(&mut view, ctx);
                 redraw = true;
             }
             Event::Key(key) if key.kind != KeyEventKind::Release => {
@@ -374,19 +419,19 @@ pub(in crate::commands) fn run_dashboard(
                 match key.code {
                     KeyCode::Char('r') => {
                         rows.pending = true;
-                        metrics.restart(&mut view, ctx);
+                        metrics.supersede(&mut view);
                     }
                     KeyCode::Char('m') => {
                         view.show_metrics = !view.show_metrics;
-                        metrics.restart(&mut view, ctx);
+                        metrics.supersede(&mut view);
                     }
                     KeyCode::Down | KeyCode::Char('j') if view.move_selection(true) => {
                         rows.supersede(&mut view);
-                        metrics.restart(&mut view, ctx);
+                        metrics.supersede(&mut view);
                     }
                     KeyCode::Up | KeyCode::Char('k') if view.move_selection(false) => {
                         rows.supersede(&mut view);
-                        metrics.restart(&mut view, ctx);
+                        metrics.supersede(&mut view);
                     }
                     _ => {}
                 }
@@ -467,14 +512,17 @@ fn project_lines(
             lines.push((row, truncate(&safe, width.saturating_sub(1))));
         }
     };
-    line(0, "vmcrate Projects | Tab Machines | q quit");
+    line(0, "vmcrate Projects | Read-only | VM actions via CLI");
     let scope = view
         .snapshot
         .as_ref()
         .and_then(|(_, report)| report.as_ref().ok())
         .map_or(view.manifest.as_path(), |report| report.scope.0.as_path());
     line(1, &scope.to_string_lossy());
-    line(2, "j/k select | m metrics | r refresh | o open");
+    line(
+        2,
+        "j/k or arrows select | m metrics | r refresh | q/Esc/Ctrl-C quit",
+    );
     match &view.snapshot {
         None => line(4, "Reading project…"),
         Some((_, Err(message))) => line(4, &format!("Cannot read project: {message}")),

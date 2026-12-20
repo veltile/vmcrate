@@ -276,41 +276,32 @@ def expect(pattern, start=0):
 # rows are not running observations, even when the registry lists both names.
 cursor_row = rb"\x1b\[[0-9]+;1H"
 
-def completed_table(selection):
+def completed_table(selection, require_verified=False):
     pattern = rb"Rows 1-2/2 \| viewport only" + cursor_row
     pattern += rb"  MACHINE +RUNTIME +BINDING +PROBE"
     for name in (b"second", b"smoke"):
         marker = b"> " if name == selection else b"  "
         pattern += cursor_row + marker + name
-        pattern += rb" +running +(?P<" + name + rb"_binding>unknown|verified) +read"
+        binding = rb"verified" if name == selection and require_verified else rb"(?:unknown|verified)"
+        pattern += rb" +running +" + binding + rb" +read"
     return pattern
 
 try:
-    expect(re.escape(b"vmcrate Projects | Tab Machines | q quit"))
+    expect(re.escape(b"vmcrate Projects | Read-only | VM actions via CLI"))
     expect(re.escape(os.fsencode(manifest)))
     expect(completed_table(b"second") + rb"(?=\x1b|$)")
     after_key = len(buffer)
     os.write(master, b"j")
-    selected = expect(completed_table(b"smoke") + rb"(?=\x1b|$)", after_key)
+    expect(completed_table(b"smoke", require_verified=True) + rb"(?=\x1b|$)", after_key)
 
-    # The metrics toggle renders the metrics lane's stored outcome: an
-    # unverified run names the reason on the render path (no provider
-    # call); a verified run fetched the same guest sample `project stats`
-    # reads — validated through the CLI right after this block. A missing
-    # or failed fetch still names its typed reason; it is never misreported
-    # as a collected guest sample.
-    if selected.group("smoke_binding") == b"verified":
-        # Live kernel values: pin the renderer's line shape, not the numbers.
-        metrics = (rb"Guest metrics: (cpu \d+/\d+ ticks \| )?"
-                   rb"up \d+\.\d{3}s \| mem \d+(/\d+)?B")
-        shown = "guest sample of the verified run"
-    else:
-        metrics = re.escape(b"Guest metrics unavailable: exact current run is not verified")
-        shown = "unavailable: exact current run is not verified"
+    # Readiness requires a real numeric sample for the selected verified run.
+    # An unavailable reason is useful UX, not proof of live metrics.
+    metrics = (rb"Guest metrics: (cpu \d+/\d+ ticks \| )?"
+               rb"up \d+\.\d{3}s \| mem \d+(/\d+)?B")
     after_key = len(buffer)
     os.write(master, b"m")
     expect(
-        completed_table(b"smoke") + cursor_row
+        completed_table(b"smoke", require_verified=True) + cursor_row
         + metrics + rb"(?=\x1b|$)",
         after_key,
     )
@@ -322,7 +313,7 @@ finally:
         process.wait()
     os.close(master)
 assert project_registries() == before, "project TUI changed the smoke registry"
-print(f"TUI_PROJECT_VIEW_OK (metrics line: {shown})")
+print("TUI_PROJECT_VIEW_OK (numeric guest sample of the verified run)")
 PYPTY
 "$bin" project exec smoke -- /fixture write 'two words'
 code=0; "$bin" project exec smoke -- /fixture exit || code=$?; test "$code" = 37

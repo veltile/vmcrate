@@ -239,18 +239,20 @@ mod pty {
     #[test]
     fn project_tui_quits_cleanly_and_leaves_no_state() {
         let fixture = Fixture::new();
-        for quit in [b"q".as_slice(), b"\x03".as_slice()] {
+        for quit in [b"q".as_slice(), b"\x03".as_slice(), b"\x1b".as_slice()] {
             let mut terminal = Terminal::start(
                 fixture.command(&["project", "tui", "-f", "veltile.yaml"]),
                 80,
                 24,
             );
-            terminal.until("vmcrate Projects");
+            terminal.until("vmcrate Projects | Read-only | VM actions via CLI");
+            terminal.until("j/k or arrows select | m metrics | r refresh | q/Esc/Ctrl-C quit");
             terminal.until("No machines applied");
             terminal.send(b"r");
             terminal.send(quit);
             let (exit, output) = terminal.finish();
             assert!(exit.success(), "{output}");
+            assert!(!output.contains("Tab Machines") && !output.contains("o open"));
             assert!(!fixture.0.join("state").exists());
         }
     }
@@ -320,8 +322,7 @@ mod pty {
     /// the render path. The binding here is Verified: the rows probe
     /// observed `running` for the recorded attempt, and the lane fetches
     /// the sample of exactly that run.
-    #[test]
-    fn metrics_toggle_shows_the_verified_run_sample() {
+    fn verified_sample_fixture(stats: &str) -> (Fixture, PathBuf, String, &'static str) {
         let fixture = Fixture::new();
         let manifest = fixture.0.join("veltile.yaml");
         let owner = format!(
@@ -351,11 +352,20 @@ case "$1" in
   status)
     printf '{{"schema_version":2,"image":null,"name":"demo","pid":123,"state":"running","generation":"{generation}","attempt_id":"{attempt}","owner_run_id":"{owner}","agent":{{"peer":"v2","exec2":true,"flush":true}}}}\n' ;;
   stats)
-    printf '{{"schema_version":1,"name":"demo","source":"guest","status":"ok","sample":{{"cpu_total_ticks":10,"cpu_busy_ticks":4,"uptime_ms":1000,"mem_total_bytes":2048,"mem_available_bytes":null}}}}\n' ;;
+    {stats} ;;
   *) exit 2 ;;
 esac
 "#)).unwrap();
         fs::set_permissions(&fake, fs::Permissions::from_mode(0o700)).unwrap();
+        (fixture, state, original, attempt)
+    }
+
+    const STATS_SAMPLE: &str = r#"printf '{"schema_version":1,"name":"demo","source":"guest","status":"ok","sample":{"cpu_total_ticks":10,"cpu_busy_ticks":%s,"uptime_ms":1000,"mem_total_bytes":2048,"mem_available_bytes":null}}\n'"#;
+
+    #[test]
+    fn metrics_toggle_shows_the_verified_run_sample() {
+        let (fixture, state, original, attempt) =
+            verified_sample_fixture(&format!("{STATS_SAMPLE} 4"));
         let mut terminal = Terminal::start(
             fixture.command(&["project", "tui", "-f", "veltile.yaml", "--refresh", "60"]),
             80,
@@ -378,6 +388,79 @@ esac
             "{calls:?}"
         );
         // The lane reads the registry; it never writes.
+        assert_eq!(fs::read_to_string(state).unwrap(), original);
+    }
+
+    #[test]
+    fn delayed_metrics_coalesce_to_latest_without_overlapping_provider_calls() {
+        let (fixture, state, original, _) = verified_sample_fixture(&format!(
+            r#"
+    if ! mkdir stats-active; then touch stats-overlap; exit 3; fi
+    trap 'rmdir stats-active' EXIT
+    if [ ! -f first-started ]; then
+        touch first-started
+        tries=0
+        while [ ! -f release-first ] && [ "$tries" -lt 200 ]; do
+            sleep 0.02
+            tries=$((tries + 1))
+        done
+        [ -f release-first ] || exit 4
+        busy=4
+    else
+        busy=7
+    fi
+    {STATS_SAMPLE} "$busy"
+"#
+        ));
+        let mut terminal = Terminal::start(
+            fixture.command(&["project", "tui", "-f", "veltile.yaml", "--refresh", "60"]),
+            80,
+            24,
+        );
+        terminal.until("running  verified");
+        terminal.send(b"m");
+        let started = Instant::now();
+        while !fixture.0.join("first-started").exists() {
+            assert!(
+                started.elapsed() < Duration::from_secs(2),
+                "provider did not start"
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+        terminal.read();
+        terminal.send(b"rmrmrr");
+        terminal.until("Guest metrics: sampling");
+        // The first synchronous provider call still owns the lane while we refresh.
+        // A writer event loop that drops the handle will hit the overlap sentinel.
+        thread::sleep(Duration::from_millis(300));
+        terminal.read();
+        assert!(!fixture.0.join("stats-overlap").exists());
+        assert_eq!(
+            fs::read_to_string(fixture.0.join("calls"))
+                .unwrap()
+                .lines()
+                .filter(|line| line.starts_with("stats "))
+                .count(),
+            1
+        );
+        fs::write(fixture.0.join("release-first"), []).unwrap();
+        terminal.until("Guest metrics: cpu 7/10 ticks");
+        terminal.send(b"q");
+        let (exit, output) = terminal.finish();
+        assert!(exit.success(), "{output}");
+        assert!(
+            !output.contains("Guest metrics: cpu 4/10 ticks"),
+            "{output}"
+        );
+        assert!(!fixture.0.join("stats-overlap").exists());
+        assert_eq!(
+            fs::read_to_string(fixture.0.join("calls"))
+                .unwrap()
+                .lines()
+                .filter(|line| line.starts_with("stats "))
+                .count(),
+            2
+        );
         assert_eq!(fs::read_to_string(state).unwrap(), original);
     }
 
