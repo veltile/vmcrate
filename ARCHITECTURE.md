@@ -356,7 +356,11 @@ directory names
 - **[src/guest_transport.rs](src/guest_transport.rs)** — the bounded guest
   channel trait (`GuestTransport`: exec/probe/shutdown with
   `ExecLimits`) and its Tart implementation, one `tart exec -i <vm>` child per
-  exec ([src/guest_transport.rs:36-78](src/guest_transport.rs)). No transport
+  exec ([src/guest_transport.rs:36-78](src/guest_transport.rs)); the guest argv
+  follows a `--` end-of-options separator after the VM name, so an argument
+  starting with `-` reaches the guest and never tart's own parser
+  ([src/guest_transport.rs](src/guest_transport.rs), both exec builders;
+  pinned by `tests/guest_transport.rs`). No transport
   uses guest networking; there is no file push/pull and no interactive TTY in
   the contract ([src/guest_transport.rs:50-60](src/guest_transport.rs)).
 - **[src/api.rs](src/api.rs)** — the only surface through which commands and
