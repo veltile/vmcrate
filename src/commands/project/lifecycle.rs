@@ -2134,7 +2134,7 @@ fn logs(scope: &ProjectScope, machine: &str) -> Result<i32> {
             Err(error) => {
                 return exit::fail(
                     Failure::Uncertain,
-                    format!("cannot read the provider log for '{machine}': tart: {error:#}"),
+                    format!("cannot read the provider log for '{machine}': tart {error:#}"),
                 );
             }
         }
