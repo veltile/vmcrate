@@ -77,6 +77,6 @@ Never commit with a red gate. Executors report exactly what they ran.
 - `CONTRIBUTING.md` — gate, commit style, test harness.
 - `docs/support-matrix.md` — as-built platform state.
 - `docs/micro/contract.md` — vmicro integration contract: a byte-identical
-  copy of vmicro's `docs/contract.md` at vmicro `72c3a55`, resynced by copying.
+  copy of vmicro's `docs/contract.md` at vmicro `5b7caa4`, resynced by copying.
 - `docs/adr/0015-release-candidate-surface.md` — the surface decision;
   superseded ADRs carry their status at the top.

@@ -9,7 +9,7 @@
 //! live runs follow the vmicro project's own milestones.
 //!
 //! Contract (`docs/micro/contract.md` is a byte-identical copy of vmicro's
-//! `docs/contract.md` at vmicro `72c3a55`, resynced by copying):
+//! `docs/contract.md` at vmicro `5b7caa4`, resynced by copying):
 //! - `vmicro spawn` takes the JSON spawn spec on **stdin**
 //!   (image, cpu, memory_mb, vsock endpoint) — never argv, so
 //!   parameters do not appear in process listings;
