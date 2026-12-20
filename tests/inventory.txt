@@ -5,7 +5,7 @@
 #
 # macos-aarch64 counts are REAL: full `cargo test --workspace --locked
 # --all-targets --no-fail-fast` on darwin-arm64 (cargo 1.100.1, 2026-12-20),
-# 15 targets, 294 passed, exit 0. This crate has no doc-tests (cargo printed
+# 15 targets, 295 passed, exit 0. This crate has no doc-tests (cargo printed
 # no `Doc-tests` block).
 #
 # linux-x86_64 minimums are DERIVED from the `#![cfg(...)]`/`#[cfg(...)]`
@@ -18,7 +18,7 @@ bin:vmcrate 0 none                         # thin binary over the lib, no #[cfg(
 test:cli 2                                 # real 2 on macos-aarch64; derived: same on linux-x86_64 (#![cfg(unix)] only)
 test:guest_transport 3                     # real 3 on macos-aarch64; derived: same on linux-x86_64 (#![cfg(unix)] only)
 test:legacy_removed 5                      # real 5 on macos-aarch64 (the floor said 4 while the file has 5 #[test] — drift corrected from the live run); derived: same on linux-x86_64 (no cfg gates)
-test:micro_integrity 2 macos-aarch64       # real 2 (the bundle-digest refusal pin); whole file is #![cfg(all(unix, target_os = "macos", target_arch = "aarch64"))] -> 0 tests on linux-x86_64
+test:micro_integrity 3 macos-aarch64       # real 3 (the bundle-digest refusal pin, the state-dir length refusal); whole file is #![cfg(all(unix, target_os = "macos", target_arch = "aarch64"))] -> 0 tests on linux-x86_64
 test:operation_locks 3                     # real 3 on macos-aarch64; derived: same on linux-x86_64 (only #[cfg(unix)] gates)
 test:project_admission_fence 4 macos-aarch64 # real 4; whole file is #![cfg(all(target_os = "macos", target_arch = "aarch64"))] -> 0 tests on linux-x86_64
 test:project_beta 3                        # real 4 on macos-aarch64 (1 test is macos-gated); derived: 3 on linux-x86_64
