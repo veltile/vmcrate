@@ -9,6 +9,26 @@ use std::{
 #[derive(Clone, Debug, Eq, Hash, PartialEq, serde::Serialize)]
 pub(crate) struct ProjectScopeKey(pub PathBuf);
 
+/// A static project plan shared by the CLI and dashboard. It neither
+/// contacts the provider nor authorizes a later mutation.
+#[derive(Debug)]
+pub(crate) struct ProjectPlan {
+    pub scope: ProjectScopeKey,
+    pub fingerprint: String,
+    pub rows: Vec<ProjectPlanRow>,
+    pub profiles: Vec<&'static str>,
+    pub needs_runtime: bool,
+}
+
+/// A proposed operation, not proof of a runtime state.
+#[derive(Debug)]
+pub(crate) struct ProjectPlanRow {
+    pub machine: String,
+    pub action: &'static str,
+    pub profile: &'static str,
+    pub runtime_evidence: bool,
+}
+
 #[derive(Clone, Debug, Eq, Hash, PartialEq, serde::Serialize)]
 pub(crate) struct MachineKey {
     pub scope: ProjectScopeKey,

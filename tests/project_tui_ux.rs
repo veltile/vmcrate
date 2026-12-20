@@ -1,5 +1,8 @@
 //! Production routing and terminal smoke tests; no VMs are started.
 
+#[cfg(unix)]
+mod common;
+
 use std::{
     fs,
     path::PathBuf,
@@ -12,8 +15,12 @@ struct Fixture(PathBuf);
 
 impl Fixture {
     fn new() -> Self {
+        Self::under(std::env::temp_dir())
+    }
+
+    fn under(parent: PathBuf) -> Self {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
-        let path = std::env::temp_dir().join(format!(
+        let path = parent.join(format!(
             "bw-tui-{}-{}-{}",
             std::process::id(),
             SystemTime::now()
@@ -183,10 +190,14 @@ mod pty {
         }
 
         fn until(&mut self, expected: &str) {
+            self.until_after(expected, 0);
+        }
+
+        fn until_after(&mut self, expected: &str, offset: usize) {
             let started = Instant::now();
             loop {
                 self.read();
-                if String::from_utf8_lossy(&self.output).contains(expected) {
+                if String::from_utf8_lossy(&self.output[offset..]).contains(expected) {
                     return;
                 }
                 assert!(
@@ -255,6 +266,39 @@ mod pty {
             assert!(!output.contains("Tab Machines") && !output.contains("o open"));
             assert!(!fixture.0.join("state").exists());
         }
+    }
+
+    #[test]
+    fn project_plan_preview_can_return_to_dashboard_without_writes() {
+        // Project plan validates the eventual Unix socket path as well as the
+        // manifest; the macOS per-user TMPDIR can be too long for either.
+        let fixture = Fixture::under(PathBuf::from("/tmp"));
+        let image = fixture.0.join("image");
+        fs::create_dir(&image).unwrap();
+        fs::write(image.join("vmlinux"), b"kernel").unwrap();
+        fs::write(image.join("rootfs.ext4"), b"disk").unwrap();
+        let digest = common::canonical_bundle_digest(&image);
+        fs::write(
+            fixture.0.join("veltile.yaml"),
+            format!("apiVersion: veltile.dev/v1alpha1\nkind: Project\nmachines:\n  - name: demo\n    mode: micro\n    driver: micro\n    image: ./image\n    imageDigest: {digest}\n"),
+        )
+        .unwrap();
+        let mut terminal = Terminal::start(
+            fixture.command(&["project", "tui", "-f", "veltile.yaml"]),
+            100,
+            24,
+        );
+        terminal.until("No machines applied");
+        terminal.send(b"p");
+        terminal.until("Project plan | Read-only preview");
+        terminal.until("demo: create");
+        let before_back = terminal.output.len();
+        terminal.send(b"\x1b");
+        terminal.until_after("No machines applied", before_back);
+        terminal.send(b"q");
+        let (exit, output) = terminal.finish();
+        assert!(exit.success(), "{output}");
+        assert!(!fixture.0.join("state").exists());
     }
 
     #[test]

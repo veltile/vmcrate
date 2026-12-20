@@ -7,7 +7,7 @@ use super::{
 };
 use crate::{
     application::project::{
-        Binding, Condition, MachineKey, ProbeBudget, ProjectReport, RuntimePhase,
+        Binding, Condition, MachineKey, ProbeBudget, ProjectPlan, ProjectReport, RuntimePhase,
     },
     commands::project::lifecycle::{self, TUI_PROBE_QUEUED, TuiViewport},
     ctx::Ctx,
@@ -352,6 +352,107 @@ fn verified_selection(view: &View) -> Option<(MachineKey, String, String)> {
     }
 }
 
+type PlanResult = std::result::Result<ProjectPlan, String>;
+
+#[derive(Default)]
+struct PlanPanel {
+    showing: bool,
+    scroll: usize,
+    active: Option<mpsc::Receiver<PlanResult>>,
+    result: Option<PlanResult>,
+}
+
+impl PlanPanel {
+    fn toggle(&mut self, ctx: &Ctx, manifest: PathBuf) {
+        self.result = None;
+        self.scroll = 0;
+        self.showing = !self.showing;
+        if !self.showing {
+            return;
+        }
+        if self.active.is_some() {
+            self.result = Some(Err(
+                "Previous plan is still finishing; reopen to retry".into()
+            ));
+            return;
+        }
+        let read = Ctx {
+            cfg: ctx.cfg.clone(),
+            state: ctx.state.clone(),
+        };
+        let (send, receive) = mpsc::sync_channel(1);
+        match thread::Builder::new()
+            .name("vmcrate-tui-plan".into())
+            .spawn(move || {
+                let result =
+                    lifecycle::project_plan(&read, &manifest).map_err(|error| format!("{error:#}"));
+                let _ = send.try_send(result);
+            }) {
+            Ok(_) => self.active = Some(receive),
+            Err(error) => self.result = Some(Err(error.to_string())),
+        }
+    }
+
+    fn poll(&mut self) -> bool {
+        let Some(active) = &self.active else {
+            return false;
+        };
+        let result = match active.try_recv() {
+            Ok(result) => result,
+            Err(mpsc::TryRecvError::Empty) => return false,
+            Err(mpsc::TryRecvError::Disconnected) => Err("Plan worker stopped".into()),
+        };
+        self.active = None;
+        if self.showing && self.result.is_none() {
+            self.result = Some(result);
+            return true;
+        }
+        false
+    }
+
+    fn lines(&self, width: usize, height: usize) -> Vec<(usize, String)> {
+        let mut header = vec![
+            "Project plan | Read-only preview".to_owned(),
+            "j/k or arrows scroll | p/Esc back | q quit".to_owned(),
+        ];
+        let mut details = Vec::new();
+        match &self.result {
+            None => details.push("Reading plan…".to_owned()),
+            Some(Err(error)) => details.extend(error.lines().map(str::to_owned)),
+            Some(Ok(plan)) => {
+                details.push(plan.scope.0.to_string_lossy().into_owned());
+                details.push(format!("Manifest: {}", plan.fingerprint));
+                if plan.needs_runtime {
+                    details.push("Some actions need live runtime evidence before execution".into());
+                }
+                if plan.rows.is_empty() {
+                    details.push("No machine actions".into());
+                }
+                details.extend(
+                    plan.rows
+                        .iter()
+                        .map(|row| format!("{}: {} [{}]", row.machine, row.action, row.profile)),
+                );
+            }
+        }
+        let offset = self.scroll.min(
+            details
+                .len()
+                .saturating_sub(height.saturating_sub(header.len()).max(1)),
+        );
+        header.extend(details.into_iter().skip(offset));
+        header
+            .into_iter()
+            .take(height)
+            .enumerate()
+            .map(|(i, text)| {
+                let safe: String = text.chars().filter(|c| !c.is_control()).collect();
+                (i, truncate(&safe, width.saturating_sub(1)))
+            })
+            .collect()
+    }
+}
+
 /// Run the interactive project dashboard until the user quits.
 pub(in crate::commands) fn run_dashboard(
     ctx: &Ctx,
@@ -365,11 +466,13 @@ pub(in crate::commands) fn run_dashboard(
     let mut view = View::new(manifest);
     let mut rows = RowsLane::default();
     let mut metrics = MetricsLane::default();
+    let mut plan = PlanPanel::default();
     let _guard = TerminalGuard::enter()?;
     let mut redraw = true;
     let mut stale = false;
     let mut size = terminal::size()?;
     loop {
+        redraw |= plan.poll();
         redraw |= rows.tick(&mut view, ctx, refresh, visible_rows(usize::from(size.1)));
         let rows_completed = std::mem::take(&mut rows.completed);
         // Preview rows can lack bindings. Sample only after an accepted final
@@ -398,7 +501,11 @@ pub(in crate::commands) fn run_dashboard(
         redraw |= now_stale != stale;
         stale = now_stale;
         if redraw {
-            draw_projects(&view, size, rows.busy())?;
+            if plan.showing {
+                draw_lines(plan.lines(usize::from(size.0), usize::from(size.1)))?;
+            } else {
+                draw_projects(&view, size, rows.busy())?;
+            }
             redraw = false;
         }
         if !event::poll(Duration::from_millis(100))? {
@@ -413,8 +520,29 @@ pub(in crate::commands) fn run_dashboard(
             Event::Key(key) if key.kind != KeyEventKind::Release => {
                 let ctrl_c =
                     key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL);
-                if ctrl_c || matches!(key.code, KeyCode::Esc | KeyCode::Char('q')) {
+                if ctrl_c || key.code == KeyCode::Char('q') {
                     break;
+                }
+                if key.code == KeyCode::Char('p') || (plan.showing && key.code == KeyCode::Esc) {
+                    plan.toggle(ctx, view.manifest.clone());
+                    redraw = true;
+                    continue;
+                }
+                if key.code == KeyCode::Esc {
+                    break;
+                }
+                if plan.showing {
+                    match key.code {
+                        KeyCode::Down | KeyCode::Char('j') => {
+                            plan.scroll = plan.scroll.saturating_add(1)
+                        }
+                        KeyCode::Up | KeyCode::Char('k') => {
+                            plan.scroll = plan.scroll.saturating_sub(1)
+                        }
+                        _ => {}
+                    }
+                    redraw = true;
+                    continue;
                 }
                 match key.code {
                     KeyCode::Char('r') => {
@@ -521,7 +649,11 @@ fn project_lines(
     line(1, &scope.to_string_lossy());
     line(
         2,
-        "j/k or arrows select | m metrics | r refresh | q/Esc/Ctrl-C quit",
+        if width < 73 {
+            "↑/↓ select | p plan | m stats | q quit"
+        } else {
+            "j/k or arrows select | m metrics | r refresh | q/Esc/Ctrl-C quit | p plan"
+        },
     );
     match &view.snapshot {
         None => line(4, "Reading project…"),

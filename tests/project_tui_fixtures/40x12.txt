@@ -1,6 +1,6 @@
 00 vmcrate Projects | Read-only | VM acti…
 01 /fixture.yaml
-02 j/k or arrows select | m metrics | r r…
+02 ↑/↓ select | p plan | m stats | q quit
 03 Rows 1-3/3 | refreshing
 04   MACHINE  RUNTIME  BINDING  PROBE
 05   agent    running  unknown  read

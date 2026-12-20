@@ -12,6 +12,7 @@ use crate::{
     application::exit::{self, Failure, FailureContext as _},
     application::out,
     application::profile::{self, Profile},
+    application::project::{ProjectPlan, ProjectPlanRow, ProjectScopeKey},
     backends::tart as tart_backend,
     cli::{ProjectAction, ProjectOutput},
     commands::project::format,
@@ -1794,8 +1795,7 @@ fn project_name(scope: &ProjectScope) -> Result<&str> {
 /// checked; no provider is contacted and no runtime state is promised.
 /// `apply` repeats the admission under the project lock before the first
 /// effect.
-fn plan_command(scope: &ProjectScope, output: Option<ProjectOutput>) -> Result<i32> {
-    let plan = static_plan(scope)?;
+fn plan_command(plan: ProjectPlan, output: Option<ProjectOutput>) -> Result<i32> {
     let rows = || {
         plan.rows
             .iter()
@@ -1805,14 +1805,14 @@ fn plan_command(scope: &ProjectScope, output: Option<ProjectOutput>) -> Result<i
         Some(ProjectOutput::Human) => format::plan_human(rows())?,
         Some(ProjectOutput::Json) => emit_json(&serde_json::json!({
             "schema": "veltile.dev/plan/v1",
-            "project": project_name(scope)?,
+            "project": plan.scope.0.file_name().and_then(|name| name.to_str()).context("project manifest has no file name")?,
             "fingerprint": plan.fingerprint,
             "static": true,
-            "profiles": plan.profile_labels,
+            "profiles": plan.profiles,
             "machines": plan.rows.iter().map(|row| serde_json::json!({
                 "machine_id": row.machine,
                 "action": row.action,
-                "profile": plan.profiles[&row.machine].label(),
+                "profile": row.profile,
                 "runtime_evidence": row.runtime_evidence,
             })).collect::<Vec<_>>(),
         }))?,
@@ -2192,9 +2192,11 @@ fn is_not_found(error: &anyhow::Error) -> bool {
 }
 
 pub(super) fn run(parent: &Ctx, action: ProjectAction) -> Result<i32> {
+    if let ProjectAction::Plan { file, output } = action {
+        return plan_command(project_plan(parent, Path::new(&file))?, output);
+    }
     let file = match &action {
-        ProjectAction::Plan { file, .. }
-        | ProjectAction::Apply { file }
+        ProjectAction::Apply { file }
         | ProjectAction::Status { file, .. }
         | ProjectAction::Exec { file, .. }
         | ProjectAction::Stats { file, .. }
@@ -2204,11 +2206,13 @@ pub(super) fn run(parent: &Ctx, action: ProjectAction) -> Result<i32> {
         ProjectAction::Tui { file, refresh } => {
             return crate::commands::tui::run_project(parent, Path::new(file), Some(*refresh));
         }
-        ProjectAction::Validate { .. } => unreachable!("handled by the project command"),
+        ProjectAction::Plan { .. } | ProjectAction::Validate { .. } => {
+            unreachable!("handled before opening the lifecycle scope")
+        }
     };
     let scope = ProjectScope::open(parent, file)?;
     match action {
-        ProjectAction::Plan { output, .. } => plan_command(&scope, output),
+        ProjectAction::Plan { .. } => unreachable!("handled before opening the lifecycle scope"),
         ProjectAction::Apply { .. } => apply(&scope),
         ProjectAction::Stop { force, .. } => stop(&scope, force),
         ProjectAction::Destroy { confirm, .. } => destroy(&scope, confirm),
@@ -2258,24 +2262,10 @@ fn query_project_report(
         .map_err(|diagnostic| anyhow::anyhow!("{}: {}", diagnostic.code, diagnostic.message))
 }
 
-/// One row of a static plan.
-struct StaticRow {
-    machine: String,
-    action: &'static str,
-    /// Apply decides the final action from an observation of the machine.
-    runtime_evidence: bool,
-}
-
-/// What a static plan can honestly say: the intended first action per
-/// machine, derived from the manifest, the project registry and the
-/// filesystem-visible runtime history only.
-struct StaticPlan {
-    fingerprint: String,
-    rows: Vec<StaticRow>,
-    profiles: BTreeMap<String, Profile>,
-    profile_labels: Vec<&'static str>,
-    /// Some machine needs a runtime observation before apply can act on it.
-    needs_runtime: bool,
+/// Open a canonical read-only scope and calculate the same static plan
+/// for either frontend. No lifecycle confirmation token is issued.
+pub(crate) fn project_plan(parent: &Ctx, manifest: &Path) -> Result<ProjectPlan> {
+    static_plan(&ProjectScope::open(parent, manifest)?)
 }
 
 /// The actions a static plan names. `verify`: the registry phase or the
@@ -2283,7 +2273,7 @@ struct StaticPlan {
 /// decides (keep, recover, start, or refuse with `reconciliation_required`).
 /// `finish-destroy`: an interrupted destroy is completed by `project
 /// destroy`; apply refuses until then.
-fn static_plan(scope: &ProjectScope) -> Result<StaticPlan> {
+fn static_plan(scope: &ProjectScope) -> Result<ProjectPlan> {
     let snapshot = manifest_snapshot(scope)?;
     let root = scope.manifest.parent().context("manifest has no parent")?;
     let desired = desired_of(&snapshot.document, root)?;
@@ -2376,16 +2366,17 @@ fn static_plan(scope: &ProjectScope) -> Result<StaticPlan> {
             Some(Phase::Destroying) => ("finish-destroy", true),
         };
         needs_runtime |= runtime_evidence;
-        rows.push(StaticRow {
-            machine: name.clone(),
+        rows.push(ProjectPlanRow {
+            profile: profiles[&name].label(),
+            machine: name,
             action,
             runtime_evidence,
         });
     }
-    Ok(StaticPlan {
+    Ok(ProjectPlan {
+        scope: ProjectScopeKey(scope.manifest.clone()),
         fingerprint: snapshot.fingerprint,
-        profiles,
-        profile_labels,
+        profiles: profile_labels,
         rows,
         needs_runtime,
     })
