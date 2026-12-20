@@ -189,13 +189,21 @@ pub(super) fn observe(
     name: &str,
     run: &MachineRun,
 ) -> Result<Option<&'static str>> {
+    Ok(observe_stop_target(scope, name, run)?.0)
+}
+
+pub(super) fn observe_stop_target(
+    scope: &ProjectScope,
+    name: &str,
+    run: &MachineRun,
+) -> Result<(Option<&'static str>, Option<ProcessIdentity>)> {
     let Some(held) = held(scope, name, run)? else {
-        return Ok(None);
+        return Ok((None, None));
     };
     // A live recorded process is the VM: the kernel is the authority and no
     // provider call is spent on it.
-    if alive(&held).is_some() {
-        return Ok(Some("running"));
+    if let Some(identity) = alive(&held) {
+        return Ok((Some("running"), Some(identity)));
     }
     let listed = tart::project_vm_state(&scope.ctx.cfg, &held.vm_name)?;
     match listed.as_deref() {
@@ -203,14 +211,14 @@ pub(super) fn observe(
             "{name}: Tart lists '{}' as running but the recorded process is gone; refusing to guess — inspect `tart list`",
             held.vm_name
         ),
-        Some("stopped") => Ok(Some("stopped")),
+        Some("stopped") => Ok((Some("stopped"), None)),
         Some(other) => {
             bail!(
                 "{name}: Tart reports an unrecognised state '{other}' for '{}'",
                 held.vm_name
             )
         }
-        None => Ok(Some("unlisted")),
+        None => Ok((Some("unlisted"), None)),
     }
 }
 
@@ -433,11 +441,24 @@ fn listed_stopped(scope: &ProjectScope, vm_name: &str) -> Result<bool> {
 /// through its agent and waits for a clean exit; `--force` is a power cut of
 /// the verified process. Either way `Stopped` is returned only after the
 /// kernel no longer has the process and Tart lists the VM as stopped.
-pub(super) fn stop(scope: &ProjectScope, name: &str, run: &MachineRun, force: bool) -> Result<()> {
+pub(super) fn stop(
+    scope: &ProjectScope,
+    name: &str,
+    run: &MachineRun,
+    force: bool,
+    expected_identity: Option<ProcessIdentity>,
+) -> Result<()> {
     let Some(held) = held(scope, name, run)? else {
+        if expected_identity.is_some() {
+            return Err(stale_stop_preview());
+        }
         return Ok(());
     };
-    let Some(identity) = alive(&held) else {
+    let observed_identity = alive(&held);
+    if expected_identity.is_some() && observed_identity != expected_identity {
+        return Err(stale_stop_preview());
+    }
+    let Some(identity) = observed_identity else {
         return if listed_stopped(scope, &held.vm_name)? {
             Ok(())
         } else {

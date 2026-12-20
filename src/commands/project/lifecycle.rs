@@ -105,7 +105,7 @@ struct ProviderObservation {
 impl crate::application::project::ProjectRuntimeObservation for ProviderObservation {
     fn observe(
         &self,
-        _key: &crate::application::project::ProjectScopeKey,
+        _key: &ProjectScopeKey,
         run: &crate::application::project::MachineKey,
         generation: &str,
         attempt_id: &str,
@@ -145,7 +145,7 @@ impl crate::application::project::ProjectRuntimeObservation for ProviderObservat
 impl crate::application::project::ProjectQueries for ProjectScope {
     fn project_report(
         &self,
-        scope_key: &crate::application::project::ProjectScopeKey,
+        scope_key: &ProjectScopeKey,
         budget: crate::application::project::ProbeBudget,
     ) -> std::result::Result<
         crate::application::project::ProjectReport,
@@ -493,7 +493,7 @@ impl ProjectScope {
     /// the report model expects.
     fn observe_run_until(
         &self,
-        scope_key: &crate::application::project::ProjectScopeKey,
+        scope_key: &ProjectScopeKey,
         key: &crate::application::project::MachineKey,
         run: &MachineRun,
         budget: crate::application::project::ProbeBudget,
@@ -1491,14 +1491,184 @@ fn apply_micro_one(
     Ok("running")
 }
 
+/// Whole-project confirmation created only by the lifecycle adapter.
+#[derive(Debug)]
+pub(crate) struct ProjectStopPreview {
+    pub scope: ProjectScopeKey,
+    pub targets: Vec<String>,
+    proof: StopProof,
+}
+
+#[derive(Debug)]
+struct StopProof {
+    scope: ProjectScopeKey,
+    state_dir: PathBuf,
+    manifest_fingerprint: String,
+    registry_fingerprint: [u8; 32],
+    targets: Vec<StopTarget>,
+}
+
+pub(crate) struct ProjectStopOutcome {
+    pub rows: Vec<String>,
+    pub result: Result<i32>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct StopTarget {
+    name: String,
+    observed: Option<String>,
+    tart_identity: Option<tart_backend::ProcessIdentity>,
+    stop_runtime: bool,
+}
+
+fn registry_fingerprint(current: &ProjectState) -> Result<[u8; 32]> {
+    Ok(Sha256::digest(serde_json::to_vec(current)?).into())
+}
+
+fn manifest_fingerprint(scope: &ProjectScope) -> Result<String> {
+    Ok(format!(
+        "sha256:{:x}",
+        Sha256::digest(fs::read(&scope.manifest)?)
+    ))
+}
+
+fn stale_stop_preview() -> anyhow::Error {
+    invalid("project changed after Stop preview; open a new preview".to_owned())
+}
+
+pub(crate) fn project_stop_preview(parent: &Ctx, manifest: &Path) -> Result<ProjectStopPreview> {
+    let scope = ProjectScope::open(parent, manifest)?;
+    let key = ProjectScopeKey(scope.manifest.clone());
+    let manifest_fingerprint = manifest_fingerprint(&scope)?;
+    let current = scope.read()?;
+    let registry_fingerprint = registry_fingerprint(&current)?;
+    let targets = stop_targets(&scope, &current, true)?;
+    if !targets.iter().any(|target| target.stop_runtime) {
+        return Err(invalid("no verified live machine to stop".to_owned()));
+    }
+    Ok(ProjectStopPreview {
+        scope: key.clone(),
+        targets: targets.iter().map(|target| target.name.clone()).collect(),
+        proof: StopProof {
+            scope: key,
+            state_dir: scope.ctx.state.dir,
+            manifest_fingerprint,
+            registry_fingerprint,
+            targets,
+        },
+    })
+}
+
+pub(crate) fn project_stop_confirm(
+    parent: &Ctx,
+    preview: ProjectStopPreview,
+) -> ProjectStopOutcome {
+    let mut output = StopOutput::Captured(Vec::new());
+    let result = confirm_stop(parent, preview.proof, &mut output);
+    let StopOutput::Captured(rows) = output else {
+        unreachable!("TUI uses a captured reporter")
+    };
+    ProjectStopOutcome { rows, result }
+}
+
+fn confirm_stop(parent: &Ctx, proof: StopProof, output: &mut StopOutput) -> Result<i32> {
+    let scope = ProjectScope::open(parent, &proof.scope.0)?;
+    if scope.manifest != proof.scope.0 || scope.ctx.state.dir != proof.state_dir {
+        return Err(stale_stop_preview());
+    }
+    let _guard = scope.lock()?;
+    let mut current = scope.read()?;
+    verify_stop_snapshot(&scope, &current, &proof)?;
+    let targets = stop_targets(&scope, &current, true)?;
+    if targets != proof.targets || manifest_fingerprint(&scope)? != proof.manifest_fingerprint {
+        return Err(stale_stop_preview());
+    }
+    stop_admitted(&scope, &mut current, targets, false, output)
+}
+
+fn verify_stop_snapshot(
+    scope: &ProjectScope,
+    current: &ProjectState,
+    proof: &StopProof,
+) -> Result<()> {
+    if manifest_fingerprint(scope)? != proof.manifest_fingerprint
+        || registry_fingerprint(current)? != proof.registry_fingerprint
+    {
+        return Err(stale_stop_preview());
+    }
+    Ok(())
+}
+
+enum StopOutput {
+    Cli,
+    Captured(Vec<String>),
+}
+
+impl StopOutput {
+    fn line(&mut self, line: String) -> Result<()> {
+        match self {
+            Self::Cli => out::line(line),
+            Self::Captured(rows) => {
+                const ROW_LIMIT: usize = 128;
+                if rows.len() < ROW_LIMIT {
+                    rows.push(line);
+                } else if rows.len() == ROW_LIMIT {
+                    rows.push("Additional stop output omitted".into());
+                }
+                Ok(())
+            }
+        }
+    }
+
+    fn rescue(&mut self, summary: String) {
+        if matches!(self, Self::Cli) {
+            out::rescue(summary);
+        }
+    }
+}
+
 fn stop(scope: &ProjectScope, force: bool) -> Result<i32> {
     let _guard = scope.lock()?;
     let mut current = scope.read()?;
+    let targets = stop_targets(scope, &current, false)?;
+    stop_admitted(scope, &mut current, targets, force, &mut StopOutput::Cli)
+}
+
+fn stop_targets(
+    scope: &ProjectScope,
+    current: &ProjectState,
+    verified_only: bool,
+) -> Result<Vec<StopTarget>> {
     // Every machine is admitted before the first effect: one that cannot be
     // confirmed stops the whole command with nothing changed.
     let mut targets = Vec::new();
     for (name, run) in &current.machines {
-        let observed = scope.observe_run(name, run)?;
+        let (observed, tart_identity) = if !verified_only {
+            (scope.observe_run(name, run)?, None)
+        } else if tart::is_tart(run) {
+            let (observed, identity) = tart::observe_stop_target(scope, name, run)?;
+            (observed.map(str::to_owned), identity)
+        } else {
+            (
+                api::observe_project_run_detail(
+                    &scope.ctx.cfg,
+                    name,
+                    &scope.owner,
+                    &run.generation,
+                    &run.attempt_id,
+                )?
+                .map(|proof| {
+                    if proof.attempt_id.as_deref() != Some(run.attempt_id.as_str()) {
+                        return Err(invalid(format!(
+                            "{name}: cannot verify the live start attempt"
+                        )));
+                    }
+                    Ok(proof.state)
+                })
+                .transpose()?,
+                None,
+            )
+        };
         let stop_runtime = if tart::is_tart(run) {
             match (run.phase, observed.as_deref()) {
                 (Phase::Stopped, Some("stopped")) => false,
@@ -1550,26 +1720,61 @@ fn stop(scope: &ProjectScope, force: bool) -> Result<i32> {
                 }
             }
         };
-        targets.push((name.clone(), stop_runtime));
+        if verified_only
+            && !matches!(
+                (run.phase, observed.as_deref(), stop_runtime),
+                (Phase::Ready, Some("running" | "agent_unreachable"), true)
+                    | (Phase::Stopped, Some("stopped" | "unlisted") | None, false)
+            )
+        {
+            return Err(invalid(format!(
+                "{name}: Stop preview requires a verified live or stopped run"
+            )));
+        }
+        targets.push(StopTarget {
+            name: name.clone(),
+            observed,
+            tart_identity,
+            stop_runtime,
+        });
     }
+    Ok(targets)
+}
+
+fn stop_admitted(
+    scope: &ProjectScope,
+    current: &mut ProjectState,
+    targets: Vec<StopTarget>,
+    force: bool,
+    output: &mut StopOutput,
+) -> Result<i32> {
     let total = targets.len();
     let mut stopped = 0usize;
-    for (index, (name, stop_runtime)) in targets.into_iter().enumerate() {
-        if let Err(error) = stop_one(scope, &mut current, &name, stop_runtime, force) {
+    for (
+        index,
+        StopTarget {
+            name,
+            stop_runtime,
+            tart_identity,
+            ..
+        },
+    ) in targets.into_iter().enumerate()
+    {
+        if let Err(error) = stop_one(scope, current, &name, stop_runtime, force, tart_identity) {
             let code = exit::exit_code(&error);
-            out::line(format!("{name}\tfailed\t{code}"))?;
+            output.line(format!("{name}\tfailed\t{code}"))?;
             let pending = total - index - 1;
-            out::rescue(format!(
+            output.rescue(format!(
                 "stop stopped at '{name}' (exit {code}); {stopped} machine(s) stopped, {pending} not changed"
             ));
             return Err(error.context(format!(
                 "stop stopped at '{name}' (exit {code}); {stopped} machine(s) stopped, {pending} not changed"
             )));
         }
-        out::line(format!("{name}\tstopped"))?;
+        output.line(format!("{name}\tstopped"))?;
         stopped += 1;
     }
-    out::rescue(format!("stop: {stopped} machine(s) stopped"));
+    output.rescue(format!("stop: {stopped} machine(s) stopped"));
     Ok(0)
 }
 
@@ -1581,6 +1786,7 @@ fn stop_one(
     name: &str,
     stop_runtime: bool,
     force: bool,
+    tart_identity: Option<tart_backend::ProcessIdentity>,
 ) -> Result<()> {
     if stop_runtime {
         if current.machines[name].phase != Phase::Stopping {
@@ -1589,7 +1795,7 @@ fn stop_one(
         }
         let run = &current.machines[name];
         if tart::is_tart(run) {
-            tart::stop(scope, name, run, force)?;
+            tart::stop(scope, name, run, force, tart_identity)?;
         } else {
             let outcome = classify_provider_result(api::stop_project_run(
                 &scope.ctx.cfg,
@@ -2822,6 +3028,65 @@ mod manifest_snapshot_tests {
         fs::create_dir_all(&bundle).unwrap();
         fs::write(bundle.join("vmlinux"), b"kernel").unwrap();
         fs::write(bundle.join("rootfs.ext4"), b"disk").unwrap();
+    }
+
+    #[test]
+    fn stale_stop_confirmation_refuses_before_any_machine_effect() {
+        let fixture = crate::testutil::TempDir::new(&std::env::temp_dir(), "stale-stop");
+        let manifest = fixture.join("veltile.yaml");
+        fs::write(&manifest, "original snapshot").unwrap();
+        let mut parent = parent_ctx(&fixture);
+        parent.cfg.micro_bin = "/no-provider-should-be-invoked".into();
+        let scope = scope_for(&parent, &manifest);
+        let _guard = scope.lock().unwrap();
+        let mut state = scope.read().unwrap();
+        let machine = serde_json::from_value(serde_json::json!({
+            "desired": {"image": "test", "digest": "test", "cpu": 1, "memory": 512, "exec": false},
+            "generation": "a".repeat(32),
+            "attempt_id": "b".repeat(32),
+            "disk_id": "first-disk",
+            "phase": "ready"
+        }))
+        .unwrap();
+        state.machines.insert("dev".into(), machine);
+        scope.save(&state).unwrap();
+        let key = ProjectScopeKey(scope.manifest.clone());
+        let make_proof = || StopProof {
+            scope: key.clone(),
+            state_dir: scope.ctx.state.dir.clone(),
+            manifest_fingerprint: manifest_fingerprint(&scope).unwrap(),
+            registry_fingerprint: registry_fingerprint(&state).unwrap(),
+            targets: Vec::new(),
+        };
+        let registry = scope.ctx.state.dir.join("project.json");
+        let saved = fs::read(&registry).unwrap();
+        drop(_guard);
+        let check = |proof, expected_registry: &[u8]| {
+            let outcome = project_stop_confirm(
+                &parent,
+                ProjectStopPreview {
+                    scope: key.clone(),
+                    targets: vec!["dev".into()],
+                    proof,
+                },
+            );
+            let error = outcome.result.unwrap_err();
+            assert_eq!(exit_code(&error), Failure::Invalid.code());
+            assert!(error.to_string().contains("open a new preview"));
+            assert!(outcome.rows.is_empty());
+            assert_eq!(fs::read(&registry).unwrap(), expected_registry);
+        };
+        let preview = make_proof();
+        fs::write(&manifest, "changed snapshot").unwrap();
+        check(preview, &saved);
+
+        fs::write(&manifest, "original snapshot").unwrap();
+        let preview = make_proof();
+        state.machines.get_mut("dev").unwrap().attempt_id = "c".repeat(32);
+        scope.save(&state).unwrap();
+        let current = fs::read(&registry).unwrap();
+        assert_ne!(current, saved);
+        check(preview, &current);
     }
 
     #[test]

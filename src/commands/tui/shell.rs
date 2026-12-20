@@ -9,7 +9,9 @@ use crate::{
     application::project::{
         Binding, Condition, MachineKey, ProbeBudget, ProjectPlan, ProjectReport, RuntimePhase,
     },
-    commands::project::lifecycle::{self, TUI_PROBE_QUEUED, TuiViewport},
+    commands::project::lifecycle::{
+        self, ProjectStopOutcome, ProjectStopPreview, TUI_PROBE_QUEUED, TuiViewport,
+    },
     ctx::Ctx,
 };
 use anyhow::{Context, Result};
@@ -453,6 +455,178 @@ impl PlanPanel {
     }
 }
 
+enum StopUpdate {
+    Preview(Result<ProjectStopPreview, String>),
+    Complete(ProjectStopOutcome),
+}
+
+#[derive(Default)]
+struct StopPanel {
+    showing: bool,
+    scroll: usize,
+    active: Option<mpsc::Receiver<StopUpdate>>,
+    preview: Option<ProjectStopPreview>,
+    message: Vec<String>,
+    // Join on terminal errors as well as ordinary completion: an accepted
+    // stop must not be abandoned by returning from the dashboard.
+    mutation: Option<thread::JoinHandle<()>>,
+}
+
+impl StopPanel {
+    fn open(&mut self, ctx: &Ctx, manifest: PathBuf) {
+        self.showing = true;
+        self.scroll = 0;
+        self.preview = None;
+        self.message.clear();
+        if self.active.is_some() {
+            self.message
+                .push("Previous preview is still finishing; reopen to retry".into());
+            return;
+        }
+        let read = Ctx {
+            cfg: ctx.cfg.clone(),
+            state: ctx.state.clone(),
+        };
+        let (send, receive) = mpsc::sync_channel(1);
+        match thread::Builder::new()
+            .name("vmcrate-tui-stop-preview".into())
+            .spawn(move || {
+                let result = lifecycle::project_stop_preview(&read, &manifest)
+                    .map_err(|error| format!("{error:#}"));
+                let _ = send.try_send(StopUpdate::Preview(result));
+            }) {
+            Ok(_) => self.active = Some(receive),
+            Err(error) => self.message.push(error.to_string()),
+        }
+    }
+
+    fn close(&mut self) {
+        self.showing = false;
+        self.preview = None;
+        self.message.clear();
+    }
+
+    fn confirm(&mut self, ctx: &Ctx, size: (u16, u16)) {
+        if !self.can_confirm(size) {
+            return;
+        }
+        let Some(preview) = self.preview.take() else {
+            return;
+        };
+        let ctx = Ctx {
+            cfg: ctx.cfg.clone(),
+            state: ctx.state.clone(),
+        };
+        let (send, receive) = mpsc::sync_channel(1);
+        self.scroll = 0;
+        match thread::Builder::new()
+            .name("vmcrate-tui-stop".into())
+            .spawn(move || {
+                let outcome = lifecycle::project_stop_confirm(&ctx, preview);
+                let _ = send.try_send(StopUpdate::Complete(outcome));
+            }) {
+            Ok(worker) => {
+                self.active = Some(receive);
+                self.mutation = Some(worker);
+            }
+            Err(error) => self.message.push(error.to_string()),
+        }
+    }
+
+    fn poll(&mut self) -> bool {
+        let Some(active) = &self.active else {
+            return false;
+        };
+        let result = match active.try_recv() {
+            Ok(update) => Some(update),
+            Err(mpsc::TryRecvError::Empty) => return false,
+            Err(mpsc::TryRecvError::Disconnected) => None,
+        };
+        self.active = None;
+        if let Some(worker) = self.mutation.take() {
+            let _ = worker.join();
+        }
+        if !self.showing || !self.message.is_empty() {
+            return false;
+        }
+        match result {
+            Some(StopUpdate::Preview(Ok(preview))) => self.preview = Some(preview),
+            Some(StopUpdate::Preview(Err(error))) => {
+                self.message.push(format!("Cannot preview stop: {error}"));
+            }
+            Some(StopUpdate::Complete(outcome)) => {
+                self.message.push(match outcome.result {
+                    Ok(0) => "Stop completed".into(),
+                    Ok(code) => {
+                        format!("Stop did not complete cleanly (exit {code}); refresh status")
+                    }
+                    Err(error) => format!("Stop failed; refresh status: {error:#}"),
+                });
+                self.message.extend(outcome.rows);
+            }
+            None => self
+                .message
+                .push("Stop worker ended without a result; refresh status".into()),
+        }
+        true
+    }
+
+    fn can_confirm(&self, (width, height): (u16, u16)) -> bool {
+        self.preview.as_ref().is_some_and(|preview| {
+            width >= 53
+                && height >= 5
+                && preview
+                    .targets
+                    .iter()
+                    .all(|name| name.len().saturating_add(2) < usize::from(width))
+        })
+    }
+
+    fn lines(&self, (width, height): (u16, u16)) -> Vec<(usize, String)> {
+        let mut details = Vec::new();
+        let hint = if self.mutation.is_some() {
+            details.push("Waiting for the stop result…".into());
+            "Stop is in progress; exit is disabled"
+        } else if let Some(preview) = &self.preview {
+            details.push(format!("Manifest: {}", preview.scope.0.display()));
+            details.push(format!("Machines in stop scope: {}", preview.targets.len()));
+            details.extend(preview.targets.iter().map(|name| format!("  {name}")));
+            if self.can_confirm((width, height)) {
+                "y confirm | Esc cancel | j/k scroll | q quit"
+            } else {
+                "Enlarge terminal to confirm | Esc cancel"
+            }
+        } else {
+            if self.message.is_empty() {
+                details.push("Preparing a read-only stop preview…".into());
+            } else {
+                details.extend(self.message.iter().cloned());
+            }
+            "Esc back | j/k scroll | q quit"
+        };
+        let count = usize::from(height).saturating_sub(2);
+        let offset = self.scroll.min(details.len().saturating_sub(count));
+        ["Stop project machines".to_owned(), hint.to_owned()]
+            .into_iter()
+            .chain(details.into_iter().skip(offset))
+            .take(usize::from(height))
+            .enumerate()
+            .map(|(i, text)| {
+                let safe: String = text.chars().filter(|c| !c.is_control()).collect();
+                (i, truncate(&safe, usize::from(width).saturating_sub(1)))
+            })
+            .collect()
+    }
+}
+
+impl Drop for StopPanel {
+    fn drop(&mut self) {
+        if let Some(worker) = self.mutation.take() {
+            let _ = worker.join();
+        }
+    }
+}
+
 /// Run the interactive project dashboard until the user quits.
 pub(in crate::commands) fn run_dashboard(
     ctx: &Ctx,
@@ -467,13 +641,21 @@ pub(in crate::commands) fn run_dashboard(
     let mut rows = RowsLane::default();
     let mut metrics = MetricsLane::default();
     let mut plan = PlanPanel::default();
+    let mut stop = StopPanel::default();
     let _guard = TerminalGuard::enter()?;
     let mut redraw = true;
     let mut stale = false;
     let mut size = terminal::size()?;
     loop {
         redraw |= plan.poll();
-        redraw |= rows.tick(&mut view, ctx, refresh, visible_rows(usize::from(size.1)));
+        let was_stopping = stop.mutation.is_some();
+        redraw |= stop.poll();
+        if was_stopping && stop.mutation.is_none() {
+            rows.supersede(&mut view);
+        }
+        if stop.mutation.is_none() {
+            redraw |= rows.tick(&mut view, ctx, refresh, visible_rows(usize::from(size.1)));
+        }
         let rows_completed = std::mem::take(&mut rows.completed);
         // Preview rows can lack bindings. Sample only after an accepted final
         // report and let a slower fetch finish if it still targets this run.
@@ -491,7 +673,7 @@ pub(in crate::commands) fn run_dashboard(
         // intermediate viewport report. This also prevents a manual
         // refresh from sampling once before and again after its row read.
         redraw |= metrics.poll(&mut view);
-        if rows_completed || !rows.busy() {
+        if stop.mutation.is_none() && (rows_completed || !rows.busy()) {
             redraw |= metrics.launch_pending(&mut view, ctx);
         }
         let now_stale = view
@@ -501,7 +683,9 @@ pub(in crate::commands) fn run_dashboard(
         redraw |= now_stale != stale;
         stale = now_stale;
         if redraw {
-            if plan.showing {
+            if stop.showing {
+                draw_lines(stop.lines(size))?;
+            } else if plan.showing {
                 draw_lines(plan.lines(usize::from(size.0), usize::from(size.1)))?;
             } else {
                 draw_projects(&view, size, rows.busy())?;
@@ -520,8 +704,43 @@ pub(in crate::commands) fn run_dashboard(
             Event::Key(key) if key.kind != KeyEventKind::Release => {
                 let ctrl_c =
                     key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL);
+                if stop.mutation.is_some() {
+                    continue;
+                }
                 if ctrl_c || key.code == KeyCode::Char('q') {
                     break;
+                }
+                if stop.showing {
+                    match key.code {
+                        KeyCode::Esc => stop.close(),
+                        KeyCode::Char('y')
+                            if key.kind == KeyEventKind::Press && key.modifiers.is_empty() =>
+                        {
+                            if stop.can_confirm(size) {
+                                metrics.cancel_active();
+                                rows.supersede(&mut view);
+                                stop.confirm(ctx, size);
+                            }
+                        }
+                        KeyCode::Char('j') | KeyCode::Down => {
+                            stop.scroll = stop.scroll.saturating_add(1)
+                        }
+                        KeyCode::Char('k') | KeyCode::Up => {
+                            stop.scroll = stop.scroll.saturating_sub(1)
+                        }
+                        _ => continue,
+                    }
+                    redraw = true;
+                    continue;
+                }
+                if !plan.showing
+                    && key.code == KeyCode::Char('s')
+                    && key.kind == KeyEventKind::Press
+                    && key.modifiers.is_empty()
+                {
+                    stop.open(ctx, view.manifest.clone());
+                    redraw = true;
+                    continue;
                 }
                 if key.code == KeyCode::Char('p') || (plan.showing && key.code == KeyCode::Esc) {
                     plan.toggle(ctx, view.manifest.clone());
@@ -640,7 +859,7 @@ fn project_lines(
             lines.push((row, truncate(&safe, width.saturating_sub(1))));
         }
     };
-    line(0, "vmcrate Projects | Read-only | VM actions via CLI");
+    line(0, "vmcrate Projects | Project dashboard");
     let scope = view
         .snapshot
         .as_ref()
@@ -649,10 +868,10 @@ fn project_lines(
     line(1, &scope.to_string_lossy());
     line(
         2,
-        if width < 73 {
-            "↑/↓ select | p plan | m stats | q quit"
+        if width < 75 {
+            "↑/↓ select | p plan | s stop | q quit"
         } else {
-            "j/k or arrows select | m metrics | r refresh | q/Esc/Ctrl-C quit | p plan"
+            "j/k or arrows select | p plan | s stop | m metrics | r refresh | q quit"
         },
     );
     match &view.snapshot {

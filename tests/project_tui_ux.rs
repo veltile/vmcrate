@@ -256,8 +256,9 @@ mod pty {
                 80,
                 24,
             );
-            terminal.until("vmcrate Projects | Read-only | VM actions via CLI");
-            terminal.until("j/k or arrows select | m metrics | r refresh | q/Esc/Ctrl-C quit");
+            terminal.until("vmcrate Projects | Project dashboard");
+            terminal
+                .until("j/k or arrows select | p plan | s stop | m metrics | r refresh | q quit");
             terminal.until("No machines applied");
             terminal.send(b"r");
             terminal.send(quit);
@@ -298,6 +299,29 @@ mod pty {
         terminal.send(b"q");
         let (exit, output) = terminal.finish();
         assert!(exit.success(), "{output}");
+        assert!(!fixture.0.join("state").exists());
+    }
+
+    #[test]
+    fn stop_without_an_owned_target_cannot_confirm_or_write() {
+        let fixture = Fixture::new();
+        let mut terminal = Terminal::start(
+            fixture.command(&["project", "tui", "-f", "veltile.yaml"]),
+            100,
+            24,
+        );
+        terminal.until("No machines applied");
+        terminal.send(b"sy");
+        terminal.until("Stop project machines");
+        terminal.until("Cannot preview stop:");
+        terminal.send(b"y");
+        let before_back = terminal.output.len();
+        terminal.send(b"\x1b");
+        terminal.until_after("No machines applied", before_back);
+        terminal.send(b"q");
+        let (exit, output) = terminal.finish();
+        assert!(exit.success(), "{output}");
+        assert!(!output.contains("y confirm") && !output.contains("Stop completed"));
         assert!(!fixture.0.join("state").exists());
     }
 
