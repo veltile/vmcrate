@@ -624,13 +624,38 @@ pub(super) fn stats(
     tart::guest_stats(&transport(scope, &held.vm_name)?, name)
 }
 
-/// The provider stream only: what `tart run` printed for the last attempt.
-pub(super) fn log_tail(scope: &ProjectScope, name: &str, run: &MachineRun) -> Result<String> {
+/// The combined outcome of the machine's two log sources (the `tart run`
+/// stream and the project log): nothing has logged yet, or the tail text.
+/// A missing file is the "not logged yet" verdict only when BOTH sources
+/// are missing; any other read failure propagates.
+pub(super) enum LogTail {
+    NoneYet,
+    Text(String),
+}
+
+/// The provider stream only: what `tart run` printed for the last attempt
+/// plus the machine's project log, decided exactly like the micro source —
+/// both sources missing is "not logged yet", any other read failure is an
+/// error, otherwise the same concatenation as always (32 KiB per source).
+pub(super) fn log_tail(scope: &ProjectScope, name: &str, run: &MachineRun) -> Result<LogTail> {
     // Reading the log requires the record only to prove the machine is ours.
     held(scope, name, run)?.with_context(|| format!("{name}: no Tart record for logs"))?;
-    Ok(
-        crate::logging::read_tail(&slot(scope, name).join(TART_LOG), 32 * 1024).unwrap_or_default()
-            + &crate::logging::read_tail(&scope.ctx.state.log_file(name), 32 * 1024)
-                .unwrap_or_default(),
-    )
+    let mut text = String::new();
+    let mut missing = 0;
+    let sources = [
+        slot(scope, name).join(TART_LOG),
+        scope.ctx.state.log_file(name),
+    ];
+    for path in &sources {
+        match crate::logging::read_tail(path, 32 * 1024) {
+            Ok(tail) => text.push_str(&tail),
+            Err(error) if is_not_found(&error) => missing += 1,
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(if missing == 2 {
+        LogTail::NoneYet
+    } else {
+        LogTail::Text(text)
+    })
 }
