@@ -1125,6 +1125,47 @@ fn logs_refuses_when_the_project_log_cannot_be_read() {
     assert!(stdout(&out).is_empty(), "{}", out_str(&out));
 }
 
+/// A present source that has logged nothing is a successful empty read, not
+/// the "not logged yet" verdict: the marker is reserved for BOTH sources
+/// missing (the `log_tail` decision), so an empty `tart.log` beside a still
+/// missing project log is exit 0 with an empty `[provider]` body.
+#[test]
+fn logs_empty_tart_stream_without_the_project_log_is_an_empty_success() {
+    let p = Project::applied(
+        "pt-log-empty-tart",
+        &["web"],
+        &machine("web", "    policy: {exec: {mode: allow}}\n"),
+    );
+    fs::write(p.slot("web").join("tart.log"), "").unwrap();
+    let _ = fs::remove_file(p.home.join("logs").join("web.log"));
+    let out = p.run(&["logs", "web"], &[]);
+    assert_eq!(code(&out), Some(0), "{}", out_str(&out));
+    assert_eq!(
+        stdout(&out),
+        "[provider]\n\n[boot] unavailable\n[agent] unavailable\n"
+    );
+}
+
+/// The mirror case: the project log present but empty while the `tart run`
+/// stream has not been written yet — the same successful empty read with no
+/// marker, because the marker answers only BOTH sources missing.
+#[test]
+fn logs_empty_project_log_without_the_tart_stream_is_an_empty_success() {
+    let p = Project::applied(
+        "pt-log-empty-proj",
+        &["web"],
+        &machine("web", "    policy: {exec: {mode: allow}}\n"),
+    );
+    let _ = fs::remove_file(p.slot("web").join("tart.log"));
+    fs::write(p.home.join("logs").join("web.log"), "").unwrap();
+    let out = p.run(&["logs", "web"], &[]);
+    assert_eq!(code(&out), Some(0), "{}", out_str(&out));
+    assert_eq!(
+        stdout(&out),
+        "[provider]\n\n[boot] unavailable\n[agent] unavailable\n"
+    );
+}
+
 /// The readable case keeps the exact two-source concatenation: the machine's
 /// `tart run` stream first, then the project log, redacted and bounded.
 #[test]
