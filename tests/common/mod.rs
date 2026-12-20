@@ -100,7 +100,10 @@ case "$cmd" in
     exec "$FAKE/tart run/runner" "$name" ;;
   exec)
     [ "${1:-}" = -i ] || { echo "fake tart: exec needs -i <vm>" >&2; exit 2; }; name="$2"; shift 2
-    [ "${1:-}" = -- ] || { echo "fake tart: exec needs -- before the guest argv" >&2; exit 2; }; shift
+    # like real Tart 2.42: everything after the VM name IS the guest argv —
+    # no separator is required, stripped or rejected; a `--` in the program
+    # position reaches the guest and fails there, silently, with exit 125
+    [ "${1:-}" = -- ] && exit 125
     [ "$(state_of "$name")" = running ] || { echo "fake tart: VM $name is not running" >&2; exit 1; }
     [ ! -f "$FAKE/run-crashes" ] || { echo "fake tart: VM $name: guest agent is unreachable" >&2; exit 1; }
     log "guest[$name] $*"
@@ -110,7 +113,7 @@ case "$cmd" in
         : > "$FAKE/poweroff.$name"; exit 0 ;;
       "/bin/sh -c LC_ALL=C awk "*) cat "$FAKE/procfs"; exit 0 ;;
     esac
-    # anything else is the caller's own guest command
+    # anything else is the caller's own guest command, executed verbatim
     exec "$@" ;;
   delete)
     name="$1"
