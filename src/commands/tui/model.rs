@@ -21,12 +21,16 @@ pub(super) enum MetricsOutcome {
 }
 
 /// The metrics lane's current request for the selected machine: its ticket
-/// identity and, once it arrives, the outcome. Superseded like the rows
-/// lane — selection changes and `r` drop the slot, and a late reply for a
-/// superseded ticket can never render.
+/// identity, the verified run it was pinned to, and, once it arrives, the
+/// outcome. Superseded like the rows lane — selection changes and `r` drop
+/// the slot, and a late reply for a superseded ticket can never render.
 pub(super) struct MetricsSlot {
     pub(super) ticket: Ticket,
     pub(super) machine: MachineKey,
+    /// The `(generation, attempt)` of the `Binding::Verified` run the fetch
+    /// was pinned to. When the selected row's binding moves to another run,
+    /// this slot is stale display state, never a sample of the current run.
+    pub(super) identity: (String, String),
     pub(super) outcome: Option<MetricsOutcome>,
 }
 
@@ -70,9 +74,14 @@ impl View {
         Some(ticket)
     }
 
-    /// Issue a metrics ticket for one machine, superseding any earlier
-    /// metrics request. Its sequence is independent of the rows lane's.
-    pub(super) fn start_metrics(&mut self, machine: MachineKey) -> Option<Ticket> {
+    /// Issue a metrics ticket for one machine's verified run, superseding
+    /// any earlier metrics request. Its sequence is independent of the rows
+    /// lane's.
+    pub(super) fn start_metrics(
+        &mut self,
+        machine: MachineKey,
+        identity: (String, String),
+    ) -> Option<Ticket> {
         self.metrics_sequence = self.metrics_sequence.checked_add(1)?;
         let ticket = Ticket {
             manifest: self.manifest.clone(),
@@ -82,6 +91,7 @@ impl View {
         self.metrics = Some(MetricsSlot {
             ticket: ticket.clone(),
             machine,
+            identity,
             outcome: None,
         });
         Some(ticket)
@@ -103,11 +113,19 @@ impl View {
         self.metrics = None;
     }
 
-    /// The metrics slot while it still belongs to this machine.
-    pub(super) fn metrics_for(&self, machine: &MachineKey) -> Option<&MetricsSlot> {
-        self.metrics
-            .as_ref()
-            .filter(|slot| slot.machine == *machine)
+    /// The metrics slot while it still belongs to this machine's exact
+    /// verified run. A different run identity is stale display state — the
+    /// caller renders "sampling", never the other run's sample.
+    pub(super) fn metrics_for(
+        &self,
+        machine: &MachineKey,
+        identity: (&str, &str),
+    ) -> Option<&MetricsSlot> {
+        self.metrics.as_ref().filter(|slot| {
+            slot.machine == *machine
+                && slot.identity.0 == identity.0
+                && slot.identity.1 == identity.1
+        })
     }
 
     pub(super) fn invalidate_rows(&mut self) {
@@ -239,6 +257,8 @@ mod tests {
 
     /// The metrics lane is superseded like the rows lane: a reply for a
     /// superseded ticket cannot land, and a new request has no outcome yet.
+    /// The slot also carries the pinned run identity: while the slot holds
+    /// run one, a lookup for run two must not see run one's sample.
     #[test]
     fn metrics_replies_follow_their_ticket_and_supersede_with_the_selection() {
         let mut view = View::new("a.yaml".into());
@@ -246,8 +266,12 @@ mod tests {
             scope: ProjectScopeKey("a.yaml".into()),
             machine: "agent".into(),
         };
-        let stale = view.start_metrics(key.clone()).unwrap();
-        let current = view.start_metrics(key.clone()).unwrap();
+        let stale = view
+            .start_metrics(key.clone(), ("g1".into(), "a1".into()))
+            .unwrap();
+        let current = view
+            .start_metrics(key.clone(), ("g1".into(), "a1".into()))
+            .unwrap();
         assert_ne!(stale, current);
         assert!(
             !view.finish_metrics(&stale, MetricsOutcome::Reason("stale".into()),),
@@ -255,16 +279,25 @@ mod tests {
         );
         let slot = view.metrics.as_ref().unwrap();
         assert_eq!(slot.machine, key);
+        assert_eq!(slot.identity, ("g1".into(), "a1".into()));
         assert!(slot.outcome.is_none(), "the current request is in flight");
         assert!(view.finish_metrics(
             &current,
             MetricsOutcome::Sample(serde_json::json!({"status": "ok", "sample": null})),
         ));
-        assert!(view.metrics_for(&key).unwrap().outcome.is_some());
+        assert!(
+            view.metrics_for(&key, ("g1", "a1"))
+                .unwrap()
+                .outcome
+                .is_some()
+        );
+        // A different verified run of the same machine is NOT this slot: the
+        // old run's sample can never render beside the new run's row.
+        assert!(view.metrics_for(&key, ("g2", "a2")).is_none());
         // A selection change drops the slot: nothing renders for the old
         // machine afterwards.
         view.invalidate_metrics();
-        assert!(view.metrics_for(&key).is_none());
+        assert!(view.metrics_for(&key, ("g1", "a1")).is_none());
         assert!(!view.finish_metrics(&current, MetricsOutcome::Reason("late".into()),));
     }
 }

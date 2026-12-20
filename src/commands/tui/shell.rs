@@ -221,7 +221,9 @@ impl MetricsLane {
         let Some((machine, generation, attempt)) = verified_selection(view) else {
             return;
         };
-        let Some(ticket) = view.start_metrics(machine.clone()) else {
+        let Some(ticket) =
+            view.start_metrics(machine.clone(), (generation.clone(), attempt.clone()))
+        else {
             return;
         };
         let (sender, receiver) = mpsc::sync_channel(1);
@@ -398,7 +400,12 @@ fn metrics_line(view: &View, report: &ProjectReport, selected: Option<usize>) ->
         Binding::Verified(run) => run,
         _ => return "Guest metrics unavailable: exact current run is not verified".into(),
     };
-    let Some(slot) = view.metrics_for(&identity.machine) else {
+    // The slot must belong to THIS verified run: after the machine's run was
+    // replaced, the auto-refresh path renders the new row while the slot
+    // still holds the old run — that sample must never show again, so the
+    // slot reads as absent (a refetch is warranted at the next supersession).
+    let Some(slot) = view.metrics_for(&identity.machine, (&identity.generation, &identity.attempt))
+    else {
         return "Guest metrics: sampling".into();
     };
     match &slot.outcome {

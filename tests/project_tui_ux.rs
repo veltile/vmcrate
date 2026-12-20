@@ -381,6 +381,106 @@ esac
         assert_eq!(fs::read_to_string(state).unwrap(), original);
     }
 
+    /// The metrics slot is pinned to the verified run it fetched. When the
+    /// machine's run is replaced (the registry and the provider's answers
+    /// move to a new generation and attempt), the next auto-refresh renders
+    /// the new run's row while the slot still holds the old one — the bottom
+    /// line must fall back to "sampling", never show the old sample again,
+    /// and the new run is not fetched until a supersession trigger.
+    #[test]
+    fn a_replaced_run_never_inherits_the_previous_sample() {
+        let fixture = Fixture::new();
+        let manifest = fixture.0.join("bewray.yaml");
+        let owner = format!(
+            "p{:x}",
+            Sha256::digest(manifest.as_os_str().as_encoded_bytes())
+        );
+        let scope = fixture.0.join("state/p").join(&owner[..25]);
+        let slot = scope.join("micro/demo");
+        fs::create_dir_all(&slot).unwrap();
+        let gen1 = "abababababababababababababababab";
+        let att1 = "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd";
+        let gen2 = "11111111111111111111111111111111";
+        let att2 = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
+        let fake = fixture.0.join("fake-dir");
+        fs::create_dir_all(&fake).unwrap();
+        fs::write(fake.join("gen.txt"), gen1).unwrap();
+        fs::write(fake.join("att.txt"), att1).unwrap();
+        let registry = |generation: &str, attempt: &str| {
+            serde_json::json!({"owner": owner, "machines": {"demo": {
+                "phase":"ready", "generation": generation, "attempt_id": attempt,
+                "desired": {"image": "fixture", "digest": "fixture", "cpu": 1, "memory": 384, "exec": false}
+            }}})
+            .to_string()
+        };
+        let state = scope.join("project.json");
+        fs::write(&state, registry(gen1, att1)).unwrap();
+        fs::write(slot.join("instance.conf"), format!("ATTEMPT_ID={att1}\n")).unwrap();
+        let fake_dir = fake.display();
+        let provider = fixture.0.join("fake-provider");
+        fs::write(&provider, format!(r#"#!/bin/sh
+FAKE="{fake_dir}"
+printf '%s\n' "$*" >> "$FAKE/calls"
+case "$1" in
+  status)
+    printf '{{"schema_version":2,"image":null,"name":"demo","pid":123,"state":"running","generation":"%s","attempt_id":"%s","owner_run_id":"{owner}","agent":{{"peer":"v2","exec2":true,"flush":true}}}}\n' "$(cat "$FAKE/gen.txt")" "$(cat "$FAKE/att.txt")" ;;
+  stats)
+    gen="$(cat "$FAKE/gen.txt")"; up=1000; [ "$gen" = "{gen2}" ] && up=9000
+    printf '{{"schema_version":1,"name":"demo","source":"guest","status":"ok","sample":{{"cpu_total_ticks":10,"cpu_busy_ticks":4,"uptime_ms":%s,"mem_total_bytes":2048,"mem_available_bytes":null}}}}\n' "$up" ;;
+  *) exit 2 ;;
+esac
+"#, owner = owner, gen2 = gen2)).unwrap();
+        fs::set_permissions(&provider, fs::Permissions::from_mode(0o700)).unwrap();
+        let mut terminal = Terminal::start(
+            fixture.command(&["project", "tui", "-f", "bewray.yaml", "--refresh", "1"]),
+            80,
+            24,
+        );
+        terminal.until("running  verified");
+        terminal.send(b"m");
+        terminal.until("Guest metrics: cpu 4/10 ticks");
+        // The machine's run is replaced: registry and provider answers move
+        // to a new generation and attempt (the rename keeps the registry
+        // read atomic).
+        let staged = scope.join("project.json.new");
+        fs::write(&staged, registry(gen2, att2)).unwrap();
+        fs::rename(&staged, &state).unwrap();
+        fs::write(fake.join("gen.txt"), gen2).unwrap();
+        fs::write(fake.join("att.txt"), att2).unwrap();
+        // The auto-refresh verifies the new run; the slot is pinned to the
+        // old one, so the bottom line reads "sampling" a second time.
+        let started = Instant::now();
+        loop {
+            terminal.read();
+            let rendered = String::from_utf8_lossy(&terminal.output);
+            if rendered.matches("Guest metrics: sampling").count() >= 2 {
+                break;
+            }
+            assert!(
+                started.elapsed() < Duration::from_secs(6),
+                "the replaced run never re-rendered: {}",
+                String::from_utf8_lossy(&terminal.output)
+            );
+            thread::sleep(Duration::from_millis(50));
+        }
+        let rendered = String::from_utf8_lossy(&terminal.output);
+        // The dashboard redraws whole frames, so the pre-replacement sample
+        // appears in several frames; the invariant is the LAST rendered
+        // metrics line: the fallback, never the old run's sample again.
+        let last_metrics = rendered.rfind("Guest metrics").unwrap();
+        assert!(
+            rendered[last_metrics..].starts_with("Guest metrics: sampling"),
+            "the last rendered metrics line must be the replaced-run fallback: {rendered}"
+        );
+        // The new run's distinct sample was never fetched.
+        assert_eq!(rendered.matches("up 9.000s").count(), 0, "{rendered}");
+        terminal.send(b"q");
+        let (exit, output) = terminal.finish();
+        assert!(exit.success(), "{output}");
+        // The lane never writes the registry it reads.
+        assert_eq!(fs::read_to_string(state).unwrap(), registry(gen2, att2));
+    }
+
     #[test]
     fn slow_probe_keeps_navigation_responsive_and_next_viewport_starts_with_selected() {
         let fixture = Fixture::new();
