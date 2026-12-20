@@ -235,13 +235,13 @@ them by the status output: [docs/recovery.md](docs/recovery.md).
 
 | Profile | Evidence |
 |---|---|
-| `macos/arm64 full/tart` | live-run 2026-12-19: **PASS** on macOS 27.0 / Apple M3 Max (bare metal) with vmcrate `dbc9e7e` + vmicro `391b320` — a fresh nonce over the guest channel, `exec` statuses, `stats`, `stop`, `stop --force`, `destroy`; plus the offline end-to-end test with a FAKE tart (`tests/project_tart.rs`) |
-| `macos/arm64 micro/micro` | live-run 2026-12-19, same pair and host (Apple Virtualization): `apply`, `status`, `exec`, `stats`, `stop`, `destroy` passed; live-run 2026-12-20: the full E2E recipe passed in one attempt — a fresh nonce marker byte-exact over the guest channel, statuses passed through, the `stop` receipt `flush: confirmed`; plus offline tests with a FAKE vmicro |
-| `linux/arm64 micro/micro` | On Linux the product path has been exercised only in a disposable nested-KVM laboratory, as root (six runs up to 2026-12-20): one full lifecycle of a project — `apply`, `exec` with a fresh nonce, `stats`, `stop`, `destroy --confirm` — passes there with Firecracker and jailer v1.19.0. The Linux ARM64 fixture tests purge completion and retirement evidence. Two full Firecracker cycles on KVM remain unverified. Older history without completion still blocks recreation (`retained_history`). |
+| `macos/arm64 full/tart` | **Live PASS:** TUI Plan, initial Apply and ordinary Stop; CLI guest Exec/Stats/Logs and Destroy. TUI Destroy was correctly refused; TUI resume was not exercised. |
+| `macos/arm64 micro/micro` | An earlier Apple Virtualization CLI E2E passed. **Current TUI HOLD:** Apply passed, but Stop could not prove the process identity (`cannot read process identity`); no end-to-end PASS for the current candidate. |
+| `linux/arm64 micro/micro` | **Nested lab PASS:** Firecracker/KVM on Linux ARM64 as root, both with a direct Apple Virtualization lab and in UTM. The current TUI checks covered Plan, cancellation, Apply, Stop, resume with data retained, and confirmed Destroy with empty state. An earlier UTM candidate passed 26 checks, including guest Exec/Stats and isolation. Native bare metal, non-root and x86-64 remain unverified. |
 | Windows and x86-64 hosts | not claimed by this release |
 
-Two profiles carry a full live PASS, and one none. Read the labels
-precisely: [support matrix](docs/support-matrix.md), [E2E recipe](docs/e2e.md), and the
+These results are not interchangeable: the nested Linux run does not establish
+production-host support, and no live route between guests is implemented. See the [support matrix](docs/support-matrix.md), [E2E recipe](docs/e2e.md), and the
 [release notes](docs/releases/0.1.1.md).
 
 ## Development

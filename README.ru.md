@@ -241,12 +241,13 @@ vmcrate project exec -f veltile.yaml sandbox -- /path/to/program
 
 | Профиль | Свидетельства |
 |---|---|
-| `macos/arm64 full/tart` | живой прогон 2026-12-19: **PASS** на macOS 27.0 / Apple M3 Max (без вложенности) с vmcrate `dbc9e7e` + vmicro `391b320` — свежий nonce по гостевому каналу, коды выхода `exec`, `stats`, `stop`, `stop --force`, `destroy`; плюс офлайн end-to-end тест с ФЕЙКОВЫМ tart (`tests/project_tart.rs`) |
-| `macos/arm64 micro/micro` | живой прогон 2026-12-19, та же пара и тот же хост (Apple Virtualization): `apply`, `status`, `exec`, `stats`, `stop`, `destroy` прошли; живой прогон 2026-12-20: весь E2E-рецепт прошёл с первой попытки — свежий маркер-nonce байт-в-байт по гостевому каналу, коды выхода переданы как есть, квитанция `stop` `flush: confirmed`; плюс офлайн-тесты с ФЕЙКОВЫМ vmicro |
-| `linux/arm64 micro/micro` | На Linux продуктовый путь проходил только в одноразовой вложенной KVM-лаборатории, под root (шесть прогонов до 2026-12-20): один полный жизненный цикл проекта — `apply`, `exec` со свежим nonce, `stats`, `stop`, `destroy --confirm` — проходит там с Firecracker и jailer v1.19.0. Повторное создание после удаления проверено на уровне квитанций в Linux ARM64. Два полных цикла с Firecracker на KVM ещё не подтверждены. Старая история без подтверждения удаления блокирует создание (`retained_history`). |
+| `macos/arm64 full/tart` | **Живой PASS:** Plan, первый Apply и штатный Stop через TUI; гостевые Exec/Stats/Logs и Destroy через CLI. В TUI проверен штатный отказ удалять Tart; возобновление через TUI не проверялось. |
+| `macos/arm64 micro/micro` | Более ранний CLI E2E на Apple Virtualization прошёл. **Текущий TUI HOLD:** Apply прошёл, но Stop не подтвердил идентичность процесса (`cannot read process identity`); сквозного PASS для текущего кандидата нет. |
+| `linux/arm64 micro/micro` | **Вложенный стенд PASS:** Linux ARM64 с Firecracker/KVM под root через прямой Apple Virtualization и через UTM. Текущий TUI-прогон проверил Plan, отмену, Apply, Stop, возобновление с сохранением данных и подтверждённое удаление с пустым состоянием. Ранее в UTM прошли 26 проверок, включая гостевые Exec/Stats и изоляцию. Bare metal, запуск без root и x86-64 не подтверждены. |
 | Хосты Windows и x86-64 | не заявлены этим релизом |
 
-Два профиля имеют полный живой PASS, один — ничего. Читайте метки точно:
+Вложенный Linux-прогон не подтверждает готовность на продакшен-хосте.
+Маршруты между гостями пока не реализованы. Подробнее:
 [матрица поддержки](docs/support-matrix.md), [E2E-рецепт](docs/e2e.md) и
 [заметки о релизе](docs/releases/0.1.1.md).
 

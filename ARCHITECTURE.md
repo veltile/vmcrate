@@ -23,10 +23,10 @@ by [tests/legacy_removed.rs:123](tests/legacy_removed.rs)
 the unit test [src/cli.rs:167](src/cli.rs)
 `project_surface_parses_and_everything_else_is_rejected`).
 
-Commands are either **read-only** (`validate`, static `plan`, `status`, `tui`,
-`logs`, `stats`) or **mutating** (`apply`, `stop`, `destroy`, `exec`). Read-only
-commands take no operation lock and write nothing; mutating commands admit the
-whole machine set under the project lock before the first effect
+Query commands (`validate`, static `plan`, `status`, `logs`, `stats`) do not
+change machine state. The TUI uses the same read-only plan and offers fenced
+Apply, Stop and Destroy: preview alone has no effects; explicit confirmation
+revalidates the approved scope and state under the project lock
 ([src/commands/project/lifecycle.rs:1-5](src/commands/project/lifecycle.rs)
 module doc).
 
@@ -94,9 +94,10 @@ module doc).
   ([src/commands/tui.rs:320-325](src/commands/tui.rs) `run_project`). The
   registry preview is emitted before any provider work, probes are bounded by
   a shared budget and a 64-row cap, and the registry read is limited to 2 MiB
-  with no lock taken
-  ([src/commands/project/lifecycle.rs:2413-2454](src/commands/project/lifecycle.rs),
-  `tui_report` at [2458](src/commands/project/lifecycle.rs)).
+  with no lock taken for the dashboard query. Confirmed actions call
+  `project_apply_confirm`, `project_stop_confirm`, and `project_destroy_confirm`
+  in [lifecycle.rs](src/commands/project/lifecycle.rs); the TUI does not spawn
+  the CLI. Tart resume and destruction are not available through the TUI.
 - **[src/commands/remote.rs](src/commands/remote.rs)** — `project exec` for the
   microVM profiles: one monotonic `Deadline` computed at entry covers the
   status probe, the spawn and the child wait; the runtime's reserved statuses
@@ -463,7 +464,7 @@ Each of these is a decision, not a gap — see
 | I9 | Records without a valid attempt binding are refused, not converted; a foreign binding is never adopted | [src/commands/project/lifecycle.rs:443-454](src/commands/project/lifecycle.rs), [src/commands/project/lifecycle/tart.rs:146-172](src/commands/project/lifecycle/tart.rs) | [tests/project_recovery.rs:288](tests/project_recovery.rs), [392](tests/project_recovery.rs) |
 | I10 | A Tart machine is the kernel identity of its `tart run` process; kernel/provider disagreement is an error | [src/backends/tart.rs:377-444](src/backends/tart.rs), [src/commands/project/lifecycle/tart.rs:190-218](src/commands/project/lifecycle/tart.rs) | the offline lifecycle suites [tests/cli.rs](tests/cli.rs), [tests/project_recovery.rs](tests/project_recovery.rs) (the fake `tart run` is a real process whose kernel identity appears and disappears) |
 | I11 | Every provider call is bounded (30 s query / 120 s mutation) and killed with its process group | [src/backends/mod.rs:233-237](src/backends/mod.rs), [263-378](src/backends/mod.rs) | `run_bounded` deadlines in the same unit; harness asserts argv/logs in [tests/common/mod.rs:39-125](tests/common/mod.rs) |
-| I12 | Read-only commands contact no provider and write nothing | [src/commands/project.rs:3-7](src/commands/project.rs), [src/commands/project/lifecycle.rs:1781-1786](src/commands/project/lifecycle.rs) | [tests/project_cli_ux.rs:236](tests/project_cli_ux.rs), [tests/project_admission_fence.rs:201](tests/project_admission_fence.rs) |
+| I12 | Static plan contacts no provider and writes nothing | [src/commands/project.rs:3-7](src/commands/project.rs), [src/commands/project/lifecycle.rs:1781-1786](src/commands/project/lifecycle.rs) | [tests/project_cli_ux.rs:236](tests/project_cli_ux.rs), [tests/project_admission_fence.rs:201](tests/project_admission_fence.rs) |
 | I13 | Admission of the whole mutable set happens before the first effect, under the project lock | [src/commands/project/lifecycle.rs:1086-1098](src/commands/project/lifecycle.rs) (apply), [1482-1545](src/commands/project/lifecycle.rs) (stop), [1617-1631](src/commands/project/lifecycle.rs) (destroy) | [tests/project_admission_fence.rs:120](tests/project_admission_fence.rs), [201](tests/project_admission_fence.rs), [338](tests/project_admission_fence.rs) |
 | I14 | An interrupted phase is reconciled, never guessed: `reconciliation_required`, attempt-keyed receipts, disk-identity proofs | [src/commands/project/lifecycle.rs:884-927](src/commands/project/lifecycle.rs), [src/backends/micro.rs:1160-1214](src/backends/micro.rs) | [tests/project_recovery.rs:315](tests/project_recovery.rs), [416](tests/project_recovery.rs), [528](tests/project_recovery.rs), [648](tests/project_recovery.rs) |
 | I15 | Apply never downloads; images come from the local cache / local bundle verified by digest | [src/commands/project/lifecycle/tart.rs:242-250](src/commands/project/lifecycle/tart.rs), [src/commands/project/lifecycle.rs:954-975](src/commands/project/lifecycle.rs) | fake-cache behaviour in [tests/common/mod.rs:46-47](tests/common/mod.rs), [70-74](tests/common/mod.rs); digest recipe [tests/common/mod.rs:519-529](tests/common/mod.rs) |
