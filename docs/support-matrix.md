@@ -11,15 +11,16 @@ result (exit 3) before any provider is contacted.
 |---|---|---|---|---|---|
 | `macos/arm64 full/tart` | macOS on Apple Silicon | `tart` (Tart 2.42.x) | `linux/arm64` only | `validate`, static `plan`, `apply` (clone from the local Tart cache, start, readiness), `status`, `exec` over the held channel, `stats`, `logs`, `tui`, `stop`, `destroy`; `policy.network: allow` rides Tart's shared NAT | **live-run 2026-12-19: PASS** — `vmcrate project` on a real VM (macOS 27.0, Apple M3 Max, Tart 2.42.0, bare metal), pair vmcrate `dbc9e7e` / vmicro `391b320`: `validate`, `plan`, `apply`, `status`, `exec` (fresh nonce marker and passed-through statuses), `stats`, `stop`, `stop --force`, `destroy`, receipts recorded — `logs` and `tui` were not exercised; plus the offline end-to-end test with a FAKE tart (`tests/project_tart.rs`) |
 | `macos/arm64 micro/micro` | macOS on Apple Silicon | `micro` (pinned `vmicro`, Apple Virtualization) | `linux/arm64` only | same command set; no network device — `policy.network: allow` is refused; image is a local `vmlinux` + `rootfs.ext4` bundle pinned by `imageDigest` | **live-run 2026-12-19: PASS (lifecycle)** and **live-run 2026-12-20: PASS (full recipe, nonce marker included)** — same host and pair (vmcrate `dbc9e7e` / vmicro `391b320`), Apple Virtualization through an ad hoc signed helper built from vmicro `391b320`: on 2026-12-19, `validate`, `plan`, `apply` (4 s), `status`, `exec` (guest output and exit statuses carried), `stats`, `stop`, `destroy` with receipts — `logs` and `tui` were not exercised; on 2026-12-20 the whole [e2e recipe](e2e.md) passed in one attempt with a disposable end-to-end bundle (the official kernel and rootfs plus one static `/busybox`, digest `sha256:da7182b9…`): `validate`, static `plan`, `apply` (2 s), `status`, nonce `exec` with stdout byte-exact `e2e-<nonce>` (exit 0), statuses passed through (`exit 42` → 42), `stats`, `stop` (`flush: confirmed`), `destroy` preview and `destroy --confirm` with receipts; plus offline tests with a FAKE vmicro |
-| `linux/arm64 micro/micro` | arm64 Linux host | `micro` (pinned `vmicro`, Firecracker/KVM) | `linux/arm64` only | same command set as `macos/arm64 micro/micro` | cross-compiled only, never executed; live: NOT verified. The first live attempt on 2026-12-20 (a disposable nested Linux VM, KVM) showed that the Firecracker path of 0.1.0-rc.1 did not run end to end; this release does not claim it |
+| `linux/arm64 micro/micro` | arm64 Linux host | `micro` (pinned `vmicro`, Firecracker/KVM) | `linux/arm64` only | same command set as `macos/arm64 micro/micro` | no completed live run on a production host. On Linux the product path has been exercised only in a disposable nested-KVM laboratory, as root (six runs up to 2026-12-20): one full lifecycle of a project — `apply`, `exec` with a fresh nonce, `stats`, `stop`, `destroy --confirm` — passes there with Firecracker and jailer v1.19.0; a project cannot yet be created a second time on the same state (`retained_history`), because the runtime's purge journal exists on macOS only. The profile is therefore not a claimed host of this release |
 
 ## Not verified in this release
 
 Two of the three profiles have recorded live runs (2026-12-19 and 2026-12-20); the
 Evidence column says exactly what passed. Still not verified:
 
-- `linux/arm64 micro/micro` — no completed live run; cross-compiled only (see the
-  Evidence column).
+- `linux/arm64 micro/micro` — no completed live run on a production host; on Linux
+  the product path has been exercised only in a disposable nested-KVM laboratory
+  (see the Evidence column).
 
 No profile may carry a "passed" label beyond what a recorded verdict supports
 (see [e2e.md](e2e.md)).

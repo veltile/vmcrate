@@ -235,7 +235,7 @@ them by the status output: [docs/recovery.md](docs/recovery.md).
 |---|---|
 | `macos/arm64 full/tart` | live-run 2026-12-19: **PASS** on macOS 27.0 / Apple M3 Max (bare metal) with vmcrate `dbc9e7e` + vmicro `391b320` — a fresh nonce over the guest channel, `exec` statuses, `stats`, `stop`, `stop --force`, `destroy`; plus the offline end-to-end test with a FAKE tart (`tests/project_tart.rs`) |
 | `macos/arm64 micro/micro` | live-run 2026-12-19, same pair and host (Apple Virtualization): `apply`, `status`, `exec`, `stats`, `stop`, `destroy` passed; live-run 2026-12-20: the full E2E recipe passed in one attempt — a fresh nonce marker byte-exact over the guest channel, statuses passed through, the `stop` receipt `flush: confirmed`; plus offline tests with a FAKE vmicro |
-| `linux/arm64 micro/micro` | cross-compiled only, never executed; live: NOT verified |
+| `linux/arm64 micro/micro` | On Linux the product path has been exercised only in a disposable nested-KVM laboratory, as root (six runs up to 2026-12-20): one full lifecycle of a project — `apply`, `exec` with a fresh nonce, `stats`, `stop`, `destroy --confirm` — passes there with Firecracker and jailer v1.19.0; a project cannot yet be created a second time on the same state (`retained_history`), because the runtime's purge journal exists on macOS only. The profile is therefore not a claimed host of this release |
 | Windows and x86-64 hosts | not claimed by this release |
 
 Two profiles carry a full live PASS, and one none. Read the labels
