@@ -241,7 +241,7 @@ vmcrate project exec -f bewray.yaml sandbox -- /path/to/program
 |---|---|
 | `macos/arm64 full/tart` | живой прогон 2026-12-19: **PASS** на macOS 27.0 / Apple M3 Max (без вложенности) с vmcrate `dbc9e7e` + vmicro `391b320` — свежий nonce по гостевому каналу, коды выхода `exec`, `stats`, `stop`, `stop --force`, `destroy`; плюс офлайн end-to-end тест с ФЕЙКОВЫМ tart (`tests/project_tart.rs`) |
 | `macos/arm64 micro/micro` | живой прогон 2026-12-19, та же пара и тот же хост (Apple Virtualization): `apply`, `status`, `exec`, `stats`, `stop`, `destroy` прошли; живой прогон 2026-12-20: весь E2E-рецепт прошёл с первой попытки — свежий маркер-nonce байт-в-байт по гостевому каналу, коды выхода переданы как есть, квитанция `stop` `flush: confirmed`; плюс офлайн-тесты с ФЕЙКОВЫМ vmicro |
-| `linux/arm64 micro/micro` | только кросс-компиляция, никогда не исполнялось; живой прогон: НЕ проверено |
+| `linux/arm64 micro/micro` | На Linux продуктовый путь проходил только в одноразовой вложенной KVM-лаборатории, под root (шесть прогонов до 2026-12-20): один полный жизненный цикл проекта — `apply`, `exec` со свежим nonce, `stats`, `stop`, `destroy --confirm` — проходит там с Firecracker и jailer v1.19.0; повторно создать проект на том же состоянии пока нельзя (`retained_history`), потому что purge-журнал рантайма существует только на macOS. Поэтому профиль не заявляется хостом этого релиза |
 | Хосты Windows и x86-64 | не заявлены этим релизом |
 
 Два профиля имеют полный живой PASS, один — ничего. Читайте метки точно:
