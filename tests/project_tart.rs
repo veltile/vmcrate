@@ -817,7 +817,7 @@ fn a_vm_removed_outside_vmcrate_is_reported_and_its_record_is_preserved() {
         "nothing was left to delete"
     );
     assert_eq!(p.env.tart_registry(), vec![USER_VM.to_owned()]);
-    assert_eq!(stdout(&p.run(&["plan"], &[])), "web\tstart\n");
+    assert_eq!(stdout(&p.run(&["plan"], &[])), "web\tresume-blocked\n");
 }
 
 /// `project exec` keeps management failures apart from guest statuses: 200 in
