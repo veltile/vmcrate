@@ -2099,7 +2099,11 @@ fn stats(scope: &ProjectScope, machine: &str, output: Option<ProjectOutput>) -> 
 /// `project logs`: the provider stream only, redacted and bounded. Boot
 /// console and guest-agent logs are not exported by the contract; the
 /// streams are listed explicitly so a missing source cannot be mistaken for
-/// an empty successful log.
+/// an empty successful log. The guarantee is enforced, not implied: a
+/// `NotFound` source is legitimate (the machine has not logged yet) and is
+/// marked `(no provider log yet)`, while any other read failure is a typed
+/// `uncertain` refusal — the command never exits 0 on a log it could not
+/// read.
 fn logs(scope: &ProjectScope, machine: &str) -> Result<i32> {
     check_name(machine)?;
     let current = scope.read()?;
@@ -2108,13 +2112,38 @@ fn logs(scope: &ProjectScope, machine: &str) -> Result<i32> {
             "{machine}: machine is not admitted in this project"
         ))
     })?;
-    let log = if tart::is_tart(run) {
-        tart::log_tail(scope, machine, run).unwrap_or_default()
+    let (log, read_ok) = if tart::is_tart(run) {
+        match tart::log_tail(scope, machine, run) {
+            Ok(log) => (log, true),
+            Err(error) if is_not_found(&error) => (String::new(), false),
+            Err(error) => {
+                return exit::fail(
+                    Failure::Uncertain,
+                    format!("cannot read the provider log for '{machine}': tart: {error:#}"),
+                );
+            }
+        }
     } else {
-        crate::logging::read_tail(&scope.ctx.state.log_file(machine), 32 * 1024).unwrap_or_default()
+        match crate::logging::read_tail(&scope.ctx.state.log_file(machine), 32 * 1024) {
+            Ok(log) => (log, true),
+            Err(error) if is_not_found(&error) => (String::new(), false),
+            Err(error) => {
+                let path = scope.ctx.state.log_file(machine);
+                return exit::fail(
+                    Failure::Uncertain,
+                    format!(
+                        "cannot read the provider log for '{machine}': {}: {error:#}",
+                        path.display()
+                    ),
+                );
+            }
+        }
     };
     let safe = crate::secrets::redact(&log);
     out::line("[provider]")?;
+    if !read_ok {
+        out::line("(no provider log yet)")?;
+    }
     out::text(
         safe.chars()
             .filter(|ch| !ch.is_control() || matches!(ch, '\n' | '\t'))
@@ -2124,6 +2153,16 @@ fn logs(scope: &ProjectScope, machine: &str) -> Result<i32> {
     out::line("[boot] unavailable")?;
     out::line("[agent] unavailable")?;
     Ok(0)
+}
+
+/// Whether the error chain's root is a missing file: the one legitimate
+/// "empty" for a log source, distinct from a read that failed.
+fn is_not_found(error: &anyhow::Error) -> bool {
+    error.chain().any(|cause| {
+        cause
+            .downcast_ref::<std::io::Error>()
+            .is_some_and(|io_error| io_error.kind() == ErrorKind::NotFound)
+    })
 }
 
 pub(super) fn run(parent: &Ctx, action: ProjectAction) -> Result<i32> {
