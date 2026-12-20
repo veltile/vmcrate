@@ -313,7 +313,7 @@ stats ([2036-2041](src/commands/project/lifecycle.rs)), ошибка
   Ручки: `$FAKE/run-refuses` (запуск сразу падает), `$FAKE/run-crashes`
   (процесс умирает через 2 с, агент не отвечает), `$FAKE/procfs` (сэмпл для
   метрик), `FAKE_TART_VERSION` (версия для проверки `verified_tart`).
-- **Фейковый `vmicro`** ([151-364](tests/common/mod.rs)) — контрактная шима:
+- **Фейковый `vmicro`** ([154-367](tests/common/mod.rs)) — контрактная шима:
   spawn-спека падает в `$FAKE/spawn-spec.json`, статусы и чеки моделируются
   переменными `FAKE_MICRO_*`: `FAKE_MICRO_EXIT`, `FAKE_MICRO_SPAWN_EXIT`,
   `FAKE_MICRO_STATUS_EXIT`, `FAKE_MICRO_STOP_EXIT`, `FAKE_MICRO_PURGE_EXIT`,
@@ -326,11 +326,11 @@ stats ([2036-2041](src/commands/project/lifecycle.rs)), ошибка
   `FAKE_MICRO_MUTATE_ON_STATUS`.
 - **Изоляция**: `Env::run` выставляет собственные `HOME`,
   `XDG_CONFIG_HOME`, `VMCRATE_STATE_DIR`, `VMCRATE_TART_BIN`,
-  `VMCRATE_FAKE_DIR` на каждый вызов ([376-410](tests/common/mod.rs)).
+  `VMCRATE_FAKE_DIR` на каждый вызов ([379-413](tests/common/mod.rs)).
   Корень кладётся под `$HOME`, а не в системный temp: macOS режет путь
   AF_UNIX-сокета на ~104 байта, а путь `rpc.sock` входит в этот лимит.
 - **Рецепт дайджеста бандла** — `canonical_bundle_digest`
-  ([516-526](tests/common/mod.rs)).
+  ([519-529](tests/common/mod.rs)).
 - Что где лежит: [tests/legacy_removed.rs](tests/legacy_removed.rs) (гвард
   удаления), [tests/cli.rs](tests/cli.rs) (поверхность через шимы),
   [tests/project_cli_ux.rs](tests/project_cli_ux.rs) (золотые случаи, коды
