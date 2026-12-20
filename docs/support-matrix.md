@@ -24,7 +24,9 @@ addresses. The refusal is not confirmation of older state that lacks a recorded
 registry identity and does not authorize migration. Guest exec and metrics look
 up the project-derived name through Tart's native guest transport; that
 transport is not held or independently peer-pinned to this run. This is not
-evidence of a fully verified private guest run on the current build.
+evidence of a fully verified private guest run on the current build. See
+[Tart beta preview boundaries](tart-preview-boundary.md) for fresh, live, and
+historical admission distinctions.
 
 ## Not verified in this release
 
