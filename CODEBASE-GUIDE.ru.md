@@ -83,12 +83,12 @@ src/main.rs            — тонкий бинарник: разбор, дисп
 - [src/commands/project/lifecycle.rs](src/commands/project/lifecycle.rs) —
   декларативный жизненный цикл: допуск машины (`decide_machine`,
   [566](src/commands/project/lifecycle.rs)), статичный план
-  (`static_plan`, [2171](src/commands/project/lifecycle.rs)), apply/stop/destroy
-  ([1054](src/commands/project/lifecycle.rs), [1438](src/commands/project/lifecycle.rs),
-  [1573](src/commands/project/lifecycle.rs)), наблюдение и status
-  ([1852](src/commands/project/lifecycle.rs)), exec/stats/logs
-  ([1965](src/commands/project/lifecycle.rs), [2000](src/commands/project/lifecycle.rs),
-  [2053](src/commands/project/lifecycle.rs)).
+  (`static_plan`, [2275](src/commands/project/lifecycle.rs)), apply/stop/destroy
+  ([1086](src/commands/project/lifecycle.rs), [1482](src/commands/project/lifecycle.rs),
+  [1617](src/commands/project/lifecycle.rs)), наблюдение и status
+  ([1896](src/commands/project/lifecycle.rs)), exec/stats/logs
+  ([2015](src/commands/project/lifecycle.rs), [2000](src/commands/project/lifecycle.rs),
+  [2122](src/commands/project/lifecycle.rs)).
 - [src/commands/project/lifecycle/tart.rs](src/commands/project/lifecycle/tart.rs) —
   ветка полного профиля: собственная запись машины `instance.conf`,
   производное имя в реестре Tart, идентичность процесса в ядре, бюджеты фаз
@@ -102,7 +102,7 @@ src/main.rs            — тонкий бинарник: разбор, дисп
   `project tui -f <манифест>` ([src/commands/tui.rs:320-325](src/commands/tui.rs)).
   Превью реестра рисуется до любых обращений к провайдеру, число проб и
   размер чтения ограничены
-  ([src/commands/project/lifecycle.rs:2301-2342](src/commands/project/lifecycle.rs)).
+  ([src/commands/project/lifecycle.rs:2413-2454](src/commands/project/lifecycle.rs)).
 - [src/commands/remote.rs](src/commands/remote.rs) — `project exec` micro-ветки:
   один монотонный `Deadline` на всю команду, зарезервированные коды 126–130
   отображаются в именованные отказы
@@ -139,11 +139,11 @@ src/main.rs            — тонкий бинарник: разбор, дисп
 ([src/project.rs:153-192](src/project.rs)) → слоистая валидация `PolicyLayer`
 (host → profile → project → machine → invocation; нижний слой может только
 сужать, [21-40](src/project.rs) и `narrow_scalar`
-[1139](src/project.rs)). Диагностика несёт путь поля, машиночитаемый код и
+[1147](src/project.rs)). Диагностика несёт путь поля, машиночитаемый код и
 слой — никогда значения, токены или аргументы
 ([46-60](src/project.rs)). Порядок запуска уважает `dependsOn`, независимые
-машины идут **по имени** ([1091-1110](src/project.rs); тест
-[1348](src/project.rs): ожидание `[0, 2, 1]`). Схема шире исполняемого
+машины идут **по имени** ([1099-1118](src/project.rs); тест
+[1356](src/project.rs): ожидание `[0, 2, 1]`). Схема шире исполняемого
 подмножества релиза: `profile`, `ttl`, `disk_gb`, не-agent readiness,
 transfer/tty, `routes` — отказ с типизированной причиной
 ([src/commands/project/lifecycle.rs:573-605](src/commands/project/lifecycle.rs));
@@ -274,7 +274,7 @@ closed), [src/platform.rs](src/platform.rs), [src/i18n.rs](src/i18n.rs)
    станет текстом `--help`.
 2. Развилка в `commands::project::dispatch`
    ([src/commands/project.rs:148-159](src/commands/project.rs)) и в
-   `lifecycle::run` ([src/commands/project/lifecycle.rs:2079](src/commands/project/lifecycle.rs)).
+   `lifecycle::run` ([src/commands/project/lifecycle.rs:2183](src/commands/project/lifecycle.rs)).
 3. Решить, участвует ли действие в `-o json` (`json_requested`,
    [src/commands/project.rs:82-95](src/commands/project.rs)); если да — один
    версионированный документ и `veltile.dev/error/v1` при неудаче.
@@ -286,10 +286,10 @@ closed), [src/platform.rs](src/platform.rs), [src/i18n.rs](src/i18n.rs)
 Документы собираются на месте через `serde_json::json!`: validate
 ([src/commands/project.rs:28-36](src/commands/project.rs),
 [62-67](src/commands/project.rs)), plan
-([src/commands/project/lifecycle.rs:1751-1763](src/commands/project/lifecycle.rs)),
+([src/commands/project/lifecycle.rs:1795-1807](src/commands/project/lifecycle.rs)),
 status ([src/commands/project/format.rs:71-102](src/commands/project/format.rs)),
-exec ([src/commands/project/lifecycle.rs:1977-1986](src/commands/project/lifecycle.rs)),
-stats ([2036-2041](src/commands/project/lifecycle.rs)), ошибка
+exec ([src/commands/project/lifecycle.rs:2027-2036](src/commands/project/lifecycle.rs)),
+stats ([2101-2106](src/commands/project/lifecycle.rs)), ошибка
 ([src/application/exit.rs:182-192](src/application/exit.rs)).
 Правила: поле не раскрывает хост-пути, значения секретов или «сырые»
 структуры; обнови золотой тест/снапшот; потребители документов описаны в
@@ -438,7 +438,7 @@ python3 -I scripts/check-docs.py
 5. **Ограниченные операции как идиома**: дедлайны передаются параметром и не
    продлеваются (`ProbeBudget`, `Deadline`, `wait_for_starting_guest` —
    «отложенный ответ не перезапускает бюджет»,
-   [src/commands/project/lifecycle.rs:961-1021](src/commands/project/lifecycle.rs)).
+   [src/commands/project/lifecycle.rs:993-1053](src/commands/project/lifecycle.rs)).
 
 Удачной прогулки. Почти у каждого файла есть `//!`-комментарий в первой
 строке — compiler и `cargo doc` покажут их разом.
