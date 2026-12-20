@@ -865,9 +865,12 @@ fn plan(
                     }
                     (Phase::Starting, None) => {
                         // The disk alone cannot prove that the prior attempt
-                        // has terminated. Reconcile it via the bound stop.
+                        // has terminated. An attempt the runtime never
+                        // recorded has no receipt either, so the bound stop
+                        // refuses the same way; name the state and the way
+                        // out instead of a receipt that cannot exist.
                         bail!(
-                            "'{name}': reconciliation_required: interrupted start has no confirmed running VM or matching terminal proof; confirm project stop before resume"
+                            "'{name}': reconciliation_required: the runtime has no record of the interrupted start, so project stop cannot confirm it; see docs/recovery.md, \"Unrecorded start\""
                         );
                     }
                     (
@@ -1438,6 +1441,16 @@ fn stop(scope: &ProjectScope, force: bool) -> Result<i32> {
                     if run.disk_id.as_deref().is_some_and(|id| !id.is_empty()) =>
                 {
                     true
+                }
+                // An attempt the runtime never recorded can never obtain the
+                // stop receipt the bound stop requires, so nothing on this
+                // surface can confirm it. Say what is true and where to read
+                // instead of the generic binding refusal.
+                (Phase::Starting, None) => {
+                    let attempt = &run.attempt_id;
+                    bail!(
+                        "{name}: the runtime has no record of start attempt {attempt}; no stop receipt can prove it ended, so stop cannot confirm it. Nothing was changed. See docs/recovery.md, \"Unrecorded start\"."
+                    )
                 }
                 (Phase::Prepared | Phase::CreatePending, None) => false,
                 (
