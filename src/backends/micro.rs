@@ -171,7 +171,7 @@ fn instance_root(cfg: &Config) -> PathBuf {
 /// `$STATE_DIR/micro/<vm>` — one instance dir: vmcrate's `instance.conf`
 /// (see [`INSTANCE_FILE`]) beside the files vmicro writes there — its
 /// registry record `instance.json`, the [`SOCKET_NAME`] control socket, the
-/// default `overlay.img` and the created disk's `disk.json` identity
+/// VZ `overlay.img` and the created disk's `disk.json` identity
 /// (docs/micro/contract.md; `require_project_disk` and the project start
 /// path read the last two). The run log is not here: it is
 /// `<state>/logs/<vm>.log` (`State::log_file`).
@@ -563,16 +563,51 @@ pub(crate) fn require_project_disk(
     name: &str,
     owner: &str,
     digest: &str,
+    generation: &str,
 ) -> Result<()> {
     if registry_slot_vacant(cfg, name)? {
         bail!("DiskMissing: registry slot instance.conf is missing for '{name}'");
     }
     validate_project_disk(cfg, name, owner, digest)?;
-    let overlay = instance_dir(cfg, name).join("overlay.img");
-    let metadata = fs::metadata(&overlay)
-        .with_context(|| format!("DiskMissing: overlay.img missing for '{name}'"))?;
+    require_retained_project_disk(
+        &instance_root(cfg),
+        name,
+        generation,
+        cfg!(target_os = "linux"),
+    )
+}
+
+/// Firecracker retains a workspace per generation outside its transient jail.
+/// VZ retains an overlay in the instance directory. Neither is recreated on
+/// resume. The project separately compares disk.json to its recorded disk ID,
+/// and vmicro repeats the provider-specific checks before attaching the disk.
+fn require_retained_project_disk(
+    root: &Path,
+    name: &str,
+    generation: &str,
+    firecracker: bool,
+) -> Result<()> {
+    validate_instance_name(name)?;
+    let path = if firecracker {
+        if generation.len() != 32
+            || !generation
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        {
+            bail!("DiskMissing: invalid workspace generation for '{name}'");
+        }
+        root.join(format!("workspace-{name}-{generation}.ext4"))
+    } else {
+        root.join(name).join("overlay.img")
+    };
+    let filename = path
+        .file_name()
+        .expect("fixed disk filename")
+        .to_string_lossy();
+    let metadata = fs::symlink_metadata(&path)
+        .with_context(|| format!("DiskMissing: {filename} missing for '{name}'"))?;
     if !metadata.is_file() || metadata.len() == 0 {
-        bail!("DiskMissing: overlay.img is not a non-empty regular file for '{name}'");
+        bail!("DiskMissing: {filename} is not a non-empty regular file for '{name}'");
     }
     Ok(())
 }
@@ -1582,6 +1617,35 @@ impl Backend for MicroBackend {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retained_project_disk_uses_the_firecracker_generation_without_touching_data() {
+        let state = crate::testutil::TempDir::new(&std::env::temp_dir(), "retained-disk");
+        let root = state.path();
+        let generation = "0123456789abcdef0123456789abcdef";
+        let previous = "fedcba9876543210fedcba9876543210";
+        let disk = root.join(format!("workspace-demo-{generation}.ext4"));
+        let other = root.join(format!("workspace-demo-{previous}.ext4"));
+        fs::create_dir(root.join("demo")).unwrap();
+        fs::write(root.join("demo/overlay.img"), b"not a Firecracker disk").unwrap();
+        fs::write(&other, b"another generation").unwrap();
+        assert!(require_retained_project_disk(root, "demo", generation, true).is_err());
+        assert!(!disk.exists());
+        fs::write(&disk, b"").unwrap();
+        assert!(require_retained_project_disk(root, "demo", generation, true).is_err());
+        fs::write(&disk, b"guest data").unwrap();
+        require_retained_project_disk(root, "demo", generation, true).unwrap();
+        assert_eq!(fs::read(&disk).unwrap(), b"guest data");
+        assert_eq!(fs::read(&other).unwrap(), b"another generation");
+        assert!(require_retained_project_disk(root, "demo", "../demo", true).is_err());
+
+        #[cfg(unix)]
+        {
+            fs::remove_file(&disk).unwrap();
+            std::os::unix::fs::symlink(&other, &disk).unwrap();
+            assert!(require_retained_project_disk(root, "demo", generation, true).is_err());
+        }
+    }
 
     #[test]
     fn a_pending_spawn_wait_needs_the_exact_starting_tuple() {

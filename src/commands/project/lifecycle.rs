@@ -1290,9 +1290,14 @@ fn apply_micro_one(
             .context("recovery guest is not running; state remains Starting")?;
         guest_ready(observation.capabilities, spec.exec)
             .map_err(|reason| anyhow::anyhow!("{name}: {reason}; state remains Starting"))?;
-        api::require_project_disk(&scope.ctx.cfg, &name, &scope.owner, &spec.digest).with_context(
-            || format!("{name}: recovery disk proof failed; state remains Starting"),
-        )?;
+        api::require_project_disk(
+            &scope.ctx.cfg,
+            &name,
+            &scope.owner,
+            &spec.digest,
+            &run.generation,
+        )
+        .with_context(|| format!("{name}: recovery disk proof failed; state remains Starting"))?;
         let disk_path = scope
             .ctx
             .state
@@ -1348,8 +1353,14 @@ fn apply_micro_one(
     let resuming = matches!(prior_phase, Phase::Stopped | Phase::ResumePending)
         || (prior_phase == Phase::Prepared && current.machines[&name].disk_id.is_some());
     if resuming {
-        api::require_project_disk(&scope.ctx.cfg, &name, &scope.owner, &spec.digest)
-            .with_context(|| format!("{name}: disk proof failed; state preserved"))?;
+        api::require_project_disk(
+            &scope.ctx.cfg,
+            &name,
+            &scope.owner,
+            &spec.digest,
+            &current.machines[&name].generation,
+        )
+        .with_context(|| format!("{name}: disk proof failed; state preserved"))?;
         let disk_path = scope
             .ctx
             .state

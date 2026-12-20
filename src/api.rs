@@ -182,8 +182,9 @@ pub(crate) fn require_project_disk(
     name: &str,
     owner: &str,
     digest: &str,
+    generation: &str,
 ) -> Result<()> {
-    backends::micro::require_project_disk(cfg, name, owner, digest)
+    backends::micro::require_project_disk(cfg, name, owner, digest, generation)
 }
 
 pub(crate) fn bind_project_run(
