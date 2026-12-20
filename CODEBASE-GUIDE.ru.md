@@ -159,7 +159,7 @@ transfer/tty, `routes` — отказ с типизированной причи
   `<state>/full/<масшин>/` с `instance.conf`/`runtime.json`/`holder.conf`/`tart.log`
   ([src/commands/project/lifecycle/tart.rs:20-27](src/commands/project/lifecycle/tart.rs)),
   слот micro `<state>/micro/<имя>/` с `instance.conf`, `rpc.sock`, `disk.json`
-  ([src/backends/micro.rs:133-146](src/backends/micro.rs)), журналы в
+  ([src/backends/micro.rs:134-147](src/backends/micro.rs)), журналы в
   `logs/`.
 - **Привязка записи**: Tарт-запись адресуется только при совпадении
   `OWNER_RUN_ID` и `GENERATION` с проектом и совпадении `TART_NAME` с
@@ -208,13 +208,13 @@ transfer/tty, `routes` — отказ с типизированной причи
   доступ — агент гостя через ограниченный exec
   ([816-834](src/backends/tart.rs)).
 - [src/backends/micro.rs](src/backends/micro.rs) — адаптер vmicro: спецификация
-  запуска только на stdin ([11-13](src/backends/micro.rs)); дайджест бинарника
+  запуска только на stdin ([13-15](src/backends/micro.rs)); дайджест бинарника
   сверяется с `VMCRATE_MICRO_SHA256` до вызова
-  ([181-257](src/backends/micro.rs)); перед использованием проектом vmicro
+  ([182-258](src/backends/micro.rs)); перед использованием проектом vmicro
   обязан заявить контракт проекта — generation-bound spawn, project-flush и
   хелперы process_identity/disk_id/intent
-  ([855-903](src/backends/micro.rs)); остановка по связке требует чека по
-  generation **и** attempt ([1159-1213](src/backends/micro.rs)).
+  ([856-904](src/backends/micro.rs)); остановка по связке требует чека по
+  generation **и** attempt ([1160-1214](src/backends/micro.rs)).
 - [src/isolated_network.rs](src/isolated_network.rs) — сеть «запрет по
   умолчанию»: единственное сетевое присоединение машины — гостевой конец
   датаграммной пары через `--net-fd`; хост-конец держит и осушает отдельный
@@ -313,7 +313,7 @@ stats ([2036-2041](src/commands/project/lifecycle.rs)), ошибка
   Ручки: `$FAKE/run-refuses` (запуск сразу падает), `$FAKE/run-crashes`
   (процесс умирает через 2 с, агент не отвечает), `$FAKE/procfs` (сэмпл для
   метрик), `FAKE_TART_VERSION` (версия для проверки `verified_tart`).
-- **Фейковый `vmicro`** ([150-363](tests/common/mod.rs)) — контрактная шима:
+- **Фейковый `vmicro`** ([151-364](tests/common/mod.rs)) — контрактная шима:
   spawn-спека падает в `$FAKE/spawn-spec.json`, статусы и чеки моделируются
   переменными `FAKE_MICRO_*`: `FAKE_MICRO_EXIT`, `FAKE_MICRO_SPAWN_EXIT`,
   `FAKE_MICRO_STATUS_EXIT`, `FAKE_MICRO_STOP_EXIT`, `FAKE_MICRO_PURGE_EXIT`,
@@ -326,11 +326,11 @@ stats ([2036-2041](src/commands/project/lifecycle.rs)), ошибка
   `FAKE_MICRO_MUTATE_ON_STATUS`.
 - **Изоляция**: `Env::run` выставляет собственные `HOME`,
   `XDG_CONFIG_HOME`, `VMCRATE_STATE_DIR`, `VMCRATE_TART_BIN`,
-  `VMCRATE_FAKE_DIR` на каждый вызов ([375-409](tests/common/mod.rs)).
+  `VMCRATE_FAKE_DIR` на каждый вызов ([376-410](tests/common/mod.rs)).
   Корень кладётся под `$HOME`, а не в системный temp: macOS режет путь
   AF_UNIX-сокета на ~104 байта, а путь `rpc.sock` входит в этот лимит.
 - **Рецепт дайджеста бандла** — `canonical_bundle_digest`
-  ([515-525](tests/common/mod.rs)).
+  ([516-526](tests/common/mod.rs)).
 - Что где лежит: [tests/legacy_removed.rs](tests/legacy_removed.rs) (гвард
   удаления), [tests/cli.rs](tests/cli.rs) (поверхность через шимы),
   [tests/project_cli_ux.rs](tests/project_cli_ux.rs) (золотые случаи, коды

@@ -217,7 +217,7 @@ Inside the project root:
   ([src/commands/project/lifecycle/tart.rs:20-27](src/commands/project/lifecycle/tart.rs)).
 - `<state>/micro/<vm>/` — the microVM slot: `instance.conf` and vmicro's own
   state, including `rpc.sock` and `disk.json`
-  ([src/backends/micro.rs:133-146](src/backends/micro.rs); the spawn-spec path
+  ([src/backends/micro.rs:134-147](src/backends/micro.rs); the spawn-spec path
   length is checked because AF_UNIX sockets cap at ~104 bytes,
   [src/commands/project/lifecycle.rs:805-807](src/commands/project/lifecycle.rs)).
 - `logs/<machine>.log` — the provider run log
@@ -324,16 +324,16 @@ directory names
   spawn spec travels on **stdin, never argv**; the binary digest is verified
   against `VMCRATE_MICRO_SHA256` before invocation
   ([src/backends/micro.rs:1-61](src/backends/micro.rs) module doc,
-  [181-183](src/backends/micro.rs) `VMCRATE_MICRO_SHA256`,
-  [183-257](src/backends/micro.rs) `resolve_vmicro`; pinned by
+  [182-184](src/backends/micro.rs) `VMCRATE_MICRO_SHA256`,
+  [184-258](src/backends/micro.rs) `resolve_vmicro`; pinned by
   [tests/micro_integrity.rs](tests/micro_integrity.rs)). Before a project uses
   vmicro it must advertise the project contract: generation-bound delegated
   spawn, native project disk-flush, and the process-identity/disk-id/intent
-  helpers ([src/backends/micro.rs:855-903](src/backends/micro.rs)
+  helpers ([src/backends/micro.rs:856-904](src/backends/micro.rs)
   `require_project_capabilities`; pinned by
   [tests/project_recovery.rs:41](tests/project_recovery.rs)). The bound stop
   requires a receipt keyed by generation **and** attempt
-  ([src/backends/micro.rs:1159-1213](src/backends/micro.rs) `stop_bound`;
+  ([src/backends/micro.rs:1160-1214](src/backends/micro.rs) `stop_bound`;
   pinned by
   [tests/project_recovery.rs:528](tests/project_recovery.rs)).
 - **[src/isolated_network.rs](src/isolated_network.rs)** — the deny-by-default
@@ -463,13 +463,13 @@ Each of these is a decision, not a gap — see
 | I11 | Every provider call is bounded (30 s query / 120 s mutation) and killed with its process group | [src/backends/mod.rs:233-237](src/backends/mod.rs), [263-378](src/backends/mod.rs) | `run_bounded` deadlines in the same unit; harness asserts argv/logs in [tests/common/mod.rs:39-125](tests/common/mod.rs) |
 | I12 | Read-only commands contact no provider and write nothing | [src/commands/project.rs:3-7](src/commands/project.rs), [src/commands/project/lifecycle.rs:1737-1742](src/commands/project/lifecycle.rs) | [tests/project_cli_ux.rs:236](tests/project_cli_ux.rs), [tests/project_admission_fence.rs:201](tests/project_admission_fence.rs) |
 | I13 | Admission of the whole mutable set happens before the first effect, under the project lock | [src/commands/project/lifecycle.rs:1054-1063](src/commands/project/lifecycle.rs) (apply), [1438-1501](src/commands/project/lifecycle.rs) (stop), [1573-1587](src/commands/project/lifecycle.rs) (destroy) | [tests/project_admission_fence.rs:120](tests/project_admission_fence.rs), [201](tests/project_admission_fence.rs), [338](tests/project_admission_fence.rs) |
-| I14 | An interrupted phase is reconciled, never guessed: `reconciliation_required`, attempt-keyed receipts, disk-identity proofs | [src/commands/project/lifecycle.rs:850-895](src/commands/project/lifecycle.rs), [src/backends/micro.rs:1159-1213](src/backends/micro.rs) | [tests/project_recovery.rs:315](tests/project_recovery.rs), [416](tests/project_recovery.rs), [528](tests/project_recovery.rs), [648](tests/project_recovery.rs) |
-| I15 | Apply never downloads; images come from the local cache / local bundle verified by digest | [src/commands/project/lifecycle/tart.rs:242-250](src/commands/project/lifecycle/tart.rs), [src/commands/project/lifecycle.rs:922-943](src/commands/project/lifecycle.rs) | fake-cache behaviour in [tests/common/mod.rs:46-47](tests/common/mod.rs), [70-74](tests/common/mod.rs); digest recipe [tests/common/mod.rs:515-525](tests/common/mod.rs) |
+| I14 | An interrupted phase is reconciled, never guessed: `reconciliation_required`, attempt-keyed receipts, disk-identity proofs | [src/commands/project/lifecycle.rs:850-895](src/commands/project/lifecycle.rs), [src/backends/micro.rs:1160-1214](src/backends/micro.rs) | [tests/project_recovery.rs:315](tests/project_recovery.rs), [416](tests/project_recovery.rs), [528](tests/project_recovery.rs), [648](tests/project_recovery.rs) |
+| I15 | Apply never downloads; images come from the local cache / local bundle verified by digest | [src/commands/project/lifecycle/tart.rs:242-250](src/commands/project/lifecycle/tart.rs), [src/commands/project/lifecycle.rs:922-943](src/commands/project/lifecycle.rs) | fake-cache behaviour in [tests/common/mod.rs:46-47](tests/common/mod.rs), [70-74](tests/common/mod.rs); digest recipe [tests/common/mod.rs:516-526](tests/common/mod.rs) |
 | I16 | Network is deny by default; `allow` exists only on the Tart profile; deny means a discard-only holder-held socket | [src/commands/project/lifecycle.rs:586-612](src/commands/project/lifecycle.rs), [src/isolated_network.rs:1-5](src/isolated_network.rs) | admission refusals in [src/commands/project/lifecycle.rs:606-612](src/commands/project/lifecycle.rs); holder contract [src/isolated_network.rs:57-117](src/isolated_network.rs) |
 | I17 | Cross-process mutations exclude each other; a timeout is the typed `Busy` (exit 5) | [src/operation_lock.rs:17-51](src/operation_lock.rs), [71-115](src/operation_lock.rs) | [tests/operation_locks.rs](tests/operation_locks.rs) |
 | I18 | Destroy requires a confirmed-stopped machine and a disk-ownership proof; `--confirm` separates preview from deletion | [src/commands/project/lifecycle.rs:1561-1615](src/commands/project/lifecycle.rs), [1617-1635](src/commands/project/lifecycle.rs) | [tests/project_beta.rs:115](tests/project_beta.rs) (`native_project_binds_runtime_previews_destroy_and_enforces_exec`) |
 | I19 | `status` exits 0 only when every admitted machine is in a confirmed steady state | [src/commands/project/lifecycle.rs:1852-1880](src/commands/project/lifecycle.rs), [src/commands/project/format.rs:30-40](src/commands/project/format.rs) | golden status cases [tests/project_cli_ux.rs:114](tests/project_cli_ux.rs), [tests/project_cli_ux_snapshots/](tests/project_cli_ux_snapshots) |
-| I20 | The vmicro binary is digest-pinned before any invocation; the project contract is probed before first use | [src/backends/micro.rs:181-257](src/backends/micro.rs), [855-903](src/backends/micro.rs) | [tests/micro_integrity.rs](tests/micro_integrity.rs), [tests/project_recovery.rs:41](tests/project_recovery.rs) |
+| I20 | The vmicro binary is digest-pinned before any invocation; the project contract is probed before first use | [src/backends/micro.rs:182-258](src/backends/micro.rs), [856-904](src/backends/micro.rs) | [tests/micro_integrity.rs](tests/micro_integrity.rs), [tests/project_recovery.rs:41](tests/project_recovery.rs) |
 
 ## 10. Testing the tree
 

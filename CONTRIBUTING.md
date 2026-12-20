@@ -128,7 +128,7 @@ Knobs you will actually use:
   `FAKE_MICRO_HELPER_PROCESS_IDENTITY/_DISK_ID/_INTENT`, `FAKE_MICRO_EXEC2`,
   `FAKE_MICRO_FLUSH`), and receipt knobs (`FAKE_MICRO_STOP_RECEIPT` =
   `none|matching|mismatching|failed|legacy|skipped`,
-  `FAKE_MICRO_FLUSH_REFUSE`) ([tests/common/mod.rs:150-363](tests/common/mod.rs)).
+  `FAKE_MICRO_FLUSH_REFUSE`) ([tests/common/mod.rs:151-364](tests/common/mod.rs)).
 - Assertions read stdout/stderr (`out_str`, `assert_success`, `assert_fail`)
   and the fake call logs; golden CLI cases snapshot into
   [tests/project_cli_ux_snapshots/](tests/project_cli_ux_snapshots) — refresh
