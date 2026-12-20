@@ -636,7 +636,8 @@ pub(super) enum LogTail {
 /// The provider stream only: what `tart run` printed for the last attempt
 /// plus the machine's project log, decided exactly like the micro source —
 /// both sources missing is "not logged yet", any other read failure is an
-/// error, otherwise the same concatenation as always (32 KiB per source).
+/// error naming the failing path, otherwise the same concatenation as
+/// always (32 KiB per source).
 pub(super) fn log_tail(scope: &ProjectScope, name: &str, run: &MachineRun) -> Result<LogTail> {
     // Reading the log requires the record only to prove the machine is ours.
     held(scope, name, run)?.with_context(|| format!("{name}: no Tart record for logs"))?;
@@ -650,7 +651,7 @@ pub(super) fn log_tail(scope: &ProjectScope, name: &str, run: &MachineRun) -> Re
         match crate::logging::read_tail(path, 32 * 1024) {
             Ok(tail) => text.push_str(&tail),
             Err(error) if is_not_found(&error) => missing += 1,
-            Err(error) => return Err(error),
+            Err(error) => return Err(error.context(path.display().to_string())),
         }
     }
     Ok(if missing == 2 {

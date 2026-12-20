@@ -1088,7 +1088,12 @@ fn logs_refuses_when_the_tart_stream_cannot_be_read() {
     let out = p.run(&["logs", "web"], &[]);
     assert_eq!(code(&out), Some(6), "{}", out_str(&out));
     assert!(
-        stderr(&out).contains("cannot read the provider log for 'web': tart: "),
+        stderr(&out).contains("cannot read the provider log for 'web': tart "),
+        "{}",
+        out_str(&out)
+    );
+    assert!(
+        stderr(&out).contains(tart_log.to_str().unwrap()),
         "{}",
         out_str(&out)
     );
@@ -1108,7 +1113,12 @@ fn logs_refuses_when_the_project_log_cannot_be_read() {
     let out = p.run(&["logs", "web"], &[]);
     assert_eq!(code(&out), Some(6), "{}", out_str(&out));
     assert!(
-        stderr(&out).contains("cannot read the provider log for 'web': tart: "),
+        stderr(&out).contains("cannot read the provider log for 'web': tart "),
+        "{}",
+        out_str(&out)
+    );
+    assert!(
+        stderr(&out).contains(project_log.to_str().unwrap()),
         "{}",
         out_str(&out)
     );
