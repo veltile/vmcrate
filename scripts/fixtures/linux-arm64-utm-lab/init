@@ -1,0 +1,40 @@
+#!/bin/sh
+set -eu
+export PATH=/usr/local/bin:/sbin:/usr/sbin:/bin:/usr/bin HOME=/root TMPDIR=/tmp
+stop_outer() {
+    sync
+    poweroff -f
+    while true; do sleep 5; done
+}
+pre() {
+    printf 'F3C62E_V2_EARLY_NO_INNER_START %s\n' "$1"
+    stop_outer
+}
+hold() {
+    printf 'F3C62E_V2_HOLD %s\n' "$1"
+    while true; do sleep 5; done
+}
+mount -t proc proc /proc || pre proc
+mount -t sysfs sysfs /sys || pre sysfs
+mount -t devtmpfs devtmpfs /dev || pre devtmpfs
+mkdir -p /dev/pts || pre pts_dir
+mount -t devpts devpts /dev/pts || pre devpts
+case " $(cat /proc/cmdline) " in
+    *" veltile.nested_lab=f3c62e-v2 "*) ;;
+    *) pre missing_outer_guest_marker;;
+esac
+test "$(ls -A /sys/class/net)" = lo || pre unexpected_outer_guest_nic
+test -c /dev/kvm && chown 0:34 /dev/kvm && chmod 0660 /dev/kvm || pre kvm_setup
+test "$(stat -c '%u:%g:%a' /dev/kvm)" = 0:34:660 || pre kvm_mode
+apk add --no-network --force-non-repository /apks/*.apk || pre offline_apk
+mkfs.ext4 -V || pre no_mkfs
+test ! -e /f3c/inner-effects-may-exist && test ! -L /f3c/inner-effects-may-exist || pre existing_effect_marker
+if ! /f3c/check.sh; then
+    if test -e /f3c/inner-effects-may-exist || test -L /f3c/inner-effects-may-exist; then
+        hold inner_effect_unconfirmed
+    else
+        pre controller_pre_effect_refusal
+    fi
+fi
+echo F3C62E_V2_OUTER_GUEST_SHUTDOWN_REQUESTED
+stop_outer
