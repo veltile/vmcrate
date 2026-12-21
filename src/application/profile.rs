@@ -148,6 +148,9 @@ pub(crate) fn resolve(
         (Some(mode), Some(driver)) if !mode.is_empty() && !driver.is_empty() => (mode, driver),
         _ => return Err(refuse("both `mode` and `driver` must be set explicitly")),
     };
+    if driver == "utm" {
+        return Err(refuse(crate::backends::utm::admission_reason(mode, target)));
+    }
     let profile = match (host(), arch(), mode, driver) {
         (Host::Macos, Arch::Aarch64, "full", "tart") => Profile::TartFull,
         (Host::Macos, Arch::Aarch64, "micro", "micro") => Profile::VzMicro,

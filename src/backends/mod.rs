@@ -19,6 +19,7 @@ pub(crate) mod hyperv;
 pub(crate) mod micro;
 mod roster_table;
 pub(crate) mod tart;
+pub(crate) mod utm;
 
 /// Which hypervisor backend drives the VMs (the `BACKEND` config key).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

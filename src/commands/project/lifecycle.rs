@@ -82,8 +82,26 @@ pub(in crate::commands) struct MachineRun {
     #[serde(default)]
     operation: Option<String>,
     phase: Phase,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    utm_import: Option<crate::backends::utm::OwnedImport>,
     #[serde(default)]
     launch_events: crate::metrics::LaunchEvents,
+}
+
+impl MachineRun {
+    fn is_utm(&self) -> bool {
+        self.desired.backend == "utm"
+    }
+}
+
+fn reject_utm_mutation(current: &ProjectState) -> Result<()> {
+    if let Some((name, _)) = current.machines.iter().find(|(_, run)| run.is_utm()) {
+        return exit::fail(
+            Failure::Unsupported,
+            format!("{name}: {}", crate::backends::utm::MUTATION_BLOCKED),
+        );
+    }
+    Ok(())
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -98,6 +116,60 @@ pub(in crate::commands) struct ProjectScope {
     manifest: PathBuf,
     owner: String,
     observation: std::sync::Arc<dyn crate::application::project::ProjectRuntimeObservation>,
+}
+
+/// Expose a proposed UTM machine in both views without inventing a runtime
+/// or permitting any action on a name.
+fn utm_preview_rows(
+    document: &ProjectDocument,
+    key: &ProjectScopeKey,
+    observed_at: std::time::SystemTime,
+) -> Vec<crate::application::project::MachineReport> {
+    use crate::application::project::*;
+    document
+        .machines
+        .iter()
+        .filter(|spec| crate::backends::utm::requested(spec))
+        .map(|spec| {
+            let binding = Binding::Unknown("utm_no_verified_managed_import".into());
+            MachineReport {
+                key: MachineKey {
+                    scope: key.clone(),
+                    machine: spec.name.clone(),
+                },
+                phase: RecordedPhase::Prepared,
+                desired: Some(crate::backends::utm::PREVIEW.into()),
+                admitted: None,
+                conditions: vec![Condition::Binding(binding.clone())],
+                diagnostics: vec![Diagnostic {
+                    code: "utm_apply_blocked",
+                    message: crate::backends::utm::APPLY_BLOCKED.into(),
+                }],
+                binding,
+                disk_id: None,
+                operation_id: None,
+                freshness: Freshness {
+                    observed_at,
+                    source: "manifest_preview",
+                },
+            }
+        })
+        .collect()
+}
+
+fn reject_utm_manifest_mutation(scope: &ProjectScope, current: &ProjectState) -> Result<()> {
+    reject_utm_mutation(current)?;
+    if current.machines.is_empty()
+        && let Ok(snapshot) = manifest_snapshot(scope)
+        && snapshot
+            .document
+            .machines
+            .iter()
+            .any(crate::backends::utm::requested)
+    {
+        return exit::fail(Failure::Unsupported, crate::backends::utm::MUTATION_BLOCKED);
+    }
+    Ok(())
 }
 
 struct ProviderObservation {
@@ -167,6 +239,11 @@ impl crate::application::project::ProjectQueries for ProjectScope {
         })?;
         let now = std::time::SystemTime::now();
         let mut machines = Vec::with_capacity(state.machines.len());
+        if state.machines.is_empty()
+            && let Ok(snapshot) = manifest_snapshot(self)
+        {
+            machines.extend(utm_preview_rows(&snapshot.document, scope_key, now));
+        }
         for (name, run) in state.machines {
             let key = MachineKey {
                 scope: scope_key.clone(),
@@ -227,6 +304,35 @@ fn project_machine_report(
         Phase::Destroying => RecordedPhase::Destroying,
     };
     let (binding, conditions, diagnostics) = match observation {
+        Ok(Some(observed)) if run.is_utm() => {
+            let (code, message) = match observed.state.as_str() {
+                "utm_provider_started" => (
+                    "utm_provider_started",
+                    "UTM reports started; guest readiness and command channel are unverified",
+                ),
+                "utm_provider_stopped" => (
+                    "utm_provider_stopped",
+                    "UTM reports stopped; no Veltile shutdown receipt is available",
+                ),
+                "utm_provider_transition" => (
+                    "utm_provider_transition",
+                    "UTM reports a transition; guest readiness is unverified",
+                ),
+                _ => (
+                    "utm_observation_unconfirmed",
+                    "UTM provider observation is invalid",
+                ),
+            };
+            let binding = Binding::Unknown("utm_no_authenticated_guest_binding".into());
+            (
+                binding.clone(),
+                vec![Condition::Binding(binding)],
+                vec![Diagnostic {
+                    code,
+                    message: message.into(),
+                }],
+            )
+        }
         Ok(Some(observed)) => match observed.state.as_str() {
             "running" => {
                 let binding = if observed.attempt_id.as_deref() == Some(&run.attempt_id) {
@@ -446,6 +552,11 @@ impl ProjectScope {
         }
         for (name, run) in &state.machines {
             check_name(name)?;
+            if !matches!(run.desired.backend.as_str(), "micro" | "tart" | "utm")
+                || (!run.is_utm() && run.utm_import.is_some())
+            {
+                bail!("invalid stored driver or UTM ownership receipt for {name}");
+            }
             if run.generation.len() != 32 || !run.generation.bytes().all(|b| b.is_ascii_hexdigit())
             {
                 bail!("invalid stored run generation for {name}");
@@ -485,6 +596,9 @@ impl ProjectScope {
     /// for a microVM, the kernel identity and Tart registry for the full
     /// profile. `None` means "no runtime record", never "stopped".
     fn observe_run(&self, name: &str, run: &MachineRun) -> Result<Option<String>> {
+        if run.is_utm() {
+            return exit::fail(Failure::Unsupported, crate::backends::utm::MUTATION_BLOCKED);
+        }
         if tart::is_tart(run) {
             Ok(tart::observe(self, name, run)?.map(str::to_owned))
         } else {
@@ -505,6 +619,34 @@ impl ProjectScope {
         crate::application::project::Diagnostic,
     > {
         use crate::application::project::{Diagnostic, RuntimeObservation};
+        if run.is_utm() {
+            budget.require_remaining()?;
+            let observe = || -> Result<&'static str> {
+                let receipt = run
+                    .utm_import
+                    .as_ref()
+                    .context("UTM has no verified managed import receipt")?;
+                receipt.check_binding(
+                    &self.owner,
+                    &key.machine,
+                    &run.generation,
+                    &run.attempt_id,
+                    run.operation.as_deref(),
+                )?;
+                receipt.observe(budget.remaining())
+            };
+            return observe()
+                .map(|state| {
+                    Some(RuntimeObservation {
+                        state: state.to_owned(),
+                        attempt_id: None,
+                    })
+                })
+                .map_err(|error| Diagnostic {
+                    code: "utm_observation_unconfirmed",
+                    message: format!("{error:#}"),
+                });
+        }
         if !tart::is_tart(run) {
             return self.observation.observe(
                 scope_key,
@@ -727,6 +869,24 @@ fn desired_of(document: &ProjectDocument, root: &Path) -> Result<BTreeMap<String
             ),
         );
     }
+    // UTM is planning/read-only. Admit the entire document before resolving
+    // other images, touching the project registry or dispatching a provider.
+    if let Some(spec) = machines
+        .iter()
+        .find(|spec| crate::backends::utm::requested(spec))
+    {
+        return exit::fail(
+            Failure::Unsupported,
+            format!(
+                "{}: {}",
+                spec.name,
+                crate::backends::utm::admission_reason(
+                    spec.mode.as_deref().unwrap_or(""),
+                    spec.target.as_ref()
+                )
+            ),
+        );
+    }
     let desired: BTreeMap<_, _> = machines
         .clone()
         .into_iter()
@@ -846,6 +1006,7 @@ fn plan(
     desired: &BTreeMap<String, DesiredMachine>,
     order: &[String],
 ) -> Result<Vec<(String, Action)>> {
+    reject_utm_mutation(current)?;
     // Re-observe after earlier checks (and, on apply, under the project
     // lock). This check never replaces the runtime provider lock.
     preflight_purge_markers(scope, desired)?;
@@ -1490,6 +1651,7 @@ mod fenced_apply_tests {
             disk_id: None,
             operation: Some("start".into()),
             phase,
+            utm_import: None,
             launch_events: crate::metrics::LaunchEvents::default(),
         };
         scope.ctx.state.ensure().unwrap();
@@ -1767,6 +1929,7 @@ fn apply_tart_one(
             disk_id: None,
             operation: Some("create".into()),
             phase: Phase::CreatePending,
+            utm_import: None,
             launch_events: crate::metrics::LaunchEvents::default(),
         },
     );
@@ -1910,6 +2073,7 @@ fn apply_micro_one(
                 disk_id: None,
                 operation: Some("create".into()),
                 phase: Phase::CreatePending,
+                utm_import: None,
                 launch_events: crate::metrics::LaunchEvents::default(),
             },
         );
@@ -2196,6 +2360,7 @@ impl StopOutput {
 }
 
 fn stop(scope: &ProjectScope, force: bool) -> Result<i32> {
+    reject_utm_manifest_mutation(scope, &scope.read()?)?;
     let _guard = scope.lock()?;
     let mut current = scope.read()?;
     let targets = stop_targets(scope, &current, false)?;
@@ -2207,6 +2372,7 @@ fn stop_targets(
     current: &ProjectState,
     verified_only: bool,
 ) -> Result<Vec<StopTarget>> {
+    reject_utm_manifest_mutation(scope, current)?;
     // Every machine is admitted before the first effect: one that cannot be
     // confirmed stops the whole command with nothing changed.
     let mut targets = Vec::new();
@@ -2398,6 +2564,9 @@ fn tart_destroy_unsupported(name: &str) -> anyhow::Error {
 }
 
 fn confirmed_stopped(scope: &ProjectScope, name: &str, run: &MachineRun) -> Result<bool> {
+    if run.is_utm() {
+        return exit::fail(Failure::Unsupported, crate::backends::utm::MUTATION_BLOCKED);
+    }
     if tart::is_tart(run) {
         return Err(tart_destroy_unsupported(name));
     }
@@ -2408,12 +2577,15 @@ fn destroy(scope: &ProjectScope, confirmed: bool) -> Result<i32> {
     // Fail without touching provider or project state for known Tart
     // targets, then repeat under the normal mutation lock for mixed races.
     let reject_tart = |state: &ProjectState| -> Result<()> {
+        reject_utm_mutation(state)?;
         if let Some((name, _)) = state.machines.iter().find(|(_, run)| tart::is_tart(run)) {
             return Err(tart_destroy_unsupported(name));
         }
         Ok(())
     };
-    reject_tart(&scope.read()?)?;
+    let before = scope.read()?;
+    reject_utm_manifest_mutation(scope, &before)?;
+    reject_tart(&before)?;
     let _guard = scope.lock()?;
     let mut current = scope.read()?;
     reject_tart(&current)?;
@@ -2621,6 +2793,7 @@ fn destroy_revision(scope: &ProjectScope, name: &str, run: &MachineRun) -> Resul
 }
 
 fn destroy_proof(scope: &ProjectScope, current: &ProjectState) -> Result<DestroyProof> {
+    reject_utm_mutation(current)?;
     if current.machines.len() > DESTROY_TARGET_LIMIT {
         return Err(invalid(format!(
             "dashboard destroy is limited to {DESTROY_TARGET_LIMIT} targets"
@@ -2642,6 +2815,7 @@ fn destroy_proof(scope: &ProjectScope, current: &ProjectState) -> Result<Destroy
 }
 
 fn destroy_admission(scope: &ProjectScope, current: &ProjectState) -> Result<()> {
+    reject_utm_mutation(current)?;
     for (name, run) in &current.machines {
         if !confirmed_stopped(scope, name, run)? {
             return Err(invalid(format!(
@@ -2919,7 +3093,13 @@ fn status_facts(
     };
     let has = |condition: &Condition| observed.conditions.contains(condition);
     let diagnostic = |code: &str| observed.diagnostics.iter().any(|d| d.code == code);
-    let runtime = if has(&Condition::Runtime(RuntimePhase::Running)) {
+    let runtime = if diagnostic("utm_provider_started") {
+        "utm_provider_started"
+    } else if diagnostic("utm_provider_stopped") {
+        "utm_provider_stopped"
+    } else if diagnostic("utm_provider_transition") {
+        "utm_provider_transition"
+    } else if has(&Condition::Runtime(RuntimePhase::Running)) {
         "running"
     } else if has(&Condition::Runtime(RuntimePhase::Stopped)) {
         "stopped"
@@ -2950,13 +3130,17 @@ fn status_facts(
         .map_or("", Profile::label);
     format::StatusFacts {
         machine: observed.key.machine.clone(),
-        profile,
+        profile: if run.is_some_and(MachineRun::is_utm) || diagnostic("utm_apply_blocked") {
+            crate::backends::utm::PREVIEW
+        } else {
+            profile
+        },
         phase,
         runtime,
         binding,
         attempt_id: run.map_or(String::new(), |run| run.attempt_id.clone()),
         generation: run.map_or(String::new(), |run| run.generation.clone()),
-        exec: run.is_some_and(|run| run.desired.exec),
+        exec: run.is_some_and(|run| !run.is_utm() && run.desired.exec),
         launch: run.map_or(serde_json::Value::Null, |run| {
             let progress =
                 crate::metrics::launch_progress(&run.launch_events, event_time_ms().unwrap_or(0));
@@ -3189,6 +3373,9 @@ pub(in crate::commands) fn stats_sample(
     machine: &str,
     run: &MachineRun,
 ) -> Result<(serde_json::Value, &'static str)> {
+    if run.is_utm() {
+        return exit::fail(Failure::Unsupported, crate::backends::utm::GUEST_BLOCKED);
+    }
     let (guest, status) = if run.phase != Phase::Ready
         || scope.observe_run(machine, run)?.as_deref() != Some("running")
     {
@@ -3230,6 +3417,9 @@ fn stats(scope: &ProjectScope, machine: &str, output: Option<ProjectOutput>) -> 
             "{machine}: machine is not admitted in this project"
         ))
     })?;
+    if run.is_utm() {
+        return exit::fail(Failure::Unsupported, crate::backends::utm::GUEST_BLOCKED);
+    }
     let (guest, guest_status) = stats_sample(scope, machine, run)?;
     let document = serde_json::json!({
         "schema": "veltile.dev/stats/v1",
@@ -3304,6 +3494,9 @@ fn read_project_logs(
         );
     }
     logs_deadline(budget)?;
+    if run.is_utm() {
+        return exit::fail(Failure::Unsupported, crate::backends::utm::GUEST_BLOCKED);
+    }
     let (log, read_ok) = if tart::is_tart(run) {
         match tart::log_tail(scope, machine, run, budget) {
             Ok(tart::LogTail::Text(log)) => (log, true),
@@ -3462,8 +3655,56 @@ pub(crate) fn project_plan(parent: &Ctx, manifest: &Path) -> Result<ProjectPlan>
 /// `finish-destroy`: an interrupted destroy is completed by `project
 /// destroy`; apply refuses until then. `resume-blocked`: a parked Tart name
 /// cannot identify a persistent VM object in the shared provider registry.
+fn static_utm_plan(scope: &ProjectScope, snapshot: ManifestSnapshot) -> Result<ProjectPlan> {
+    let document = &snapshot.document;
+    if !document.routes.is_empty()
+        || document
+            .machines
+            .iter()
+            .any(|spec| !crate::backends::utm::requested(spec))
+    {
+        return exit::fail(
+            Failure::Unsupported,
+            "UTM preview cannot be mixed with other backends or routes",
+        );
+    }
+    let order = order_of(document)?;
+    for spec in &document.machines {
+        crate::backends::utm::check_preview(spec)?;
+    }
+    if !scope.read()?.machines.is_empty() {
+        return exit::fail(
+            Failure::Unsupported,
+            "UTM preview is not a replacement or adoption of existing project machines",
+        );
+    }
+    Ok(ProjectPlan {
+        scope: ProjectScopeKey(scope.manifest.clone()),
+        fingerprint: snapshot.fingerprint,
+        profiles: vec![crate::backends::utm::PREVIEW],
+        rows: order
+            .into_iter()
+            .map(|machine| ProjectPlanRow {
+                profile: crate::backends::utm::PREVIEW,
+                machine,
+                action: "utm-apply-blocked",
+                runtime_evidence: false,
+            })
+            .collect(),
+        needs_runtime: false,
+    })
+}
+
 fn static_plan(scope: &ProjectScope) -> Result<ProjectPlan> {
     let snapshot = manifest_snapshot(scope)?;
+    if snapshot
+        .document
+        .machines
+        .iter()
+        .any(crate::backends::utm::requested)
+    {
+        return static_utm_plan(scope, snapshot);
+    }
     let root = scope.manifest.parent().context("manifest has no parent")?;
     let desired = desired_of(&snapshot.document, root)?;
     verify_images(&desired)?;
@@ -3582,6 +3823,9 @@ fn ready_machine<'a>(
         .machines
         .get(name)
         .ok_or_else(|| invalid(format!("{name}: machine is not admitted in this project")))?;
+    if run.is_utm() {
+        return exit::fail(Failure::Unsupported, crate::backends::utm::GUEST_BLOCKED);
+    }
     // A machine that is mid-flight may hide a provider/kernel disagreement:
     // the observation's error is the more useful fact, so it travels first
     // and unedited. Phases that cannot have a runtime record are refused
@@ -3660,7 +3904,7 @@ pub(in crate::commands) fn tui_report(
         Diagnostic, Freshness, MachineKey, ProjectReport, ProjectScopeKey,
     };
     let scope = ProjectScope::open(parent, manifest)?;
-    crate::project::load(&scope.manifest).map_err(|error| match error {
+    let document = crate::project::load(&scope.manifest).map_err(|error| match error {
         crate::project::LoadError::Io(error) => anyhow::Error::from(error),
         crate::project::LoadError::Parse(_) | crate::project::LoadError::Invalid(_) => {
             anyhow::anyhow!("invalid project manifest")
@@ -3695,6 +3939,11 @@ pub(in crate::commands) fn tui_report(
             source: "project_registry",
         },
     };
+    if registry.is_empty() {
+        report
+            .machines
+            .extend(utm_preview_rows(&document, &scope_key, now));
+    }
     preview(report.clone());
     let selected = viewport
         .selected
@@ -3814,10 +4063,51 @@ mod readiness_deadline_tests {
             disk_id: None,
             operation: Some("create".into()),
             phase: Phase::Starting,
+            utm_import: None,
             launch_events: crate::metrics::LaunchEvents {
                 provider_started_ms: Some(99),
                 ..Default::default()
             },
+        }
+    }
+
+    #[test]
+    fn utm_provider_status_never_becomes_guest_ready_or_actionable() {
+        use crate::application::project::{
+            Binding, MachineKey, ProjectScopeKey, RuntimeObservation,
+        };
+        let mut run = pending_run();
+        run.desired.backend = "utm".into();
+        run.desired.exec = true; // Even a compromised stale flag cannot grant exec.
+        run.phase = Phase::Ready;
+        let key = MachineKey {
+            scope: ProjectScopeKey("/synthetic".into()),
+            machine: "worker".into(),
+        };
+        for state in [
+            "utm_provider_started",
+            "utm_provider_stopped",
+            "utm_provider_transition",
+            "running",
+        ] {
+            let report = project_machine_report(
+                key.clone(),
+                &run,
+                Ok(Some(RuntimeObservation {
+                    state: state.into(),
+                    attempt_id: Some(run.attempt_id.clone()),
+                })),
+                std::time::SystemTime::UNIX_EPOCH,
+                "synthetic",
+            );
+            let facts = status_facts(&report, Some(&run));
+            assert!(matches!(report.binding, Binding::Unknown(_)));
+            assert!(!facts.exec);
+            assert!(!facts.is_steady());
+            assert_eq!(
+                facts.runtime,
+                if state == "running" { "unknown" } else { state }
+            );
         }
     }
 

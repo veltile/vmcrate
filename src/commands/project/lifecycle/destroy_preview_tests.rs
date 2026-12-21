@@ -150,6 +150,7 @@ exit 2
                 disk_id: Some(disk_id),
                 operation: Some("create".into()),
                 phase: Phase::Stopped,
+                utm_import: None,
                 launch_events: Default::default(),
             },
         );
