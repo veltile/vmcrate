@@ -14,9 +14,11 @@ use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
 use std::{path::Path, time::Duration};
 
+pub(crate) mod lifecycle;
+
 pub(crate) const PREVIEW: &str = "macos/arm64 full/utm (preview; apply blocked)";
-pub(crate) const APPLY_BLOCKED: &str = "UTM Apply is disabled: approved launch, accessory isolation and checked shutdown are unavailable";
-pub(crate) const MUTATION_BLOCKED: &str = "UTM shutdown and deletion are not admitted";
+pub(crate) const APPLY_BLOCKED: &str =
+    lifecycle::native_blocker(lifecycle::NativeAction::Start).reason();
 pub(crate) const GUEST_BLOCKED: &str = "UTM has no authenticated guest exec, stats or logs channel";
 
 pub(crate) fn requested(spec: &MachineSpec) -> bool {

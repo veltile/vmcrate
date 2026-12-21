@@ -59,3 +59,33 @@ own identity-safe design; UTM's scripting delete does not compare-and-delete.
 
 If prepare reports an uncertain result, leave the reservation and any UTM
 registration untouched. It is not a failed import that can be retried safely.
+
+## Why native start and stop still refuse
+
+UTM 5.0.9 adds an XHCI controller when building its Apple Virtualization
+configuration on macOS 15 and newer regardless of the generated plist's
+empty network/share/device choices. On supported hosts, USB devices are
+assigned to the **UTM application**, not fenced by this Veltile launch.
+The official scripting USB list can be empty before an appropriate VM is
+running. An empty list, an offline/no-shares plist, or a prior user's
+confirmation is therefore not a fresh, enforced isolation proof for a new
+guest. Sources: [UTM Apple configuration at v5.0.9](https://github.com/utmapp/UTM/blob/v5.0.9/Configuration/UTMAppleConfiguration.swift#L286-L318),
+[UTM USB documentation](https://docs.getutm.app/guest-support/sharing/usb/),
+[UTM scripting reference](https://docs.getutm.app/scripting/reference/#utm-usb-devices-suite).
+
+Static Plan now distinguishes a fresh UTM preview (`utm-apply-blocked`), a
+matching recorded import (`utm-start-blocked`), and an unresolved existing
+intent (`utm-reconciliation-hold`). These rows never claim runtime evidence.
+An existing different manifest/driver/package is refused, not adopted.
+
+The tested supervisor contract is deliberately unwired: a native start must
+retain exact app process birth, project owner, imported UUID, canonical
+package path/device/inode/config digest, and a scoped non-replayable device
+exclusion lease. It must fsync an exact attempted transition before
+dispatch, use one deadline for all provider work, and reject later, foreign
+or only partial provider evidence without clearing a pending operation.
+A requested stop additionally requires the same owned launch lease and
+distinct stop attempt; a generic `stopped` observation is not proof that
+Veltile's request completed. Force and deletion are not substitutes for
+these missing guarantees. No CLI/TUI flag or saved confirmation disables
+the native gate.

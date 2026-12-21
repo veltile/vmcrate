@@ -16,7 +16,10 @@ use crate::{
         MachineKey as LogsMachineKey, ProbeBudget as LogsBudget, ProjectPlan, ProjectPlanRow,
         ProjectScopeKey,
     },
-    backends::tart as tart_backend,
+    backends::{
+        tart as tart_backend,
+        utm::lifecycle::{NativeAction as UtmAction, native_blocker as utm_blocker},
+    },
     cli::{ProjectAction, ProjectOutput},
     commands::project::format,
     ctx::Ctx,
@@ -94,11 +97,11 @@ impl MachineRun {
     }
 }
 
-fn reject_utm_mutation(current: &ProjectState) -> Result<()> {
+fn reject_utm_mutation(current: &ProjectState, action: UtmAction) -> Result<()> {
     if let Some((name, _)) = current.machines.iter().find(|(_, run)| run.is_utm()) {
         return exit::fail(
             Failure::Unsupported,
-            format!("{name}: {}", crate::backends::utm::MUTATION_BLOCKED),
+            format!("{name}: {}", utm_blocker(action).reason()),
         );
     }
     Ok(())
@@ -157,8 +160,12 @@ fn utm_preview_rows(
         .collect()
 }
 
-fn reject_utm_manifest_mutation(scope: &ProjectScope, current: &ProjectState) -> Result<()> {
-    reject_utm_mutation(current)?;
+fn reject_utm_manifest_mutation(
+    scope: &ProjectScope,
+    current: &ProjectState,
+    action: UtmAction,
+) -> Result<()> {
+    reject_utm_mutation(current, action)?;
     if current.machines.is_empty()
         && let Ok(snapshot) = manifest_snapshot(scope)
         && snapshot
@@ -167,7 +174,7 @@ fn reject_utm_manifest_mutation(scope: &ProjectScope, current: &ProjectState) ->
             .iter()
             .any(crate::backends::utm::requested)
     {
-        return exit::fail(Failure::Unsupported, crate::backends::utm::MUTATION_BLOCKED);
+        return exit::fail(Failure::Unsupported, utm_blocker(action).reason());
     }
     Ok(())
 }
@@ -597,7 +604,10 @@ impl ProjectScope {
     /// profile. `None` means "no runtime record", never "stopped".
     fn observe_run(&self, name: &str, run: &MachineRun) -> Result<Option<String>> {
         if run.is_utm() {
-            return exit::fail(Failure::Unsupported, crate::backends::utm::MUTATION_BLOCKED);
+            return exit::fail(
+                Failure::Unsupported,
+                utm_blocker(UtmAction::RequestedStop).reason(),
+            );
         }
         if tart::is_tart(run) {
             Ok(tart::observe(self, name, run)?.map(str::to_owned))
@@ -1006,7 +1016,7 @@ fn plan(
     desired: &BTreeMap<String, DesiredMachine>,
     order: &[String],
 ) -> Result<Vec<(String, Action)>> {
-    reject_utm_mutation(current)?;
+    reject_utm_mutation(current, UtmAction::Start)?;
     // Re-observe after earlier checks (and, on apply, under the project
     // lock). This check never replaces the runtime provider lock.
     preflight_purge_markers(scope, desired)?;
@@ -1468,6 +1478,7 @@ fn prepare_utm_with(
 }
 
 fn apply(scope: &ProjectScope) -> Result<i32> {
+    reject_utm_mutation(&scope.read()?, UtmAction::Start)?;
     let snapshot = manifest_snapshot(scope)?;
     let root = scope.manifest.parent().context("manifest has no parent")?;
     let desired = desired_of(&snapshot.document, root)?;
@@ -1604,6 +1615,7 @@ fn fence_apply_actions(
 
 pub(crate) fn project_apply_preview(parent: &Ctx, file: &Path) -> Result<ProjectApplyPreview> {
     let scope = ProjectScope::open(parent, file)?;
+    reject_utm_mutation(&scope.read()?, UtmAction::Start)?;
     let snapshot = manifest_snapshot(&scope)?;
     let root = scope.manifest.parent().context("manifest has no parent")?;
     let desired = desired_of(&snapshot.document, root)?;
@@ -2583,9 +2595,15 @@ impl StopOutput {
 }
 
 fn stop(scope: &ProjectScope, force: bool) -> Result<i32> {
-    reject_utm_manifest_mutation(scope, &scope.read()?)?;
+    let action = if force {
+        UtmAction::ForcedStop
+    } else {
+        UtmAction::RequestedStop
+    };
+    reject_utm_manifest_mutation(scope, &scope.read()?, action)?;
     let _guard = scope.lock()?;
     let mut current = scope.read()?;
+    reject_utm_manifest_mutation(scope, &current, action)?;
     let targets = stop_targets(scope, &current, false)?;
     stop_admitted(scope, &mut current, targets, force, &mut StopOutput::Cli)
 }
@@ -2595,7 +2613,7 @@ fn stop_targets(
     current: &ProjectState,
     verified_only: bool,
 ) -> Result<Vec<StopTarget>> {
-    reject_utm_manifest_mutation(scope, current)?;
+    reject_utm_manifest_mutation(scope, current, UtmAction::RequestedStop)?;
     // Every machine is admitted before the first effect: one that cannot be
     // confirmed stops the whole command with nothing changed.
     let mut targets = Vec::new();
@@ -2788,7 +2806,10 @@ fn tart_destroy_unsupported(name: &str) -> anyhow::Error {
 
 fn confirmed_stopped(scope: &ProjectScope, name: &str, run: &MachineRun) -> Result<bool> {
     if run.is_utm() {
-        return exit::fail(Failure::Unsupported, crate::backends::utm::MUTATION_BLOCKED);
+        return exit::fail(
+            Failure::Unsupported,
+            utm_blocker(UtmAction::Destroy).reason(),
+        );
     }
     if tart::is_tart(run) {
         return Err(tart_destroy_unsupported(name));
@@ -2800,14 +2821,14 @@ fn destroy(scope: &ProjectScope, confirmed: bool) -> Result<i32> {
     // Fail without touching provider or project state for known Tart
     // targets, then repeat under the normal mutation lock for mixed races.
     let reject_tart = |state: &ProjectState| -> Result<()> {
-        reject_utm_mutation(state)?;
+        reject_utm_mutation(state, UtmAction::Destroy)?;
         if let Some((name, _)) = state.machines.iter().find(|(_, run)| tart::is_tart(run)) {
             return Err(tart_destroy_unsupported(name));
         }
         Ok(())
     };
     let before = scope.read()?;
-    reject_utm_manifest_mutation(scope, &before)?;
+    reject_utm_manifest_mutation(scope, &before, UtmAction::Destroy)?;
     reject_tart(&before)?;
     let _guard = scope.lock()?;
     let mut current = scope.read()?;
@@ -3016,7 +3037,7 @@ fn destroy_revision(scope: &ProjectScope, name: &str, run: &MachineRun) -> Resul
 }
 
 fn destroy_proof(scope: &ProjectScope, current: &ProjectState) -> Result<DestroyProof> {
-    reject_utm_mutation(current)?;
+    reject_utm_mutation(current, UtmAction::Destroy)?;
     if current.machines.len() > DESTROY_TARGET_LIMIT {
         return Err(invalid(format!(
             "dashboard destroy is limited to {DESTROY_TARGET_LIMIT} targets"
@@ -3038,7 +3059,7 @@ fn destroy_proof(scope: &ProjectScope, current: &ProjectState) -> Result<Destroy
 }
 
 fn destroy_admission(scope: &ProjectScope, current: &ProjectState) -> Result<()> {
-    reject_utm_mutation(current)?;
+    reject_utm_mutation(current, UtmAction::Destroy)?;
     for (name, run) in &current.machines {
         if !confirmed_stopped(scope, name, run)? {
             return Err(invalid(format!(
@@ -3056,6 +3077,7 @@ pub(crate) fn project_destroy_preview(
 ) -> Result<ProjectDestroyPreview> {
     let scope = ProjectScope::open(parent, manifest)?;
     let current = scope.read()?;
+    reject_utm_manifest_mutation(&scope, &current, UtmAction::Destroy)?;
     if current.machines.is_empty() {
         return Err(invalid("no managed machines to destroy".into()));
     }
@@ -3897,25 +3919,74 @@ fn static_utm_plan(scope: &ProjectScope, snapshot: ManifestSnapshot) -> Result<P
     for spec in &document.machines {
         crate::backends::utm::check_preview(spec)?;
     }
-    if !scope.read()?.machines.is_empty() {
-        return exit::fail(
-            Failure::Unsupported,
-            "UTM preview is not a replacement or adoption of existing project machines",
-        );
+    let current = scope.read()?;
+    let root = scope
+        .manifest
+        .parent()
+        .context("UTM manifest has no parent")?;
+    let specs: BTreeMap<_, _> = document
+        .machines
+        .iter()
+        .map(|spec| (spec.name.as_str(), spec))
+        .collect();
+    for (name, run) in &current.machines {
+        let Some(spec) = specs.get(name.as_str()) else {
+            return exit::fail(
+                Failure::Unsupported,
+                "UTM Plan cannot remove existing project records",
+            );
+        };
+        let requested_input = spec.image.as_deref().map(|image| root.join(image));
+        if !run.is_utm()
+            || requested_input.as_deref() != Some(Path::new(&run.desired.image))
+            || spec.image_digest.as_deref() != Some(run.desired.digest.as_str())
+            || spec.cpu.unwrap_or(2) != run.desired.cpu
+            || spec.memory_mib.unwrap_or(512) != run.desired.memory
+            || run.desired.exec
+            || run.desired.network
+        {
+            return exit::fail(
+                Failure::Unsupported,
+                format!("{name}: UTM Plan cannot replace or adopt a different recorded package"),
+            );
+        }
     }
+    let rows = order
+        .into_iter()
+        .map(|machine| {
+            let action = match current.machines.get(&machine) {
+                None => "utm-apply-blocked",
+                Some(run)
+                    if run.phase == Phase::Stopped
+                        && run.utm_import.as_ref().is_some_and(|receipt| {
+                            receipt
+                                .check_binding(
+                                    &scope.owner,
+                                    &machine,
+                                    &run.generation,
+                                    &run.attempt_id,
+                                    run.operation.as_deref(),
+                                )
+                                .is_ok()
+                        }) =>
+                {
+                    "utm-start-blocked"
+                }
+                Some(_) => "utm-reconciliation-hold",
+            };
+            ProjectPlanRow {
+                profile: crate::backends::utm::PREVIEW,
+                machine,
+                action,
+                runtime_evidence: false,
+            }
+        })
+        .collect();
     Ok(ProjectPlan {
         scope: ProjectScopeKey(scope.manifest.clone()),
         fingerprint: snapshot.fingerprint,
         profiles: vec![crate::backends::utm::PREVIEW],
-        rows: order
-            .into_iter()
-            .map(|machine| ProjectPlanRow {
-                profile: crate::backends::utm::PREVIEW,
-                machine,
-                action: "utm-apply-blocked",
-                runtime_evidence: false,
-            })
-            .collect(),
+        rows,
         needs_runtime: false,
     })
 }

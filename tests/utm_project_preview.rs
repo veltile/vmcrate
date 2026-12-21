@@ -50,6 +50,54 @@ mod mac {
 
     #[test]
     #[cfg(target_arch = "aarch64")]
+    fn valid_recorded_import_plans_start_blocked_without_any_runtime_probe() {
+        use sha2::{Digest, Sha256};
+        let p = Project::new(PROJECT);
+        let manifest = p.0.join("veltile.yaml").canonicalize().unwrap();
+        let owner = format!(
+            "p{:x}",
+            Sha256::digest(manifest.as_os_str().as_encoded_bytes())
+        );
+        let parent = p.0.join("scratch-state");
+        let state = parent.join("p").join(&owner[..25]);
+        fs::create_dir_all(&state).unwrap();
+        let content = serde_json::json!({"owner": owner, "machines": {"demo": {
+            "desired": {"image": manifest.parent().unwrap().join("missing.utm"),
+                "digest": format!("sha256:{}", "a".repeat(64)), "cpu": 2, "memory": 512,
+                "exec": false, "network": false, "backend": "utm"},
+            "generation": "a".repeat(32), "attempt_id": "b".repeat(32), "disk_id": null,
+            "operation": "c".repeat(32), "phase": "stopped",
+            "utm_import": {"schema": 1, "owner": owner, "machine": "demo", "generation": "a".repeat(32),
+                "attempt": "b".repeat(32), "reservation": "c".repeat(32),
+                "uuid": "DFEB2B30-0416-42BC-A155-A85DD9FBCB3F", "package": "/private/nonexistent.utm",
+                "package_device": 1, "package_inode": 2, "config_sha256": "a".repeat(64)},
+        }}}).to_string();
+        let journal = state.join("project.json");
+        fs::write(&journal, &content).unwrap();
+        let exec = |args: &[&str]| {
+            Command::new(env!("CARGO_BIN_EXE_vmcrate"))
+                .current_dir(&p.0)
+                .env_clear()
+                .env("PATH", "/usr/bin:/bin")
+                .env("VMCRATE_STATE_DIR", &parent)
+                .args(args)
+                .output()
+                .unwrap()
+        };
+        let plan = exec(&["project", "plan", "-o", "json"]);
+        assert_eq!(plan.status.code(), Some(0), "{plan:?}");
+        assert_eq!(json(&plan)["machines"][0]["action"], "utm-start-blocked");
+        assert_eq!(json(&plan)["machines"][0]["runtime_evidence"], false);
+        let apply = exec(&["project", "apply"]);
+        assert_eq!(apply.status.code(), Some(3), "{apply:?}");
+        assert!(
+            String::from_utf8_lossy(&apply.stderr).contains("utm_launch_device_fence_unavailable")
+        );
+        assert_eq!(fs::read_to_string(journal).unwrap(), content);
+    }
+
+    #[test]
+    #[cfg(target_arch = "aarch64")]
     fn pending_receipt_blocks_all_replay_and_stays_unknown() {
         use sha2::{Digest, Sha256};
         let p = Project::new(PROJECT);
@@ -63,7 +111,7 @@ mod mac {
         fs::create_dir_all(&state).unwrap();
         let journal = state.join("project.json");
         let content = serde_json::json!({"owner": owner, "machines": {"demo": {
-            "desired": {"image": "missing.utm", "digest": "placeholder", "cpu": 2, "memory": 512,
+            "desired": {"image": manifest.parent().unwrap().join("missing.utm"), "digest": format!("sha256:{}", "a".repeat(64)), "cpu": 2, "memory": 512,
                 "exec": false, "network": false, "backend": "utm"},
             "generation": "a".repeat(32), "attempt_id": "b".repeat(32), "disk_id": null,
             "operation": "c".repeat(32), "phase": "create_pending",
@@ -82,6 +130,13 @@ mod mac {
             assert_eq!(fs::read_to_string(&journal).unwrap(), content);
             result
         };
+        let plan = invoke(&["project", "plan", "-o", "json"]);
+        assert_eq!(plan.status.code(), Some(0), "{plan:?}");
+        assert_eq!(
+            json(&plan)["machines"][0]["action"],
+            "utm-reconciliation-hold"
+        );
+        assert_eq!(json(&plan)["machines"][0]["runtime_evidence"], false);
         let report = invoke(&["project", "status", "-o", "json"]);
         assert_eq!(report.status.code(), Some(1));
         assert_eq!(
@@ -140,14 +195,30 @@ mod mac {
             "utm_apply_blocked"
         );
 
-        for args in [
-            &["project", "apply"][..],
-            &["project", "stop"][..],
-            &["project", "stop", "--force"][..],
-            &["project", "destroy", "--confirm"][..],
+        for (args, code) in [
+            (
+                &["project", "apply"][..],
+                "utm_launch_device_fence_unavailable",
+            ),
+            (
+                &["project", "stop"][..],
+                "utm_stop_owned_launch_unavailable",
+            ),
+            (
+                &["project", "stop", "--force"][..],
+                "utm_force_not_supported",
+            ),
+            (
+                &["project", "destroy", "--confirm"][..],
+                "utm_delete_atomic_custody_unavailable",
+            ),
         ] {
             let result = p.run(args);
             assert_eq!(result.status.code(), Some(3), "{args:?}: {result:?}");
+            assert!(
+                String::from_utf8_lossy(&result.stderr).contains(code),
+                "{args:?}: {result:?}"
+            );
         }
         assert_eq!(p.run(&["utm", "list"]).status.code(), Some(2));
     }
