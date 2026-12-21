@@ -4,7 +4,11 @@
 //! effect, journals each phase before its provider step, and reports every
 //! object — a partial application is shown, never masked.
 
+mod observation;
 mod tart;
+
+use observation::project_machine_report;
+use observation::utm_preview_rows;
 
 use crate::{
     api::{self, BackendKind},
@@ -116,45 +120,6 @@ pub(in crate::commands) struct ProjectScope {
     manifest: PathBuf,
     owner: String,
     observation: std::sync::Arc<dyn crate::application::project::ProjectRuntimeObservation>,
-}
-
-/// Expose a proposed UTM machine in both views without inventing a runtime
-/// or permitting any action on a name.
-fn utm_preview_rows(
-    document: &ProjectDocument,
-    key: &ProjectScopeKey,
-    observed_at: std::time::SystemTime,
-) -> Vec<crate::application::project::MachineReport> {
-    use crate::application::project::*;
-    document
-        .machines
-        .iter()
-        .filter(|spec| crate::backends::utm::requested(spec))
-        .map(|spec| {
-            let binding = Binding::Unknown("utm_no_verified_managed_import".into());
-            MachineReport {
-                key: MachineKey {
-                    scope: key.clone(),
-                    machine: spec.name.clone(),
-                },
-                phase: RecordedPhase::Prepared,
-                desired: Some(crate::backends::utm::PREVIEW.into()),
-                admitted: None,
-                conditions: vec![Condition::Binding(binding.clone())],
-                diagnostics: vec![Diagnostic {
-                    code: "utm_apply_blocked",
-                    message: crate::backends::utm::APPLY_BLOCKED.into(),
-                }],
-                binding,
-                disk_id: None,
-                operation_id: None,
-                freshness: Freshness {
-                    observed_at,
-                    source: "manifest_preview",
-                },
-            }
-        })
-        .collect()
 }
 
 fn reject_utm_manifest_mutation(scope: &ProjectScope, current: &ProjectState) -> Result<()> {
@@ -279,175 +244,6 @@ impl crate::application::project::ProjectQueries for ProjectScope {
         use crate::application::project::*;
         Ok(GuestSampleReport { run: exact_run.clone(), binding: Binding::Unknown("binding_unconfirmed".into()),
             diagnostics: vec![Diagnostic { code: "binding_unconfirmed", message: "legacy observation does not prove the current attempt; guest query was not issued".into() }] })
-    }
-}
-
-fn project_machine_report(
-    key: crate::application::project::MachineKey,
-    run: &MachineRun,
-    observation: Result<
-        Option<crate::application::project::RuntimeObservation>,
-        crate::application::project::Diagnostic,
-    >,
-    observed_at: std::time::SystemTime,
-    source: &'static str,
-) -> crate::application::project::MachineReport {
-    use crate::application::project::*;
-    let phase = match run.phase {
-        Phase::Prepared => RecordedPhase::Prepared,
-        Phase::CreatePending => RecordedPhase::CreatePending,
-        Phase::ResumePending => RecordedPhase::ResumePending,
-        Phase::Starting => RecordedPhase::Starting,
-        Phase::Ready => RecordedPhase::Ready,
-        Phase::Stopping => RecordedPhase::Stopping,
-        Phase::Stopped => RecordedPhase::Stopped,
-        Phase::Destroying => RecordedPhase::Destroying,
-    };
-    let (binding, conditions, diagnostics) = match observation {
-        Ok(Some(observed)) if run.is_utm() => {
-            let (code, message) = match observed.state.as_str() {
-                "utm_provider_started" => (
-                    "utm_provider_started",
-                    "UTM reports started; guest readiness and command channel are unverified",
-                ),
-                "utm_provider_stopped" => (
-                    "utm_provider_stopped",
-                    "UTM reports stopped; no Veltile shutdown receipt is available",
-                ),
-                "utm_provider_transition" => (
-                    "utm_provider_transition",
-                    "UTM reports a transition; guest readiness is unverified",
-                ),
-                _ => (
-                    "utm_observation_unconfirmed",
-                    "UTM provider observation is invalid",
-                ),
-            };
-            let binding = Binding::Unknown("utm_no_authenticated_guest_binding".into());
-            (
-                binding.clone(),
-                vec![Condition::Binding(binding)],
-                vec![Diagnostic {
-                    code,
-                    message: message.into(),
-                }],
-            )
-        }
-        Ok(Some(observed)) => match observed.state.as_str() {
-            "running" => {
-                let binding = if observed.attempt_id.as_deref() == Some(&run.attempt_id) {
-                    Binding::Verified(RunKey {
-                        machine: key.clone(),
-                        generation: run.generation.clone(),
-                        attempt: run.attempt_id.clone(),
-                    })
-                } else {
-                    Binding::Unknown("binding_unconfirmed".into())
-                };
-                (
-                    binding.clone(),
-                    vec![
-                        Condition::Runtime(RuntimePhase::Running),
-                        Condition::Binding(binding),
-                    ],
-                    Vec::new(),
-                )
-            }
-            "stopped" => (
-                Binding::Missing,
-                vec![
-                    Condition::Runtime(RuntimePhase::Stopped),
-                    Condition::Binding(Binding::Missing),
-                ],
-                Vec::new(),
-            ),
-            "agent_unreachable" => {
-                let binding = Binding::Unknown("agent_unreachable".into());
-                (
-                    binding.clone(),
-                    vec![Condition::Binding(binding)],
-                    vec![Diagnostic {
-                        code: "agent_unreachable",
-                        message: "guest agent is unreachable".into(),
-                    }],
-                )
-            }
-            // Kernel and provider agree nothing is there: a VM removed
-            // outside vmcrate. Not a disagreement and not "stopped" (the
-            // provider never confirmed a stop) — its own state, so the
-            // status never reads it as running.
-            "unlisted" => {
-                let binding = Binding::Unknown("tart_vm_unlisted".into());
-                (
-                    binding.clone(),
-                    vec![Condition::Binding(binding)],
-                    vec![Diagnostic {
-                        code: "tart_vm_unlisted",
-                        message: "the recorded process is gone and Tart no longer lists the VM; it was removed outside vmcrate".into(),
-                    }],
-                )
-            }
-            _ => {
-                let binding = Binding::Unknown("process_unknown".into());
-                (
-                    binding.clone(),
-                    vec![Condition::Binding(binding)],
-                    vec![Diagnostic {
-                        code: "process_unknown",
-                        message: "runtime process state is unknown".into(),
-                    }],
-                )
-            }
-        },
-        Ok(None)
-            if matches!(
-                run.phase,
-                Phase::Prepared | Phase::Stopped | Phase::Destroying
-            ) =>
-        {
-            (
-                Binding::Missing,
-                vec![
-                    Condition::Runtime(RuntimePhase::Stopped),
-                    Condition::Binding(Binding::Missing),
-                ],
-                Vec::new(),
-            )
-        }
-        Ok(None) => {
-            let b = Binding::Unknown("runtime_observation_absent".into());
-            (
-                b.clone(),
-                vec![Condition::Binding(b)],
-                vec![Diagnostic {
-                    code: "runtime_observation_absent",
-                    message: "no runtime record was observed".into(),
-                }],
-            )
-        }
-        Err(diagnostic) => {
-            let binding = Binding::Unknown(diagnostic.code.into());
-            (
-                binding.clone(),
-                vec![Condition::Binding(binding)],
-                vec![diagnostic],
-            )
-        }
-    };
-    MachineReport {
-        key,
-        phase,
-        desired: Some(format!("{:?}", run.desired)),
-        admitted: Some(format!("{:?}", run.desired)),
-        conditions,
-        diagnostics,
-        binding,
-        disk_id: run.disk_id.clone(),
-        operation_id: run.operation.clone(),
-        freshness: Freshness {
-            observed_at,
-            source,
-        },
     }
 }
 
