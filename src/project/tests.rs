@@ -313,10 +313,7 @@ fn start_order_refuses_a_cycle_instead_of_looping() {
     assert_eq!(start_order(&[a, b]), None);
 }
 
-#[test]
-fn ordered_diagnostics_cross_validation_boundaries() -> Result<(), String> {
-    let Err(LoadError::Invalid(violations)) = load_str(
-        r"
+const MIXED_VALIDATION_MANIFEST: &str = r"
 apiVersion: ignored/v0
 kind: Project
 machines:
@@ -331,55 +328,57 @@ routes:
   - from: other
     to: y
     service: nonexistent
-",
-    ) else {
+";
+
+const ORDERED_VIOLATIONS: &[(&str, &str, PolicyLayer)] = &[
+    (
+        "apiVersion",
+        "unsupported_api_version",
+        PolicyLayer::Project,
+    ),
+    (
+        "machines[0].name",
+        "reserved_machine_name",
+        PolicyLayer::Host,
+    ),
+    ("machines[0].mode", "unknown_mode", PolicyLayer::Project),
+    (
+        "machines[0].resources.cpu",
+        "invalid_resource_value",
+        PolicyLayer::Project,
+    ),
+    (
+        "machines[0].target.os",
+        "unknown_target_os",
+        PolicyLayer::Project,
+    ),
+    ("machines[1].driver", "driver_reserved", PolicyLayer::Host),
+    (
+        "machines[0].dependsOn",
+        "unknown_dependency",
+        PolicyLayer::Project,
+    ),
+    (
+        "routes[0].from",
+        "unknown_route_machine",
+        PolicyLayer::Project,
+    ),
+    (
+        "routes[0].service",
+        "unknown_route_service",
+        PolicyLayer::Project,
+    ),
+];
+
+#[test]
+fn ordered_diagnostics_cross_validation_boundaries() -> Result<(), String> {
+    let Err(LoadError::Invalid(violations)) = load_str(MIXED_VALIDATION_MANIFEST) else {
         return Err("mixed validation failures must report ordered diagnostics".into());
     };
     let locations: Vec<_> = violations
         .iter()
         .map(|v| (v.field_path.as_str(), v.code, v.layer))
         .collect();
-    assert_eq!(
-        locations,
-        [
-            (
-                "apiVersion",
-                "unsupported_api_version",
-                PolicyLayer::Project
-            ),
-            (
-                "machines[0].name",
-                "reserved_machine_name",
-                PolicyLayer::Host
-            ),
-            ("machines[0].mode", "unknown_mode", PolicyLayer::Project),
-            (
-                "machines[0].resources.cpu",
-                "invalid_resource_value",
-                PolicyLayer::Project
-            ),
-            (
-                "machines[0].target.os",
-                "unknown_target_os",
-                PolicyLayer::Project
-            ),
-            ("machines[1].driver", "driver_reserved", PolicyLayer::Host),
-            (
-                "machines[0].dependsOn",
-                "unknown_dependency",
-                PolicyLayer::Project
-            ),
-            (
-                "routes[0].from",
-                "unknown_route_machine",
-                PolicyLayer::Project
-            ),
-            (
-                "routes[0].service",
-                "unknown_route_service",
-                PolicyLayer::Project
-            ),
-        ]
-    );
+    assert_eq!(locations.as_slice(), ORDERED_VIOLATIONS);
     Ok(())
 }
