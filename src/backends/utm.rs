@@ -15,8 +15,7 @@ use serde::{Deserialize, Serialize};
 use std::{path::Path, time::Duration};
 
 pub(crate) const PREVIEW: &str = "macos/arm64 full/utm (preview; apply blocked)";
-pub(crate) const APPLY_BLOCKED: &str =
-    "UTM Apply is disabled: exact owned import and accessory isolation are not verified";
+pub(crate) const APPLY_BLOCKED: &str = "UTM Apply is disabled: approved launch, accessory isolation and checked shutdown are unavailable";
 pub(crate) const MUTATION_BLOCKED: &str = "UTM shutdown and deletion are not admitted";
 pub(crate) const GUEST_BLOCKED: &str = "UTM has no authenticated guest exec, stats or logs channel";
 
@@ -206,6 +205,9 @@ fn parse_observation(bytes: &[u8], receipt: &OwnedImport) -> Result<&'static str
 }
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+pub(crate) mod prepare;
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod native {
     use super::{OwnedImport, parse_observation};
     use anyhow::{Context as _, Result, bail};
@@ -220,7 +222,7 @@ mod native {
         time::{Duration, Instant},
     };
 
-    fn verify_package(receipt: &OwnedImport) -> Result<()> {
+    pub(super) fn verify_package(receipt: &OwnedImport) -> Result<()> {
         let path = Path::new(&receipt.package);
         if path.canonicalize()? != path {
             bail!("UTM owned bundle is no longer at its canonical path");
@@ -284,6 +286,7 @@ mod native {
             .checked_add(timeout)
             .context("UTM status deadline is invalid")?;
         verify_package(receipt)?;
+        let app = super::prepare::preflight_app_before(deadline)?;
         let mut command = Command::new("/usr/bin/osascript");
         command.env_clear().args([
             "-e",
@@ -299,6 +302,7 @@ mod native {
             bail!("UTM owned status was refused or unavailable");
         }
         let state = parse_observation(&output.stdout, receipt)?;
+        super::prepare::same_app_before(app, deadline)?;
         verify_package(receipt)?;
         if Instant::now() >= deadline {
             bail!("UTM status proof exceeded the shared deadline");

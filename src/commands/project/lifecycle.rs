@@ -1278,6 +1278,184 @@ fn read_created_disk_id(disk_path: &Path, name: &str) -> Result<String> {
         .to_owned())
 }
 
+#[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+fn prepare_utm(_scope: &ProjectScope, _confirm: bool) -> Result<i32> {
+    exit::fail(
+        Failure::Unsupported,
+        "UTM prepare requires a macOS/arm64 host",
+    )
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+fn prepare_utm(scope: &ProjectScope, confirm: bool) -> Result<i32> {
+    use crate::backends::utm;
+    let snapshot = manifest_snapshot(scope)?;
+    let document = &snapshot.document;
+    if !document.routes.is_empty()
+        || document.machines.len() != 1
+        || !utm::requested(&document.machines[0])
+        || !document.machines[0].depends_on.is_empty()
+    {
+        return exit::fail(
+            Failure::Unsupported,
+            "prepare admits exactly one UTM machine with no routes or dependencies",
+        );
+    }
+    let spec = &document.machines[0];
+    utm::check_preview(spec)?;
+    check_name(&spec.name)?;
+    if !confirm {
+        return exit::fail(
+            Failure::Denied,
+            "prepare requires --confirm to register one new stopped UTM machine; nothing was imported",
+        );
+    }
+    let deny_existing = |state: &ProjectState| -> Result<()> {
+        if !state.machines.is_empty() {
+            return exit::fail(
+                Failure::Uncertain,
+                "UTM prepare will not retry, replace or adopt an existing or previously reserved run",
+            );
+        }
+        Ok(())
+    };
+    let read_reservation = || {
+        let bytes = crate::state::read_vm_metadata(&scope.ctx.state.dir.join("project.json"))?
+            .map(String::into_bytes)
+            .ok_or_else(|| std::io::Error::from(ErrorKind::NotFound));
+        scope.decode_state(bytes)
+    };
+    deny_existing(&read_reservation()?)?;
+    let spec_image = spec
+        .image
+        .as_deref()
+        .context("UTM boot input is not specified")?;
+    let source = scope
+        .manifest
+        .parent()
+        .context("UTM manifest has no parent")?
+        .join(spec_image);
+    // Refuse indirect user paths instead of acquiring or following any
+    // outside disk. The input is verified again while held and staged.
+    if source.canonicalize()? != source {
+        return exit::fail(
+            Failure::Invalid,
+            "UTM boot input must be a canonical directory in this project",
+        );
+    }
+    let digest = spec
+        .image_digest
+        .as_deref()
+        .context("UTM boot digest is not specified")?;
+    let source_name = source
+        .to_str()
+        .context("UTM boot input path is not UTF-8")?;
+    let cpu = spec.cpu.unwrap_or(2);
+    let memory = spec.memory_mib.unwrap_or(512);
+    utm::prepare::state_root(&scope.ctx.state.dir)?;
+    let app = utm::prepare::preflight_app()?;
+    let _guard = scope.lock()?;
+    let mut current = read_reservation()?;
+    deny_existing(&current)?;
+    if manifest_snapshot(scope)?.fingerprint != snapshot.fingerprint {
+        return exit::fail(
+            Failure::Invalid,
+            "UTM preparation manifest changed before staging",
+        );
+    }
+    let generation = generation()?;
+    let attempt = attempt_id()?;
+    let reservation = attempt_id()?;
+    // Random exact per-operation UUID; UTM changing it is an uncertain
+    // outcome and never authorizes a retry.
+    let uuid = format!(
+        "{}-{}-{}-{}-{}",
+        &generation[0..8],
+        &generation[8..12],
+        &generation[12..16],
+        &generation[16..20],
+        &generation[20..]
+    )
+    .to_ascii_uppercase();
+    let staged = utm::prepare::stage(
+        &scope.ctx.state.dir,
+        &source,
+        &reservation,
+        &uuid,
+        digest,
+        (cpu, memory),
+    )?;
+    if manifest_snapshot(scope)?.fingerprint != snapshot.fingerprint {
+        return exit::fail(
+            Failure::Invalid,
+            "UTM preparation manifest changed during staging; no import was requested",
+        );
+    }
+    current.machines.insert(
+        spec.name.clone(),
+        MachineRun {
+            desired: DesiredMachine {
+                image: source_name.into(),
+                digest: digest.into(),
+                cpu,
+                memory,
+                exec: false,
+                network: false,
+                backend: "utm".into(),
+            },
+            generation: generation.clone(),
+            attempt_id: attempt.clone(),
+            disk_id: None,
+            operation: Some(reservation.clone()),
+            phase: Phase::CreatePending,
+            utm_import: None,
+            launch_events: crate::metrics::LaunchEvents::default(),
+        },
+    );
+    // State uses an atomic fsynced write and directory fsync. Never dispatch
+    // an app operation if persistence failed or uncertain.
+    scope.save(&current)?;
+    utm::prepare::sync_state_tree(&scope.ctx.state.dir)?;
+    let pending = || {
+        "UTM stopped import is not confirmed: the private reservation was kept; do not retry, adopt, or delete".to_owned()
+    };
+    let receipt = utm::prepare::import_stopped(
+        app,
+        &staged,
+        utm::prepare::RunScope {
+            owner: &scope.owner,
+            machine: &spec.name,
+            generation: &generation,
+            attempt: &attempt,
+            reservation: &reservation,
+        },
+    )
+    .kind_with(Failure::Uncertain, pending)?;
+    receipt
+        .check_binding(
+            &scope.owner,
+            &spec.name,
+            &generation,
+            &attempt,
+            Some(&reservation),
+        )
+        .kind_with(Failure::Uncertain, pending)?;
+    let run = current
+        .machines
+        .get_mut(&spec.name)
+        .context("missing in-memory UTM reservation")?;
+    run.utm_import = Some(receipt);
+    run.phase = Phase::Stopped;
+    scope
+        .save(&current)
+        .kind_with(Failure::Uncertain, pending)?;
+    out::line(format!(
+        "{}\tregistered-stopped (UTM; not booted)",
+        spec.name
+    ))?;
+    Ok(0)
+}
+
 fn apply(scope: &ProjectScope) -> Result<i32> {
     let snapshot = manifest_snapshot(scope)?;
     let root = scope.manifest.parent().context("manifest has no parent")?;
@@ -3577,7 +3755,8 @@ pub(super) fn run(parent: &Ctx, action: ProjectAction) -> Result<i32> {
         return plan_command(project_plan(parent, Path::new(&file))?, output);
     }
     let file = match &action {
-        ProjectAction::Apply { file }
+        ProjectAction::Prepare { file, .. }
+        | ProjectAction::Apply { file }
         | ProjectAction::Status { file, .. }
         | ProjectAction::Exec { file, .. }
         | ProjectAction::Stats { file, .. }
@@ -3594,6 +3773,7 @@ pub(super) fn run(parent: &Ctx, action: ProjectAction) -> Result<i32> {
     let scope = ProjectScope::open(parent, file)?;
     match action {
         ProjectAction::Plan { .. } => unreachable!("handled before opening the lifecycle scope"),
+        ProjectAction::Prepare { confirm, .. } => prepare_utm(&scope, confirm),
         ProjectAction::Apply { .. } => apply(&scope),
         ProjectAction::Stop { force, .. } => stop(&scope, force),
         ProjectAction::Destroy { confirm, .. } => destroy(&scope, confirm),
