@@ -3,9 +3,9 @@
 on run argv
     if (count argv) is not 1 then error "Expected one exact UUID"
     set wanted to item 1 of argv
-    if not (application id "com.utmapp.UTM" is running) then error "UTM is not running"
+    if not (application "/Applications/UTM.app" is running) then error "UTM is not running"
     with timeout of 4 seconds
-        tell application id "com.utmapp.UTM"
+        tell application "/Applications/UTM.app"
             if UTM version is not "5.0.9" then error "UTM version was not reviewed"
             set scoped to every virtual machine whose id is wanted
             if (count scoped) is not 1 then error "UTM UUID is absent or duplicated"

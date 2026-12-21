@@ -89,7 +89,8 @@ fn json_requested(action: &ProjectAction) -> bool {
         // is a `veltile.dev/error/v1` document unless the sample was asked
         // for as text.
         ProjectAction::Stats { output, .. } => !matches!(output, Some(ProjectOutput::Human)),
-        ProjectAction::Apply { .. }
+        ProjectAction::Prepare { .. }
+        | ProjectAction::Apply { .. }
         | ProjectAction::Tui { .. }
         | ProjectAction::Logs { .. }
         | ProjectAction::Stop { .. }

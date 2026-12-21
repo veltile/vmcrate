@@ -68,6 +68,15 @@ pub enum ProjectAction {
         #[arg(short = 'o', long, value_enum)]
         output: Option<ProjectOutput>,
     },
+    /// Register one reviewed UTM diskless bundle, stopped. Never boots it.
+    Prepare {
+        /// Path to the project manifest.
+        #[arg(short, long, default_value = "veltile.yaml")]
+        file: String,
+        /// Confirm adding one new stopped UTM entry.
+        #[arg(long)]
+        confirm: bool,
+    },
     /// Start the project's admitted machines in dependency order; no implicit replacement.
     Apply {
         /// Path to the project manifest.
