@@ -44,7 +44,7 @@ fixture); admission requires the digest of the bundle or image you actually run.
 | `kind` | `Project` | `unsupported_kind` otherwise |
 | `machines[].name` | safe VM name | `invalid_machine_name`, `duplicate_machine_name`; the case-insensitive aliases of runtime directories (`images`, `locks`, `logs`, `receipts`, `reservations`, `terminals`) are `reserved_machine_name` |
 | `machines[].mode` | `full` \| `micro` | `unknown_mode`; admission additionally requires the (host, mode, driver) tuple to be a claimed [profile](support-matrix.md) |
-| `machines[].driver` | `tart` \| `micro` | unknown spelling: `unknown_driver`; `avf`/`qemu`: `driver_reserved`; removed runtimes (`vetu`, `hyperv`, …): `driver_removed` |
+| `machines[].driver` | `tart` \| `micro` \| `utm` (preview only) | unknown spelling: `unknown_driver`; `avf`/`qemu`: `driver_reserved`; removed runtimes (`vetu`, `hyperv`, …): `driver_removed` |
 | `machines[].image` | OCI reference (tart) or local bundle path (micro) | admission: tart images must be `repository[@sha256:…]` already in the local Tart cache; micro images are directories holding `vmlinux` and `rootfs.ext4` |
 | `machines[].imageDigest` | `sha256:<64 lowercase hex>` | `malformed_image_digest`; an inline digest in `image` must agree |
 | `machines[].resources` | positive `cpu`, `memory_mib`, `disk_gb` | `invalid_resource_value` on zero; admission limits are 1–8 vCPUs and 256–8192 MiB per machine, 8 vCPUs / 8192 MiB per project; `disk_gb` is refused by this release |

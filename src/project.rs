@@ -747,7 +747,7 @@ pub(crate) fn validate(raw: ProjectDocumentRaw) -> Result<ProjectDocument, LoadE
                     "driver_reserved",
                     PolicyLayer::Host,
                 ));
-            } else if known.is_none() {
+            } else if known.is_none() && driver != "utm" {
                 violations.push(Violation::new(
                     format!("{prefix}.driver"),
                     "unknown_driver",
