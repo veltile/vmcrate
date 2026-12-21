@@ -24,7 +24,7 @@ jobs:
       # The toolchain is not pinned in this file: rustup installs the
       # rust-toolchain.toml pin (1.100.1, profile minimal, with its
       # rustfmt/clippy components) on the first cargo invocation.
-      - run: cargo fmt --all -- --check
+      - run: ./scripts/check.sh --fmt
 
   clippy:
     name: lint (clippy, --all-features)
@@ -32,7 +32,16 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - uses: Swatinem/rust-cache@v2
-      - run: cargo clippy --workspace --locked --all-targets --all-features -- -D warnings
+      - run: ./scripts/check.sh --lint
+
+  clippy-migration-audit:
+    name: strict Rust migration audit (non-gating)
+    runs-on: macos-15
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v5
+      - uses: Swatinem/rust-cache@v2
+      - run: ./scripts/check.sh --lint-audit
 
   clippy-linux:
     name: lint (clippy, ${{ matrix.target }})
@@ -50,7 +59,7 @@ jobs:
           rustup target add ${{ matrix.target }}
       # tests/project_cli_ux.rs gates its closed-stdout helper (and its Stdio
       # import) to macOS/aarch64, so -D warnings is green on every Linux target.
-      - run: cargo clippy --workspace --locked --all-targets --all-features --target ${{ matrix.target }} -- -D warnings
+      - run: ./scripts/check.sh --lint --target ${{ matrix.target }}
 
   test-macos:
     name: tests + inventory (macos-15, aarch64)
@@ -61,15 +70,11 @@ jobs:
       - name: Full workspace test run
         run: |
           set -o pipefail
-          cargo test --workspace --locked --all-targets --no-fail-fast 2>&1 | tee test-log.txt
-      - name: Test-inventory gate (missing / zero-test / failing / unregistered suites fail CI)
-        run: python3 -I scripts/check-test-inventory.py tests/inventory.txt < test-log.txt
+          ./scripts/check.sh --test 2>&1 | tee test-log.txt
       - name: SBOM generator tests
         run: python3 -I scripts/test-sbom.py
       - name: Offline Linux ARM64 UTM lab builder regression tests
         run: python3 -I -B scripts/test-prepare-linux-arm64-utm-lab.py
-      - name: Docs consistency check
-        run: python3 -I scripts/check-docs.py
       - name: Upload test log
         if: always()
         uses: actions/upload-artifact@v6
@@ -87,13 +92,11 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       # rustfmt output is cfg-independent, so this lane re-checks the Linux
       # rendering as well.
-      - run: cargo fmt --all -- --check
+      - run: ./scripts/check.sh --fmt
       - name: Full workspace test run (macOS-only suites appear as 0-test blocks)
         run: |
           set -o pipefail
-          cargo test --workspace --locked --all-targets --no-fail-fast 2>&1 | tee test-log.txt
-      - name: Test-inventory gate (missing / zero-test / failing / unregistered suites fail CI)
-        run: python3 -I scripts/check-test-inventory.py tests/inventory.txt < test-log.txt
+          ./scripts/check.sh --test 2>&1 | tee test-log.txt
       - name: Upload test log
         if: always()
         uses: actions/upload-artifact@v6
@@ -109,7 +112,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - uses: Swatinem/rust-cache@v2
-      - run: RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --locked
+      - run: ./scripts/check.sh --docs
 
   advisories:
     name: advisories (cargo-deny)

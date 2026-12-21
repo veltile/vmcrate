@@ -13,6 +13,8 @@ as described in `docs/micro/contract.md`.
 
 ## Architecture rules
 
+Read [Architecture rules](ARCHITECTURE_RULES.md) before changing Rust modules.
+
 - Keep dependencies layered: `cli` → `commands` → `application`
   (the contract layer: `src/application/`) → domain (`src/project.rs`,
   `src/api.rs`) → backends behind `src/backends/`. Never skip a layer.
@@ -43,13 +45,8 @@ as described in `docs/micro/contract.md`.
 ## Required gate before any commit
 
 ```sh
-set -o pipefail
-cargo fmt --all -- --check
-cargo clippy --workspace --locked --all-targets --all-features -- -D warnings
-cargo test --workspace --locked --all-targets --no-fail-fast 2>&1 | tee test-log.txt
-python3 -I scripts/check-test-inventory.py tests/inventory.txt < test-log.txt
+./scripts/check.sh --baseline
 cargo check --locked --all-targets --target x86_64-pc-windows-msvc
-python3 -I scripts/check-docs.py
 ```
 
 The cross-check needs the `x86_64-pc-windows-msvc` target (`rustup target add

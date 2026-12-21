@@ -1,7 +1,8 @@
 # Contributing to vmcrate
 
 Short rules for changing the release tree. For what the code looks
-like, read [ARCHITECTURE.md](ARCHITECTURE.md); for a guided tour (Russian),
+like, read [ARCHITECTURE.md](ARCHITECTURE.md) and the
+[Rust architecture rules](ARCHITECTURE_RULES.md); for a guided tour (Russian),
 [CODEBASE-GUIDE.ru.md](CODEBASE-GUIDE.ru.md); for what the product claims and
 what evidence backs it, [docs/support-matrix.md](docs/support-matrix.md).
 
@@ -52,16 +53,12 @@ Run all of it before every commit and paste the real results in your change
 description:
 
 ```sh
-set -o pipefail
-cargo fmt --all -- --check
-cargo clippy --workspace --locked --all-targets --all-features -- -D warnings
-cargo test --workspace --locked --all-targets --no-fail-fast 2>&1 | tee test-log.txt
-python3 -I scripts/check-test-inventory.py tests/inventory.txt < test-log.txt
+./scripts/check.sh --baseline
 cargo check --locked --all-targets --target x86_64-pc-windows-msvc
-python3 -I scripts/check-docs.py
 ```
 
-This is the local gate every change must pass. CI
+These are the gating checks. Also run `./scripts/check.sh` after substantial changes and
+report strict findings separately during migration. CI
 ([.github/workflows/ci.yml](.github/workflows/ci.yml)) runs every lane of it except the Windows
 cross-check, which stays local-only, and adds: clippy and `cargo check` against the Linux cross
 targets `aarch64-unknown-linux-musl` and `x86_64-unknown-linux-gnu`, the SBOM generator tests,

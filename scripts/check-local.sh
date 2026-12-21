@@ -14,25 +14,9 @@ run_step() {
     fi
 }
 
-run_shell_step() {
-    label=$1
-    command=$2
-    printf '==> %s\n' "$label"
-    if bash -c "$command"; then
-        printf 'PASS: %s\n' "$label"
-    else
-        status=$?
-        printf 'FAIL: %s (exit %s)\n' "$label" "$status" >&2
-        exit "$status"
-    fi
-}
-
-run_step 'cargo fmt --all -- --check' cargo fmt --all -- --check
-run_step 'cargo clippy --all-targets --locked -- -D warnings' cargo clippy --all-targets --locked -- -D warnings
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+run_step 'Rust baseline' ./scripts/check.sh --baseline
 run_step 'cargo check --locked --target x86_64-pc-windows-msvc --all-targets' cargo check --locked --target x86_64-pc-windows-msvc --all-targets
-run_step 'cargo test --locked' cargo test --locked
-run_shell_step 'RUSTDOCFLAGS=-D warnings cargo doc --no-deps' 'RUSTDOCFLAGS="-D warnings" cargo doc --no-deps'
-run_step 'cargo deny check' cargo deny check
 run_step 'cargo audit' cargo audit
 run_step 'typos' typos
 run_step 'vale English Markdown docs' vale docs/*.md README.md
