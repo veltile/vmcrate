@@ -1288,6 +1288,15 @@ fn prepare_utm(_scope: &ProjectScope, _confirm: bool) -> Result<i32> {
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 fn prepare_utm(scope: &ProjectScope, confirm: bool) -> Result<i32> {
+    prepare_utm_with(scope, confirm, crate::backends::utm::prepare::preflight_app)
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+fn prepare_utm_with(
+    scope: &ProjectScope,
+    confirm: bool,
+    preflight: impl FnOnce() -> Result<crate::backends::utm::prepare::ImportAdmission>,
+) -> Result<i32> {
     use crate::backends::utm;
     let snapshot = manifest_snapshot(scope)?;
     let document = &snapshot.document;
@@ -1353,7 +1362,9 @@ fn prepare_utm(scope: &ProjectScope, confirm: bool) -> Result<i32> {
     let cpu = spec.cpu.unwrap_or(2);
     let memory = spec.memory_mib.unwrap_or(512);
     utm::prepare::state_root(&scope.ctx.state.dir)?;
-    let app = utm::prepare::preflight_app()?;
+    let app = preflight().kind_with(Failure::Unsupported, || {
+        "UTM platform or registered Documents custody is unavailable; no VM was imported or reserved".into()
+    })?;
     let _guard = scope.lock()?;
     let mut current = read_reservation()?;
     deny_existing(&current)?;
@@ -1741,6 +1752,40 @@ mod fenced_apply_tests {
             actions,
             tart_proofs,
         }
+    }
+
+    #[test]
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    fn utm_platform_denial_precedes_staging_journal_and_native_dispatch() {
+        use std::os::unix::fs::DirBuilderExt as _;
+        let (scratch, ctx, manifest) = fixture();
+        fs::write(&manifest, "apiVersion: veltile.dev/v1alpha1\nkind: Project\nmachines:\n  - name: test\n    mode: full\n    driver: utm\n    image: test.utm\n    imageDigest: sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n").unwrap();
+        fs::create_dir(scratch.join("test.utm")).unwrap();
+        let base = ctx
+            .cfg
+            .state_dir
+            .canonicalize()
+            .unwrap_or_else(|_| scratch.path().canonicalize().unwrap().join("state"));
+        fs::DirBuilder::new().mode(0o700).create(&base).unwrap();
+        let mut local = ctx.cfg.clone();
+        local.state_dir = base.clone();
+        let ctx = Ctx {
+            state: State::new(base.clone()),
+            cfg: local,
+        };
+        let scope = ProjectScope::open(&ctx, &manifest).unwrap();
+        let called = std::cell::Cell::new(false);
+        let outcome = prepare_utm_with(&scope, true, || {
+            called.set(true);
+            Err(std::io::Error::from_raw_os_error(libc::EPERM).into())
+        });
+        assert!(called.get());
+        assert_eq!(
+            exit::exit_code(&outcome.unwrap_err()),
+            Failure::Unsupported.code()
+        );
+        assert!(!scope.ctx.state.dir.exists());
+        assert_eq!(fs::read_dir(base).unwrap().count(), 0);
     }
 
     #[test]

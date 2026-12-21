@@ -35,7 +35,12 @@ transfer, shell access, or guest exec.
 It requires the reviewed already-running signed UTM 5.0.9 in
 `/Applications/UTM.app`. It copies the two digest-pinned inputs into private
 staging with a host-generated exact Apple Virtualization config and fresh UUID.
-It fsyncs the owned project reservation before sending the single import event.
+Before creating project state or dispatching any Apple Event it holds the
+canonical UTM Documents directory with Darwin search-only access; it does
+not list other virtual machines' package files. If the current macOS
+permission context cannot establish this custody, prepare refuses with no
+reservation or import. It fsyncs the owned project reservation before
+sending the single import event.
 It accepts only the returned reserved UUID and a separate canonical copy below
 UTM's registered Documents directory, then verifies device/inode, config bytes,
 boot media, and an independent exact stopped-state readback. A reply with a
