@@ -1,0 +1,458 @@
+//! State files under `~/.vmcrate`:
+//!   `\<name\>.conf`    KEY=value (project-owned machine metadata)
+//!   `logs/\<name\>.log`  provider run output
+//!
+//! The release keeps the metadata, log, SSH-key and operation-lock
+//! accessors the declarative `project` surface needs; the legacy per-VM
+//! mount/pid/sync/provision/secret/oauth helpers disappeared with their
+//! commands.
+
+use anyhow::{Result, anyhow};
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::PathBuf;
+
+/// Opaque, local receipt for records of selected VM names under one state root.
+///
+/// Do not serialize or log it: it incorporates private local metadata. This
+/// records the state files only; it is not project ownership or an observation
+/// of the hypervisor. Use the operation admission guard to cover checks and
+/// mutations that must exclude cooperating processes.
+#[derive(PartialEq, Eq)]
+pub struct VmMetadataRevision {
+    pub(crate) root: PathBuf,
+    pub(crate) names: Vec<String>,
+    pub(crate) fingerprint: [u8; 32],
+}
+
+#[cfg(unix)]
+fn revision_file(path: &std::path::Path, digest: &mut sha2::Sha256) -> Result<()> {
+    use sha2::Digest as _;
+    let Some(record) = open_vm_metadata(path)? else {
+        digest.update([0]);
+        return Ok(());
+    };
+    digest.update([1]);
+    for component in record.signature {
+        digest.update(component.to_be_bytes());
+    }
+    digest.update(record.bytes);
+    Ok(())
+}
+
+#[cfg(unix)]
+struct MetadataRecord {
+    signature: [u64; 7],
+    bytes: Vec<u8>,
+}
+
+/// Read an existing local VM metadata record without following symlinks.
+pub(crate) fn read_vm_metadata(path: &std::path::Path) -> Result<Option<String>> {
+    #[cfg(unix)]
+    {
+        open_vm_metadata(path)?
+            .map(|record| String::from_utf8(record.bytes).map_err(anyhow::Error::from))
+            .transpose()
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        anyhow::bail!("safe local metadata reads require Unix file identity checks");
+    }
+}
+
+#[cfg(unix)]
+fn open_vm_metadata(path: &std::path::Path) -> Result<Option<MetadataRecord>> {
+    use anyhow::Context as _;
+    use std::io::Read as _;
+    use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
+    const MAX_RECORD_BYTES: u64 = 1024 * 1024;
+
+    let mut file = match fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+    {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(None);
+        }
+        Err(error) => {
+            return Err(error)
+                .with_context(|| format!("cannot open metadata record {}", path.display()));
+        }
+    };
+    let before = file.metadata()?;
+    anyhow::ensure!(
+        before.is_file() && before.nlink() == 1 && before.len() <= MAX_RECORD_BYTES,
+        "metadata record must be a bounded regular file with one link: {}",
+        path.display()
+    );
+    let signature = |metadata: &fs::Metadata| {
+        [
+            metadata.dev(),
+            metadata.ino(),
+            metadata.len(),
+            metadata.mtime() as u64,
+            metadata.mtime_nsec() as u64,
+            metadata.ctime() as u64,
+            metadata.ctime_nsec() as u64,
+        ]
+    };
+    let mut bytes = Vec::new();
+    (&mut file)
+        .take(MAX_RECORD_BYTES + 1)
+        .read_to_end(&mut bytes)?;
+    let after = fs::symlink_metadata(path)?;
+    anyhow::ensure!(
+        after.is_file()
+            && after.nlink() == 1
+            && signature(&before) == signature(&after)
+            && bytes.len() as u64 == before.len(),
+        "metadata record changed while reading: {}",
+        path.display()
+    );
+    Ok(Some(MetadataRecord {
+        signature: signature(&after),
+        bytes,
+    }))
+}
+
+/// One mount record from the .mounts file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Mount {
+    /// Guest-side path the mount is exposed at (the `.mounts` alias column).
+    pub host: String,
+    /// Host-side source directory (the `.mounts` host column).
+    pub alias: String,
+    /// Comma-separated mount flags: `ro`, `force`, `sanitize`.
+    pub flags: String,
+}
+
+impl Mount {
+    /// Whether `flag` is among this mount's comma-separated flags.
+    pub fn has_flag(&self, flag: &str) -> bool {
+        self.flags.split(',').any(|f| f == flag)
+    }
+}
+
+/// Parse a `.conf` body: `KEY=value` lines, trimmed, order-preserving.
+pub fn parse_conf(src: &str) -> BTreeMap<String, String> {
+    src.lines()
+        .filter_map(|l| l.split_once('='))
+        .map(|(k, v)| (k.trim().to_string(), v.to_string()))
+        .collect()
+}
+
+/// The per-VM state root: confs, markers, pid/pid-adjacent files, logs,
+/// oauth roots and operation locks all live under [`State::dir`].
+#[derive(Clone)]
+pub struct State {
+    /// The state directory every accessor joins onto (0700 on unix).
+    pub dir: PathBuf,
+}
+
+impl State {
+    /// A state handle over the given root directory.
+    pub fn new(dir: impl Into<PathBuf>) -> Self {
+        Self { dir: dir.into() }
+    }
+
+    /// Create the state dir and the logs dir (mkdir -p).
+    ///
+    /// The 0700 guarantee is the foundation for every private file vmcrate
+    /// stores below this directory, so non-Unix hosts fail closed instead of
+    /// silently creating a world-readable state tree (fsx::windows pattern).
+    #[cfg(unix)]
+    pub fn ensure(&self) -> Result<()> {
+        use std::os::unix::fs::DirBuilderExt;
+        match fs::symlink_metadata(&self.dir) {
+            Ok(_) => validate_private_root(&self.dir)?,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                fs::DirBuilder::new()
+                    .recursive(true)
+                    .mode(0o700)
+                    .create(&self.dir)?;
+                validate_private_root(&self.dir)?;
+            }
+            Err(error) => return Err(error.into()),
+        }
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(self.log_dir())?;
+        Ok(())
+    }
+
+    #[cfg(not(unix))]
+    /// Windows fail-closed stub: the state root requires unix permission bits.
+    pub fn ensure(&self) -> Result<()> {
+        Err(anyhow!(
+            "the vmcrate state directory requires Unix permission bits (0700); \
+             Windows hosts are not supported yet"
+        ))
+    }
+
+    /// `\<name\>.conf`: the VM's persisted settings (0600; holds the SSH password).
+    pub fn conf_file(&self, name: &str) -> PathBuf {
+        self.dir.join(format!("{name}.conf"))
+    }
+
+    /// `\<name\>.mounts`: legacy mount-record path (kept for the operation
+    /// admission guard's metadata-revision fingerprint).
+    pub fn mounts_file(&self, name: &str) -> PathBuf {
+        self.dir.join(format!("{name}.mounts"))
+    }
+
+    /// `logs/`: per-VM run logs and the audit trail.
+    pub fn log_dir(&self) -> PathBuf {
+        self.dir.join("logs")
+    }
+
+    /// Directory for persistent advisory operation-lock files.
+    pub fn operation_lock_dir(&self) -> PathBuf {
+        self.dir.join("locks")
+    }
+
+    /// `logs/\<name\>.log`: the VM's latest detached-run log.
+    pub fn log_file(&self, name: &str) -> PathBuf {
+        self.log_dir().join(format!("{name}.log"))
+    }
+
+    /// The sandbox SSH private key (`id_ed25519_sandbox`, 0600).
+    pub fn ssh_key(&self) -> PathBuf {
+        self.dir.join("id_ed25519_sandbox")
+    }
+
+    /// The sandbox SSH public key matching [`State::ssh_key`].
+    pub fn ssh_pub_key(&self) -> PathBuf {
+        self.dir.join("id_ed25519_sandbox.pub")
+    }
+
+    /// Host keys learned for vmcrate guests. `HostKeyAlias` scopes each entry
+    /// by VM name so DHCP address reuse cannot transfer trust between VMs.
+    pub fn ssh_known_hosts(&self) -> PathBuf {
+        self.dir.join("ssh_known_hosts")
+    }
+
+    /// Read and parse `\<name\>.conf`; fails with the canonical not-found error.
+    pub fn read_conf(&self, name: &str) -> Result<BTreeMap<String, String>> {
+        let f = self.conf_file(name);
+        if !f.is_file() {
+            return Err(self.not_found_error(name));
+        }
+        Ok(parse_conf(&fs::read_to_string(&f)?))
+    }
+
+    /// Fingerprint local configuration, mount and PID records without writing
+    /// state. Missing files are distinct from empty files. The state root
+    /// must already exist. For an atomic check-and-mutate against cooperating
+    /// CLI processes, validate it under an exclusive operation admission guard.
+    #[cfg(unix)]
+    pub fn vm_metadata_revision(&self, names: &[String]) -> Result<VmMetadataRevision> {
+        use sha2::{Digest, Sha256};
+        use std::collections::BTreeSet;
+        use std::os::unix::fs::MetadataExt as _;
+
+        anyhow::ensure!(
+            !names.is_empty(),
+            "metadata revision requires at least one VM name"
+        );
+        let mut unique = BTreeSet::new();
+        for name in names {
+            crate::security::check_vm_name(name)?;
+            unique.insert(name.clone());
+        }
+        let names: Vec<_> = unique.into_iter().collect();
+        let root = self.dir.canonicalize()?;
+        let root_meta = fs::metadata(&root)?;
+        anyhow::ensure!(root_meta.is_dir(), "state root is not a directory");
+        let mut digest = Sha256::new();
+        digest.update(b"vmcrate-local-metadata-revision-v1");
+        digest.update(root_meta.dev().to_be_bytes());
+        digest.update(root_meta.ino().to_be_bytes());
+        for name in &names {
+            digest.update((name.len() as u64).to_be_bytes());
+            digest.update(name);
+            for extension in ["conf", "mounts", "pid"] {
+                revision_file(&root.join(format!("{name}.{extension}")), &mut digest)?;
+            }
+        }
+        Ok(VmMetadataRevision {
+            root,
+            names,
+            fingerprint: digest.finalize().into(),
+        })
+    }
+
+    /// Read a local VM metadata revision. Unsupported hosts fail closed.
+    #[cfg(not(unix))]
+    pub fn vm_metadata_revision(&self, _names: &[String]) -> Result<VmMetadataRevision> {
+        anyhow::bail!("local VM metadata revisions require Unix file identity checks")
+    }
+
+    /// The canonical "VM not found" error. The declarative surface owns VM
+    /// state, so the hint points at the project manifest instead of a removed
+    /// imperative command.
+    pub fn not_found_error(&self, name: &str) -> anyhow::Error {
+        let f = self.conf_file(name);
+        let path = f.display();
+        anyhow!(
+            "VM '{name}' not found (missing {path}). Apply the owning project manifest first: \
+             vmcrate project apply",
+            path = path
+        )
+    }
+
+    /// conf_value() analogue: an empty value in the file means "use the default".
+    pub fn conf_value(&self, name: &str, key: &str, default: &str) -> Result<String> {
+        let conf = self.read_conf(name)?;
+        let v = conf.get(key).map(String::as_str).unwrap_or("");
+        let value = if v.is_empty() {
+            default.to_string()
+        } else {
+            v.to_string()
+        };
+        // Stale or hand-edited metadata must never reach an ssh/scp target.
+        if key == "SSH_USER" {
+            crate::security::check_ssh_user(&value)?;
+        }
+        Ok(value)
+    }
+
+    /// Rewrite `\<name\>.conf` atomically (0600) from the given key/value map.
+    pub fn write_conf(&self, name: &str, kv: &BTreeMap<String, String>) -> Result<()> {
+        let mut s = String::new();
+        for (k, v) in kv {
+            s.push_str(k);
+            s.push('=');
+            s.push_str(v);
+            s.push('\n');
+        }
+        // .conf holds the SSH password — keep it private (0o600)
+        crate::fsx::write_atomic(&self.conf_file(name), &s, 0o600)
+    }
+
+    /// Read-modify-write of a single key in `\<name\>.conf`.
+    pub fn set_conf_key(&self, name: &str, key: &str, value: &str) -> Result<()> {
+        let mut conf = self.read_conf(name)?;
+        conf.insert(key.to_string(), value.to_string());
+        self.write_conf(name, &conf)
+    }
+}
+
+#[cfg(unix)]
+fn validate_private_root(path: &std::path::Path) -> Result<()> {
+    use anyhow::Context as _;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let meta = fs::symlink_metadata(path)
+        .with_context(|| format!("cannot inspect state root {}", path.display()))?;
+    anyhow::ensure!(
+        meta.file_type().is_dir(),
+        "state root {} must be a real directory (symlinks and files are refused)",
+        path.display()
+    );
+    let uid = std::process::Command::new("/usr/bin/id")
+        .arg("-u")
+        .output()
+        .ok()
+        .filter(|output| output.status.success())
+        .and_then(|output| String::from_utf8(output.stdout).ok())
+        .and_then(|output| output.trim().parse::<u32>().ok());
+    anyhow::ensure!(
+        uid == Some(meta.uid()),
+        "state root {} must be owned by the current user",
+        path.display()
+    );
+    anyhow::ensure!(
+        meta.permissions().mode() & 0o777 == 0o700,
+        "state root {} must have private mode 0700",
+        path.display()
+    );
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tmpdir(tag: &str) -> crate::testutil::TempDir {
+        crate::testutil::TempDir::new(std::path::Path::new(&std::env::temp_dir()), tag)
+    }
+
+    #[test]
+    fn conf_parse_and_get() {
+        let m = parse_conf("OS=linux\nSSH_USER=admin\nEMPTY=\n");
+        assert_eq!(m["OS"], "linux");
+        assert_eq!(m["SSH_USER"], "admin");
+        assert_eq!(m["EMPTY"], "");
+    }
+
+    #[test]
+    fn missing_conf_message_points_at_the_project_surface() {
+        let dir = tmpdir("missing");
+        let st = State::new(dir.path());
+        let err = st.read_conf("nope").unwrap_err().to_string();
+        assert!(err.contains("VM 'nope' not found"), "{err}");
+        assert!(err.contains("vmcrate project apply"), "{err}");
+    }
+
+    #[test]
+    fn missing_conf_message_points_at_the_project_manifest() {
+        let dir = tmpdir("missing-conf");
+        let st = State::new(dir.path());
+        let err = st.read_conf("sandbox-agent").unwrap_err().to_string();
+        assert!(err.contains("VM 'sandbox-agent' not found"), "{err}");
+        assert!(err.contains("vmcrate project apply"), "{err}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ensure_refuses_existing_root_with_non_private_mode_without_touching_entries() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tmpdir("state-mode");
+        fs::write(dir.path().join("sentinel"), b"untouched").unwrap();
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o777)).unwrap();
+        let err = State::new(dir.path()).ensure().unwrap_err().to_string();
+        assert!(err.contains("private mode 0700"), "{err}");
+        assert_eq!(fs::read(dir.path().join("sentinel")).unwrap(), b"untouched");
+        assert!(!dir.path().join("logs").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ensure_refuses_symlinked_state_root() {
+        let target = tmpdir("state-link-target");
+        let parent = tmpdir("state-link-parent");
+        let link = parent.path().join("state");
+        std::os::unix::fs::symlink(target.path(), &link).unwrap();
+        let err = State::new(&link).ensure().unwrap_err().to_string();
+        assert!(err.contains("real directory"), "{err}");
+        assert!(!target.path().join("logs").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ensure_refuses_file_as_state_root() {
+        let parent = tmpdir("state-file");
+        let file = parent.path().join("state");
+        fs::write(&file, b"leave").unwrap();
+        let err = State::new(&file).ensure().unwrap_err().to_string();
+        assert!(err.contains("real directory"), "{err}");
+        assert_eq!(fs::read(&file).unwrap(), b"leave");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ensure_accepts_existing_private_root_and_creates_logs() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tmpdir("state-valid");
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        State::new(dir.path()).ensure().unwrap();
+        assert!(dir.path().join("logs").is_dir());
+        assert_eq!(
+            fs::metadata(dir.path()).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+    }
+}

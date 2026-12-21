@@ -1,0 +1,14 @@
+exit: 1
+stdout:
+{
+  "schema": "veltile.dev/validate/v1",
+  "valid": false,
+  "violations": [
+    {
+      "code": "reserved_machine_name",
+      "field": "machines[0].name",
+      "layer": "host"
+    }
+  ]
+}
+stderr:

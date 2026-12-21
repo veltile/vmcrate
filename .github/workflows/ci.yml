@@ -1,0 +1,150 @@
+name: CI
+
+on:
+  push:
+    branches: [main, 'rc/**']
+  pull_request:
+    branches: [main, 'rc/**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  fmt:
+    name: formatting (rustfmt)
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: Swatinem/rust-cache@v2
+      # The toolchain is not pinned in this file: rustup installs the
+      # rust-toolchain.toml pin (1.100.1, profile minimal, with its
+      # rustfmt/clippy components) on the first cargo invocation.
+      - run: ./scripts/check.sh --fmt
+
+  clippy:
+    name: lint (clippy, --all-features)
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: Swatinem/rust-cache@v2
+      - run: ./scripts/check.sh --lint
+
+  clippy-migration-audit:
+    name: strict Rust migration audit (non-gating)
+    runs-on: macos-15
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v5
+      - uses: Swatinem/rust-cache@v2
+      - run: ./scripts/check.sh --lint-audit
+
+  clippy-linux:
+    name: lint (clippy, ${{ matrix.target }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [aarch64-unknown-linux-musl, x86_64-unknown-linux-gnu]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: Swatinem/rust-cache@v2
+      - name: Install pinned toolchain, then the cross target
+        run: |
+          cargo --version
+          rustup target add ${{ matrix.target }}
+      # tests/project_cli_ux.rs gates its closed-stdout helper (and its Stdio
+      # import) to macOS/aarch64, so -D warnings is green on every Linux target.
+      - run: ./scripts/check.sh --lint --target ${{ matrix.target }}
+
+  test-macos:
+    name: tests + inventory (macos-15, aarch64)
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: Swatinem/rust-cache@v2
+      - name: Full workspace test run
+        run: |
+          set -o pipefail
+          ./scripts/check.sh --test 2>&1 | tee test-log.txt
+      - name: SBOM generator tests
+        run: python3 -I scripts/test-sbom.py
+      - name: Offline Linux ARM64 UTM lab builder regression tests
+        run: python3 -I -B scripts/test-prepare-linux-arm64-utm-lab.py
+      - name: Upload test log
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: test-log-macos-15
+          path: test-log.txt
+          if-no-files-found: error
+          retention-days: 7
+
+  test-linux:
+    name: tests + inventory (ubuntu-latest, x86_64)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: Swatinem/rust-cache@v2
+      # rustfmt output is cfg-independent, so this lane re-checks the Linux
+      # rendering as well.
+      - run: ./scripts/check.sh --fmt
+      - name: Full workspace test run (macOS-only suites appear as 0-test blocks)
+        run: |
+          set -o pipefail
+          ./scripts/check.sh --test 2>&1 | tee test-log.txt
+      - name: Upload test log
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: test-log-ubuntu-latest
+          path: test-log.txt
+          if-no-files-found: error
+          retention-days: 7
+
+  rustdoc:
+    name: docs (rustdoc, -D warnings)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: Swatinem/rust-cache@v2
+      - run: ./scripts/check.sh --docs
+
+  advisories:
+    name: advisories (cargo-deny)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: Swatinem/rust-cache@v2
+      # Version pinned to the cargo-deny verified locally for this lane.
+      - run: cargo install --locked cargo-deny --version 0.22.3
+      - run: cargo deny check advisories
+
+  typos:
+    name: spelling (typos)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      # Version pinned to the typos-cli verified locally for this lane.
+      - run: cargo install --locked typos-cli --version 1.53.0
+      - run: typos
+
+  cross-linux:
+    name: cross-check (${{ matrix.target }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [aarch64-unknown-linux-musl, x86_64-unknown-linux-gnu]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: Swatinem/rust-cache@v2
+      - name: Install pinned toolchain, then the cross target
+        run: |
+          cargo --version
+          rustup target add ${{ matrix.target }}
+      - run: cargo check --locked --all-targets --target ${{ matrix.target }}

@@ -1,0 +1,4 @@
+exit: 1
+stdout:
+stderr:
+ERROR: cannot open project manifest <TMP>/missing.yaml: No such file or directory (os error 2)

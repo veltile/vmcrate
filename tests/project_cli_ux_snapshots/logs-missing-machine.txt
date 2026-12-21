@@ -1,0 +1,4 @@
+exit: 1
+stdout:
+stderr:
+ERROR: ghost: machine is not admitted in this project

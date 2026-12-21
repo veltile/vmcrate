@@ -1,0 +1,4 @@
+exit: 1
+stdout:
+stderr:
+ERROR: invalid project YAML: while parsing a flow sequence, expected ',' or ']' at byte 11 line 2 column 1
