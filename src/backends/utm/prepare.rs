@@ -3,7 +3,7 @@ use super::{OwnedImport, canonical_package_spelling, canonical_uuid, lower_hex};
 use anyhow::{Context as _, Result, bail};
 use sha2::{Digest, Sha256};
 use std::{
-    ffi::{CStr, OsStr},
+    ffi::{CStr, CString, OsStr},
     fs::{self, File, OpenOptions},
     io::{Read as _, Write as _},
     os::fd::{AsRawFd as _, FromRawFd as _},
@@ -98,8 +98,10 @@ fn same_app(expected: AppIdentity) -> Result<()> {
     same_app_before(expected, Instant::now() + Duration::from_secs(2))
 }
 
-pub(crate) fn preflight_app() -> Result<AppIdentity> {
-    preflight_app_before(Instant::now() + Duration::from_secs(7))
+pub(crate) fn preflight_app() -> Result<ImportAdmission> {
+    let app = preflight_app_before(Instant::now() + Duration::from_secs(7))?;
+    let destination = open_documents_with(app_documents()?, open_documents)?;
+    Ok(ImportAdmission { app, destination })
 }
 
 pub(super) fn preflight_app_before(deadline: Instant) -> Result<AppIdentity> {
@@ -270,8 +272,96 @@ fn app_documents() -> Result<PathBuf> {
     if canonical != root {
         bail!("UTM Documents directory is not at its canonical account path");
     }
-    owned_directory(&root)?;
     Ok(root)
+}
+
+/// Restrict the handle to traversal of a known child, not enumeration of
+/// UTM's other registry entries. Darwin still evaluates directory search
+/// permission and the child's own open permission normally.
+fn open_documents(path: &Path) -> Result<File> {
+    Ok(OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_SEARCH | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(path)?)
+}
+
+pub(crate) struct ImportAdmission {
+    app: AppIdentity,
+    destination: DocumentsCustody,
+}
+
+struct DocumentsCustody {
+    path: PathBuf,
+    fd: File,
+    device: u64,
+    inode: u64,
+}
+
+fn open_documents_with(
+    path: PathBuf,
+    open: impl FnOnce(&Path) -> Result<File>,
+) -> Result<DocumentsCustody> {
+    let fd = open(&path).context(
+        "UTM prepare cannot hold the current account's registered Documents directory; no import was sent"
+    )?;
+    let meta = fd
+        .metadata()
+        .context("inspect the retained UTM Documents directory")?;
+    let custody = DocumentsCustody {
+        path,
+        fd,
+        device: meta.dev(),
+        inode: meta.ino(),
+    };
+    custody.require_current()?;
+    Ok(custody)
+}
+
+impl DocumentsCustody {
+    fn require_current(&self) -> Result<()> {
+        if self.path.canonicalize()? != self.path {
+            bail!("UTM Documents became non-canonical");
+        }
+        let held = self.fd.metadata()?;
+        let current = fs::symlink_metadata(&self.path)?;
+        let uid = unsafe { libc::geteuid() };
+        if [current, held].into_iter().any(|m| {
+            !m.is_dir()
+                || m.uid() != uid
+                || m.mode() & 0o022 != 0
+                || m.dev() != self.device
+                || m.ino() != self.inode
+        }) {
+            bail!("retained UTM Documents directory changed owner, mode or identity");
+        }
+        Ok(())
+    }
+
+    fn package_at(&self, path: &Path) -> Result<File> {
+        self.require_current()?;
+        if path.parent() != Some(self.path.as_path()) || path.canonicalize()? != path {
+            bail!("UTM registered package is outside the held canonical Documents directory");
+        }
+        let name = CString::new(
+            path.file_name()
+                .context("UTM registered package has no basename")?
+                .as_bytes(),
+        )?;
+        let member = held_child(&self.fd, &name, libc::O_RDONLY | libc::O_DIRECTORY)
+            .context("open returned UTM package relative to held Documents")?;
+        let actual = member.metadata()?;
+        let absolute = fs::symlink_metadata(path)?;
+        if !actual.is_dir()
+            || actual.uid() != unsafe { libc::geteuid() }
+            || actual.mode() & 0o022 != 0
+            || actual.dev() != absolute.dev()
+            || actual.ino() != absolute.ino()
+            || !absolute.is_dir()
+        {
+            bail!("returned UTM package changed type, ownership or identity");
+        }
+        Ok(member)
+    }
 }
 
 /// Require an explicitly initialized owner-only state root; never rely on
@@ -418,11 +508,16 @@ fn returned_path<'a>(out: &'a [u8], uuid: &str) -> Result<&'a str> {
 /// Requires a previously saved, non-replayable reservation from the project.
 /// Once this call begins *any* error is uncertain; no retry, adoption or delete.
 pub(crate) fn import_stopped(
-    identity: AppIdentity,
+    admission: ImportAdmission,
     staged: &Staged,
     scope: RunScope<'_>,
 ) -> Result<OwnedImport> {
+    let ImportAdmission {
+        app: identity,
+        destination,
+    } = admission;
     same_app(identity)?;
+    destination.require_current()?;
     let dir = owned_directory(&staged.path)?;
     plain_inventory(&staged.path)?;
     if content_inventory(&dir, None)? != staged.boot_digest {
@@ -458,6 +553,9 @@ pub(crate) fn import_stopped(
         &initial.package,
     ]);
     same_app(identity)?;
+    destination
+        .require_current()
+        .context("recheck held UTM Documents before import")?;
     let result = crate::backends::run_bounded(
         &mut command,
         Duration::from_secs(45),
@@ -474,12 +572,9 @@ pub(crate) fn import_stopped(
     {
         bail!("UTM did not return a separate canonical registered bundle");
     }
-    if path.parent() != Some(app_documents()?.as_path()) {
-        bail!(
-            "UTM registered package is outside the current account's reviewed Documents directory"
-        );
-    }
-    let imported = owned_directory(path)?;
+    let imported = destination
+        .package_at(path)
+        .context("verify exact returned stopped UTM package custody")?;
     let metadata = imported.metadata()?;
     if metadata.dev() == initial.package_device && metadata.ino() == initial.package_inode {
         bail!("UTM returned the staging object instead of its own imported copy");
@@ -500,12 +595,58 @@ pub(crate) fn import_stopped(
         bail!("exact imported package was not confirmed stopped");
     }
     same_app(identity)?;
+    destination
+        .require_current()
+        .context("recheck held UTM Documents after readback")?;
     Ok(receipt)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn documents_denial_is_explicit_and_never_falls_back_to_path_metadata() {
+        let path = PathBuf::from("/never-open-this-documents-path");
+        let calls = std::cell::Cell::new(0);
+        let result = open_documents_with(path.clone(), |requested| {
+            calls.set(calls.get() + 1);
+            assert_eq!(requested, path);
+            Err(std::io::Error::from_raw_os_error(libc::EPERM).into())
+        });
+        let Err(error) = result else {
+            panic!("denied directory is not admitted");
+        };
+        assert_eq!(calls.get(), 1);
+        assert!(format!("{error:#}").contains("no import was sent"));
+        assert_eq!(
+            error
+                .downcast_ref::<std::io::Error>()
+                .unwrap()
+                .raw_os_error(),
+            Some(libc::EPERM)
+        );
+    }
+
+    #[test]
+    fn custody_uses_search_only_exact_child_and_detects_directory_replacement() {
+        let tmp = crate::testutil::TempDir::new(Path::new(&std::env::temp_dir()), "utm-custody");
+        let root = tmp.path().canonicalize().unwrap();
+        let parent = root.join("Documents");
+        fs::create_dir(&parent).unwrap();
+        let package = parent.join("example.utm");
+        fs::create_dir(&package).unwrap();
+        let custody = open_documents_with(parent.clone(), open_documents).unwrap();
+        // SAFETY: fcntl reads flags on the retained valid descriptor.
+        let flags = unsafe { libc::fcntl(custody.fd.as_raw_fd(), libc::F_GETFL) };
+        assert!(flags >= 0);
+        assert_eq!(flags & libc::O_EXEC, libc::O_EXEC);
+        assert!(custody.package_at(&package).is_ok());
+        assert!(custody.package_at(&root.join("foreign.utm")).is_err());
+        fs::rename(&parent, root.join("moved")).unwrap();
+        fs::create_dir(&parent).unwrap();
+        assert!(custody.require_current().is_err());
+    }
 
     #[test]
     fn stage_recreates_config_and_pins_members_without_accepting_links() {
