@@ -2,7 +2,7 @@
 
 This profile is **macOS/arm64 host → Linux ARM64 guest** and separate from
 Apple VZ and Firecracker microVMs. It uses the common project CLI and TUI.
-The imperative legacy `vmcrate utm` command remains removed.
+The legacy standalone UTM command remains removed; use the project commands below.
 
 ```yaml
 apiVersion: veltile.dev/v1alpha1
