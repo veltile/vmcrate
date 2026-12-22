@@ -150,7 +150,6 @@ pub(crate) struct RuntimeObservation {
 pub(crate) trait ProjectRuntimeObservation: Send + Sync {
     fn observe(
         &self,
-        key: &ProjectScopeKey,
         run: &MachineKey,
         generation: &str,
         attempt_id: &str,
@@ -227,7 +226,6 @@ mod tests {
     impl ProjectRuntimeObservation for FakeObservation {
         fn observe(
             &self,
-            _scope: &ProjectScopeKey,
             run: &MachineKey,
             _generation: &str,
             _attempt_id: &str,
@@ -252,6 +250,26 @@ mod tests {
                     message: "probe failed".into(),
                 }),
             }
+        }
+    }
+
+    fn report_fixture_binding(
+        observation: Option<RuntimeObservation>,
+        phase: RecordedPhase,
+    ) -> Binding {
+        match observation {
+            Some(RuntimeObservation { state, .. }) if state == "running" => {
+                Binding::Unknown("binding_unconfirmed".into())
+            }
+            Some(_) | None
+                if matches!(
+                    phase,
+                    RecordedPhase::Prepared | RecordedPhase::Stopped | RecordedPhase::Destroying
+                ) =>
+            {
+                Binding::Missing
+            }
+            Some(_) | None => Binding::Unknown("runtime_observation_absent".into()),
         }
     }
 
@@ -306,7 +324,6 @@ mod tests {
                 let observation = self
                     .observation
                     .observe(
-                        scope,
                         &key,
                         "generation",
                         "attempt",
@@ -315,22 +332,7 @@ mod tests {
                         },
                     )
                     .unwrap();
-                let binding = match observation {
-                    Some(RuntimeObservation { state, .. }) if state == "running" => {
-                        Binding::Unknown("binding_unconfirmed".into())
-                    }
-                    Some(_) | None
-                        if matches!(
-                            phase,
-                            RecordedPhase::Prepared
-                                | RecordedPhase::Stopped
-                                | RecordedPhase::Destroying
-                        ) =>
-                    {
-                        Binding::Missing
-                    }
-                    Some(_) | None => Binding::Unknown("runtime_observation_absent".into()),
-                };
+                let binding = report_fixture_binding(observation, *phase);
                 machines.push(MachineReport {
                     key,
                     phase: *phase,

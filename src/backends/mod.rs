@@ -87,7 +87,7 @@ impl BackendKind {
         match value {
             "openvmm" | "microvm" | "micro-vm" | "microsandbox" => Some(format!(
                 "backend '{value}' was removed; the microVM runtime moved to the vmicro \
-                 project (see docs/plan/micro-runner-backlog.md)"
+                 project; see docs/support-matrix.md for available profiles"
             )),
             _ => None,
         }
@@ -130,6 +130,12 @@ pub(crate) fn select(kind: BackendKind) -> Result<&'static dyn Backend> {
         // `VMCRATE_MICRO_BIN`) decides availability per host.
         BackendKind::Micro => Ok(&micro::MICRO),
     }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct RunMounts<'a> {
+    pub declared: &'a [crate::state::Mount],
+    pub sync_root: &'a Path,
 }
 
 /// The operations every hypervisor backend must provide. All methods take the
@@ -222,8 +228,7 @@ pub(crate) trait Backend {
         gui: bool,
         os: &str,
         rosetta: &str,
-        mounts: &[crate::state::Mount],
-        vm_sync_root: &Path,
+        mounts: RunMounts<'_>,
     ) -> Vec<String>;
 
     /// The human-readable command line about to be started (`up` echoes it),
@@ -543,7 +548,7 @@ mod tests {
                 "{err}"
             );
             assert!(err.contains("vmicro project"), "{err}");
-            assert!(err.contains("micro-runner-backlog.md"), "{err}");
+            assert!(err.contains("docs/support-matrix.md"), "{err}");
         }
         // live and reserved spellings stay outside the removal mapping
         // (removed `vetu` is simply unknown, not part of the R0.4c removal set)

@@ -439,14 +439,20 @@ fn config(uuid: &str, cpu: u32, memory: u32) -> Result<String> {
     ))
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct StageReservation<'a> {
+    pub token: &'a str,
+    pub uuid: &'a str,
+}
+
 pub(crate) fn stage(
     root: &Path,
     source: &Path,
-    token: &str,
-    uuid: &str,
+    reservation: StageReservation<'_>,
     expected_digest: &str,
     resources: (u32, u32),
 ) -> Result<Staged> {
+    let StageReservation { token, uuid } = reservation;
     if !lower_hex(token, 32) || !canonical_uuid(uuid) || source.canonicalize()? != source {
         bail!("UTM input or reservation is not canonical");
     }
@@ -666,9 +672,13 @@ mod tests {
         let pin = content_inventory(&source, None).unwrap();
         let token = "ab".repeat(16);
         let uuid = "16E71E6A-33FE-4EFA-A603-882EC3E3D869";
-        assert!(stage(&root, &src, &token, uuid, "wrong", (2, 512)).is_err());
+        let reservation = StageReservation {
+            token: &token,
+            uuid,
+        };
+        assert!(stage(&root, &src, reservation, "wrong", (2, 512)).is_err());
         assert!(!root.join(format!("utm-stage-{token}.utm")).exists());
-        let staged = stage(&root, &src, &token, uuid, &pin, (2, 512)).unwrap();
+        let staged = stage(&root, &src, reservation, &pin, (2, 512)).unwrap();
         assert_eq!(
             fs::read(staged.path.join("Data/Image")).unwrap(),
             b"kernel fixture"
@@ -677,7 +687,7 @@ mod tests {
             fs::read(staged.path.join("config.plist")).unwrap(),
             b"untrusted supplied configuration"
         );
-        assert!(stage(&root, &src, &token, uuid, &pin, (2, 512)).is_err());
+        assert!(stage(&root, &src, reservation, &pin, (2, 512)).is_err());
         fs::remove_file(src.join("Data/Image")).unwrap();
         symlink(staged.path.join("Data/Image"), src.join("Data/Image")).unwrap();
         assert!(content_inventory(&source, None).is_err());

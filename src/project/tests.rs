@@ -55,6 +55,36 @@ machines:
 }
 
 #[test]
+fn optional_machine_mappings_accept_null_but_not_scalars() {
+    const PREFIX: &str =
+        "apiVersion: veltile.dev/v1alpha1\nkind: Project\nmachines:\n  - name: a\n";
+    for field in ["resources", "policy", "target"] {
+        assert!(
+            doc(&format!("{PREFIX}    {field}: null\n")).is_ok(),
+            "{field}"
+        );
+        let result = doc(&format!("{PREFIX}    {field}: 12\n"));
+        let expected = format!("machines[0].{field} must be a mapping");
+        assert!(matches!(result, Err(LoadError::Parse(message)) if message == expected));
+    }
+}
+
+#[test]
+fn service_port_parse_error_identifies_the_exact_entry() {
+    let result = doc(r#"
+apiVersion: veltile.dev/v1alpha1
+kind: Project
+machines:
+  - name: a
+    services:
+      - { name: http, port: 80, protocol: tcp }
+      - { name: other, port: "443", protocol: tcp }
+"#);
+    assert!(matches!(result, Err(LoadError::Parse(message))
+        if message == "machines[0].services[1].port must be an integer"));
+}
+
+#[test]
 fn unknown_fields_and_wrong_headers_are_refused() {
     // Unknown field: the strict decoder refuses the whole document and
     // names the field and its location.

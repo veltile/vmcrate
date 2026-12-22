@@ -29,16 +29,18 @@ impl Ctx {
     /// the specific removal message.
     pub fn config_for_vm(&self, name: &str) -> Result<Config> {
         let mut cfg = self.cfg.clone();
-        if self.state.conf_file(name).exists() {
-            let conf = self.state.read_conf(name)?;
-            if let Some(value) = conf.get("BACKEND") {
-                if let Some(message) = crate::backends::BackendKind::removed_backend_error(value) {
-                    return Err(anyhow::anyhow!("VM '{name}': {message}"));
-                }
-                cfg.backend = crate::backends::BackendKind::parse(value)
-                    .ok_or_else(|| anyhow::anyhow!("VM '{name}' has unknown BACKEND='{value}'"))?;
-            }
+        if !self.state.conf_file(name).exists() {
+            return Ok(cfg);
         }
+        let conf = self.state.read_conf(name)?;
+        let Some(value) = conf.get("BACKEND") else {
+            return Ok(cfg);
+        };
+        if let Some(message) = crate::backends::BackendKind::removed_backend_error(value) {
+            return Err(anyhow::anyhow!("VM '{name}': {message}"));
+        }
+        cfg.backend = crate::backends::BackendKind::parse(value)
+            .ok_or_else(|| anyhow::anyhow!("VM '{name}' has unknown BACKEND='{value}'"))?;
         Ok(cfg)
     }
 }

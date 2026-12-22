@@ -218,10 +218,12 @@ pub(crate) fn observe_project_run_detail(
 ) -> Result<Option<ProjectRunObservation>> {
     Ok(backends::micro::observe_project_attempt(
         cfg,
-        name,
-        owner,
-        generation,
-        attempt_id,
+        ProjectAttempt {
+            name,
+            owner,
+            generation,
+            attempt_id,
+        },
         std::time::Duration::from_secs(4),
     )?
     .map(|observation| ProjectRunObservation {
@@ -235,21 +237,28 @@ pub(crate) fn observe_project_run_detail(
 /// Observe a project runtime without refreshing the report's shared deadline.
 pub(crate) fn observe_project_run_detail_until(
     cfg: &Config,
-    name: &str,
-    owner: &str,
-    generation: &str,
-    attempt_id: &str,
+    attempt: ProjectAttempt<'_>,
     deadline: std::time::Instant,
 ) -> Result<Option<ProjectRunObservation>> {
-    Ok(backends::micro::observe_project_attempt_until(
-        cfg, name, owner, generation, attempt_id, deadline,
-    )?
-    .map(|observation| ProjectRunObservation {
-        state: observation.state,
-        capabilities: observation.capabilities,
-        attempt_id: observation.attempt_id,
-        disk_id: observation.disk_id,
-    }))
+    Ok(
+        backends::micro::observe_project_attempt_until(cfg, attempt, deadline)?.map(
+            |observation| ProjectRunObservation {
+                state: observation.state,
+                capabilities: observation.capabilities,
+                attempt_id: observation.attempt_id,
+                disk_id: observation.disk_id,
+            },
+        ),
+    )
+}
+
+/// The exact run identity recorded by the owning project.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ProjectAttempt<'a> {
+    pub name: &'a str,
+    pub owner: &'a str,
+    pub generation: &'a str,
+    pub attempt_id: &'a str,
 }
 
 /// Durable project expectations for the already-recorded Starting attempt.
@@ -307,13 +316,10 @@ pub(crate) fn stop_firecracker_project(
 
 pub(crate) fn stop_project_run(
     cfg: &Config,
-    name: &str,
-    owner: &str,
-    generation: &str,
-    attempt_id: &str,
+    attempt: ProjectAttempt<'_>,
     force: bool,
 ) -> Result<()> {
-    backends::micro::stop_bound(cfg, name, owner, generation, attempt_id, !force)
+    backends::micro::stop_bound(cfg, attempt, !force)
 }
 
 /// Read guest-agent metrics for one bound project machine without executing
@@ -394,10 +400,10 @@ pub(crate) fn clone_with_digest(
     cfg: &Config,
     name: &str,
     image_src: &str,
-    vcpu: &str,
-    memory_mib: &str,
+    resources: (&str, &str),
     expected_digest: Option<&str>,
 ) -> Result<()> {
+    let (vcpu, memory_mib) = resources;
     let mut selected = cfg.clone();
     selected.default_cpu = vcpu.to_string();
     selected.default_memory_mb = memory_mib.to_string();
@@ -434,13 +440,10 @@ pub(crate) fn set_expected_disk_id(cfg: &Config, name: &str, disk_id: &str) -> R
 
 pub(crate) fn purge_project_run(
     cfg: &Config,
-    name: &str,
-    owner: &str,
-    generation: &str,
-    attempt_id: &str,
+    attempt: ProjectAttempt<'_>,
     disk_id: &str,
 ) -> Result<()> {
-    backends::micro::purge_bound(cfg, name, owner, generation, attempt_id, disk_id)
+    backends::micro::purge_bound(cfg, attempt, disk_id)
 }
 
 /// Start the VM detached (own process group, output into the log file).
@@ -450,21 +453,49 @@ pub fn run_detached(cfg: &Config, args: &[String], log_file: &Path) -> Result<u3
     vm_backend(cfg, name)?.run_detached(cfg, args, log_file)
 }
 
-/// Pure assembly of the backend's run arguments (security checks happen
-/// before this); the last argument is the VM name.
-pub fn build_run_args(
-    cfg: &Config,
-    gui: bool,
-    os: &str,
-    rosetta: &str,
-    mounts: &[crate::state::Mount],
-    vm_sync_root: &Path,
-) -> Result<Vec<String>> {
+/// Inputs for selecting and assembling the backend's validated run flags.
+#[derive(Clone, Copy, Debug)]
+pub struct RunOptions<'a> {
+    /// Whether to request a graphical guest session.
+    pub gui: bool,
+    /// Guest platform name, validated against the backend's supported guests.
+    pub os: &'a str,
+    /// Rosetta setting for the chosen guest and backend.
+    pub rosetta: &'a str,
+    /// Mount declarations; unsupported mount requests are rejected.
+    pub mounts: &'a [crate::state::Mount],
+    /// Host path where the caller prepared sanitized mount content.
+    pub vm_sync_root: &'a Path,
+}
+
+/// Assemble validated backend run flags without starting the VM.
+/// The caller appends the VM name before passing the arguments to [`run_detached`].
+///
+/// # Errors
+///
+/// Returns an error if the backend is unsupported, the guest OS is invalid or
+/// unsupported, or the selected backend cannot honor the requested features.
+pub fn build_run_args(cfg: &Config, options: RunOptions<'_>) -> Result<Vec<String>> {
+    let RunOptions {
+        gui,
+        os,
+        rosetta,
+        mounts,
+        vm_sync_root,
+    } = options;
     let backend = backend(cfg)?;
     let guest = crate::platform::validate_guest_os(os)?;
     guest_supported(cfg, guest)?;
     validate_features(cfg, gui, rosetta, mounts)?;
-    Ok(backend.build_run_args(gui, os, rosetta, mounts, vm_sync_root))
+    Ok(backend.build_run_args(
+        gui,
+        os,
+        rosetta,
+        backends::RunMounts {
+            declared: mounts,
+            sync_root: vm_sync_root,
+        },
+    ))
 }
 
 /// Reject settings the selected backend cannot honor. The project apply path
@@ -582,7 +613,19 @@ mod tests {
         expect(require_backend(&cfg).unwrap_err());
         expect(set_resources(&cfg, "vm", "2", "2048").unwrap_err());
         expect(run_detached(&cfg, &["vm".to_string()], Path::new("/unused.log")).unwrap_err());
-        expect(build_run_args(&cfg, false, "macos", "no", &[], Path::new("/sync")).unwrap_err());
+        expect(
+            build_run_args(
+                &cfg,
+                RunOptions {
+                    gui: false,
+                    os: "macos",
+                    rosetta: "no",
+                    mounts: &[],
+                    vm_sync_root: Path::new("/sync"),
+                },
+            )
+            .unwrap_err(),
+        );
     }
 
     #[test]

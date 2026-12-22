@@ -79,27 +79,9 @@ pub(super) fn decode_machines(value: &Yaml) -> Result<Vec<MachineRaw>, LoadError
                         _ => unreachable!("matched above"),
                     }
                 }
-                "resources" => {
-                    machine.resources = if value.is_null() {
-                        None
-                    } else {
-                        Some(decode_resources(value, index)?)
-                    };
-                }
-                "policy" => {
-                    machine.policy = if value.is_null() {
-                        None
-                    } else {
-                        Some(decode_policy(value, index)?)
-                    };
-                }
-                "target" => {
-                    machine.target = if value.is_null() {
-                        None
-                    } else {
-                        Some(decode_target(value, index)?)
-                    };
-                }
+                "resources" => machine.resources = decode_optional(value, index, decode_resources)?,
+                "policy" => machine.policy = decode_optional(value, index, decode_policy)?,
+                "target" => machine.target = decode_optional(value, index, decode_target)?,
                 "dependsOn" => machine.depends_on = decode_depends_on(value, index)?,
                 "services" => machine.services = decode_services(value, index)?,
                 _ => unreachable!("allowed-key list checked above"),
@@ -108,6 +90,17 @@ pub(super) fn decode_machines(value: &Yaml) -> Result<Vec<MachineRaw>, LoadError
         machines.push(machine);
     }
     Ok(machines)
+}
+
+fn decode_optional<T>(
+    value: &Yaml,
+    index: usize,
+    decode: impl FnOnce(&Yaml, usize) -> Result<T, LoadError>,
+) -> Result<Option<T>, LoadError> {
+    if value.is_null() {
+        return Ok(None);
+    }
+    decode(value, index).map(Some)
 }
 
 fn decode_resources(value: &Yaml, index: usize) -> Result<ResourcesRaw, LoadError> {

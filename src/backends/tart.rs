@@ -303,17 +303,14 @@ impl Backend for TartBackend {
     /// vm_run_mode() analogue: gui | headless from the live `tart run … NAME`
     /// cmdline. More reliable than guessing from the pid file.
     fn run_mode_from_ps(&self, ps: &[String], name: &str) -> Option<RunMode> {
-        let mut found = None;
-        for line in ps {
-            if line.contains("tart run") && line.split_whitespace().last() == Some(name) {
-                found = Some(if line.contains("--no-graphics") {
-                    RunMode::Headless
-                } else {
-                    RunMode::Gui
-                });
-            }
-        }
-        found
+        let line = ps.iter().rfind(|line| {
+            line.contains("tart run") && line.split_whitespace().last() == Some(name)
+        })?;
+        Some(if line.contains("--no-graphics") {
+            RunMode::Headless
+        } else {
+            RunMode::Gui
+        })
     }
 
     /// Pure assembly of the `tart run` arguments (security checks happen
@@ -324,9 +321,12 @@ impl Backend for TartBackend {
         gui: bool,
         os: &str,
         rosetta: &str,
-        mounts: &[crate::state::Mount],
-        vm_sync_root: &Path,
+        mounts: crate::backends::RunMounts<'_>,
     ) -> Vec<String> {
+        let crate::backends::RunMounts {
+            declared: mounts,
+            sync_root: vm_sync_root,
+        } = mounts;
         let mut args = Vec::new();
         if !gui {
             args.push("--no-graphics".to_string()); // tart 2.x has no --headless flag
@@ -959,8 +959,10 @@ mod tests {
             false,
             "macos",
             "no",
-            &[m("~/Dev/proj", "proj", ""), m("~/Dev/docs", "ref", "ro")],
-            Path::new("/sync"),
+            crate::backends::RunMounts {
+                declared: &[m("~/Dev/proj", "proj", ""), m("~/Dev/docs", "ref", "ro")],
+                sync_root: Path::new("/sync"),
+            },
         );
         assert_eq!(
             args,
@@ -978,8 +980,10 @@ mod tests {
             true,
             "linux",
             "yes",
-            &[m("/h/x", "x", "ro,force")],
-            Path::new("/sync"),
+            crate::backends::RunMounts {
+                declared: &[m("/h/x", "x", "ro,force")],
+                sync_root: Path::new("/sync"),
+            },
         );
         // force never reaches the args — it is a policy flag, not a tart one
         assert_eq!(args, vec!["--rosetta", "rosetta", "--dir=x:/h/x:ro"]);
@@ -992,8 +996,10 @@ mod tests {
             false,
             "macos",
             "no",
-            &[m("~/Dev/proj", "proj", "sanitize")],
-            Path::new("/state/sync/sandbox-x"),
+            crate::backends::RunMounts {
+                declared: &[m("~/Dev/proj", "proj", "sanitize")],
+                sync_root: Path::new("/state/sync/sandbox-x"),
+            },
         );
         assert_eq!(
             args,
@@ -1006,7 +1012,15 @@ mod tests {
         // macos + rosetta=yes must NOT produce the tart --rosetta flag
         // (create warns about the mismatch and only stores ROSETTA=yes for
         // linux guests — this unit pins the backend side of that contract)
-        let args = TartBackend.build_run_args(true, "macos", "yes", &[], Path::new("/sync"));
+        let args = TartBackend.build_run_args(
+            true,
+            "macos",
+            "yes",
+            crate::backends::RunMounts {
+                declared: &[],
+                sync_root: Path::new("/sync"),
+            },
+        );
         assert!(args.is_empty(), "{args:?}");
     }
 }

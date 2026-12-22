@@ -27,28 +27,35 @@ pub(super) fn parse_list_state_checked(out: &str, name: &str) -> Result<Option<S
         .next()
         .ok_or_else(|| anyhow::anyhow!("backend list returned empty status output"))?;
     let header: Vec<_> = header.split_whitespace().collect();
-    if !header
-        .iter()
-        .any(|field| field.eq_ignore_ascii_case("name"))
-        || !header
+    // Tart 2.x writes Source and Name first, with State last. The cells
+    // in between can contain spaces (disk sizes, relative access times).
+    if header.len() < 4
+        || !header[0].eq_ignore_ascii_case("source")
+        || !header[1].eq_ignore_ascii_case("name")
+        || !header[header.len() - 1].eq_ignore_ascii_case("state")
+        || header[2..header.len() - 1]
             .iter()
-            .any(|field| field.eq_ignore_ascii_case("state"))
+            .any(|field| field.eq_ignore_ascii_case("name") || field.eq_ignore_ascii_case("state"))
     {
         bail!("backend list returned an unrecognized status header");
     }
+    let mut matched = None;
     for (line_number, line) in lines.enumerate() {
         let fields: Vec<_> = line.split_whitespace().collect();
-        if fields.len() < 4 {
+        if fields.len() < header.len() {
             bail!(
                 "backend list returned malformed status row {}",
                 line_number + 2
             );
         }
         if fields[1] == name {
-            return Ok(Some(fields[fields.len() - 1].to_string()));
+            if matched.is_some() {
+                bail!("backend list returned more than one status row for VM '{name}'");
+            }
+            matched = fields.last().copied();
         }
     }
-    Ok(None)
+    Ok(matched.map(str::to_string))
 }
 
 #[cfg(test)]
@@ -85,6 +92,38 @@ OCI    ghcr.io/cirruslabs/macos-tahoe-base:latest   50 GB 33 GB 10 hours ago sto
         assert!(parse_list_state_checked("", "missing").is_err());
         assert!(parse_list_state_checked("some unrelated output\n", "missing").is_err());
         assert!(parse_list_state_checked("Source Name Disk State\nlocal vm\n", "vm").is_err());
+    }
+
+    #[test]
+    fn checked_status_parser_accepts_header_only_roster() {
+        assert_eq!(
+            parse_list_state_checked("Source Name Disk Size Accessed State\n", "demo").unwrap(),
+            None
+        );
+    }
+
+    #[test]
+    fn checked_status_parser_rejects_unknown_column_order() {
+        for header in [
+            "Name Source Disk State",
+            "Source Name State Disk",
+            "Source Name Name State",
+        ] {
+            let roster = format!("{header}\n");
+            assert!(parse_list_state_checked(&roster, "demo").is_err());
+        }
+    }
+
+    #[test]
+    fn checked_status_parser_requires_one_row_for_the_requested_vm() {
+        let rows = "Source Name Disk State\nlocal demo 1 running\nlocal demo 1 stopped\n";
+        assert!(parse_list_state_checked(rows, "demo").is_err());
+    }
+
+    #[test]
+    fn checked_status_parser_checks_rows_after_the_requested_vm() {
+        let rows = "Source Name Disk Size Accessed State\nlocal demo 1 1 today running\nlocal incomplete 1 stopped\n";
+        assert!(parse_list_state_checked(rows, "demo").is_err());
     }
 
     #[test]

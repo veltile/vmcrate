@@ -24,7 +24,19 @@ pub(crate) fn requested(spec: &MachineSpec) -> bool {
 }
 
 pub(crate) fn admission_reason(mode: &str, target: Option<&TargetSpec>) -> &'static str {
-    if !cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+    admission_reason_for(
+        cfg!(all(target_os = "macos", target_arch = "aarch64")),
+        mode,
+        target,
+    )
+}
+
+pub(crate) fn admission_reason_for(
+    preview_host: bool,
+    mode: &str,
+    target: Option<&TargetSpec>,
+) -> &'static str {
+    if !preview_host {
         "the UTM project preview requires a macOS/arm64 host"
     } else if mode != "full" {
         "UTM requires mode: full; use the native micro profile for microVMs"
@@ -114,15 +126,24 @@ pub(crate) struct OwnedImport {
     config_sha256: String,
 }
 
+/// Exact project record expected to own a UTM import.
+pub(crate) struct ImportExpectation<'a> {
+    pub owner: &'a str,
+    pub machine: &'a str,
+    pub generation: &'a str,
+    pub attempt: &'a str,
+    pub reservation: Option<&'a str>,
+}
+
 impl OwnedImport {
-    pub(crate) fn check_binding(
-        &self,
-        owner: &str,
-        machine: &str,
-        generation: &str,
-        attempt: &str,
-        reservation: Option<&str>,
-    ) -> Result<()> {
+    pub(crate) fn check_binding(&self, expected: ImportExpectation<'_>) -> Result<()> {
+        let ImportExpectation {
+            owner,
+            machine,
+            generation,
+            attempt,
+            reservation,
+        } = expected;
         if self.schema != 1
             || self.owner != owner
             || self.machine != machine
@@ -341,42 +362,38 @@ mod tests {
         }
     }
 
+    fn expected_import(reservation: Option<&str>) -> ImportExpectation<'_> {
+        ImportExpectation {
+            owner: "owner",
+            machine: "smoke",
+            generation: "generation",
+            attempt: "attempt",
+            reservation,
+        }
+    }
+
     fn evaluate(receipt: &OwnedImport) -> Result<()> {
-        receipt.check_binding(
-            "owner",
-            "smoke",
-            "generation",
-            "attempt",
-            Some(&"ab".repeat(16)),
-        )
+        receipt.check_binding(expected_import(Some(&"ab".repeat(16))))
     }
 
     #[test]
     fn owned_import_requires_the_exact_committed_reservation_and_scope() {
         let r = receipt();
+        let token = "ab".repeat(16);
         assert!(evaluate(&r).is_ok());
+        assert!(r.check_binding(expected_import(None)).is_err());
         assert!(
-            r.check_binding("owner", "smoke", "generation", "attempt", None)
-                .is_err()
-        );
-        assert!(
-            r.check_binding(
-                "owner",
-                "smoke",
-                "generation",
-                "second",
-                Some(&"ab".repeat(16))
-            )
+            r.check_binding(ImportExpectation {
+                attempt: "second",
+                ..expected_import(Some(&token))
+            })
             .is_err()
         );
         assert!(
-            r.check_binding(
-                "other",
-                "smoke",
-                "generation",
-                "attempt",
-                Some(&"ab".repeat(16))
-            )
+            r.check_binding(ImportExpectation {
+                owner: "other",
+                ..expected_import(Some(&token))
+            })
             .is_err()
         );
         for package in [

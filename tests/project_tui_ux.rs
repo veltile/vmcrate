@@ -195,17 +195,15 @@ mod pty {
 
         fn until_after(&mut self, expected: &str, offset: usize) {
             let started = Instant::now();
-            loop {
-                self.read();
-                if String::from_utf8_lossy(&self.output[offset..]).contains(expected) {
-                    return;
-                }
+            self.read();
+            while !String::from_utf8_lossy(&self.output[offset..]).contains(expected) {
                 assert!(
                     started.elapsed() < Duration::from_secs(5),
                     "missing {expected:?}: {}",
                     String::from_utf8_lossy(&self.output)
                 );
                 thread::sleep(Duration::from_millis(20));
+                self.read();
             }
         }
 
@@ -215,17 +213,18 @@ mod pty {
 
         fn finish(mut self) -> (ExitStatus, String) {
             let start = Instant::now();
-            let status = loop {
-                self.read();
-                if let Some(status) = self.child.try_wait().unwrap() {
-                    break status;
-                }
+            self.read();
+            let mut status = self.child.try_wait().unwrap();
+            while status.is_none() {
                 assert!(
                     start.elapsed() < Duration::from_secs(5),
                     "dashboard did not exit"
                 );
                 thread::sleep(Duration::from_millis(20));
-            };
+                self.read();
+                status = self.child.try_wait().unwrap();
+            }
+            let status = status.expect("terminal child exit was observed");
             self.read();
             let after = attributes(&self.slave);
             assert_eq!(after.c_iflag, self.initial.c_iflag);

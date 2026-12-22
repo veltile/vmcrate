@@ -32,8 +32,9 @@ Current documentation for the release — one product surface:
 
 ## History and decisions
 
-- [releases/](releases/0.1.1.md) — release notes; 0.1.1 is the current release,
-  earlier files are history. Release history lives in Git.
+- [0.1.1 release notes](releases/0.1.1.md) — the current published release.
+- [0.2.0-rc.1 migration notes](releases/0.2.0-rc.1.md) — source changes for an
+  unpublished Rust API candidate. It does not update the support matrix.
 - [adr/](adr/) — architecture decision records. Some record decisions that later
   releases superseded; each file's status header is authoritative.
 

@@ -1,5 +1,5 @@
 //! Bounded guest command transports behind the backend-neutral
-//! [`GuestTransport`] trait (task B2.1, `docs/plan/two-track-backlog.md`):
+//! [`GuestTransport`] trait:
 //!
 //! - `TartAgentStdio` (back-compat alias [`TartGuestTransport`]): the
 //!   original Tart Guest Agent stdio channel. Every exec spawns a bounded
@@ -8,7 +8,7 @@
 //!
 //! The former serial RPC transport (the vmcrate serial control protocol v1
 //! and its guest-side relay) moved to the separate `vmicro` project together
-//! with the microVM runner (repo split, backlog R0.5/M1.2); this module no
+//! with the microVM runner; this module no
 //! longer carries it — the microVM guest transport is provided by `vmicro`.
 //!
 //! No transport here uses guest networking or inherits host environment
@@ -442,30 +442,29 @@ impl TestStderrTail {
     }
 
     fn drain(&self, mut stderr: impl Read) -> io::Result<()> {
-        let result = (|| {
-            let mut buffer = [0u8; 256];
-            loop {
-                let count = stderr.read(&mut buffer)?;
-                if count == 0 {
-                    return Ok(());
-                }
-                let mut state = self
-                    .state
-                    .lock()
-                    .map_err(|_| io::Error::other("stderr tail lock poisoned"))?;
-                for byte in &buffer[..count] {
-                    if state.bytes.len() == 500 {
-                        state.bytes.pop_front();
-                    }
-                    state.bytes.push_back(*byte);
-                }
-            }
-        })();
+        let result = self.drain_until_eof(&mut stderr);
         if let Ok(mut state) = self.state.lock() {
             state.drained = true;
             self.ready.notify_all();
         }
         result
+    }
+
+    fn drain_until_eof(&self, stderr: &mut impl Read) -> io::Result<()> {
+        let mut buffer = [0u8; 256];
+        loop {
+            let count = stderr.read(&mut buffer)?;
+            if count == 0 {
+                return Ok(());
+            }
+            let mut state = self
+                .state
+                .lock()
+                .map_err(|_| io::Error::other("stderr tail lock poisoned"))?;
+            let discard = (state.bytes.len() + count).saturating_sub(500);
+            state.bytes.drain(..discard);
+            state.bytes.extend(&buffer[..count]);
+        }
     }
 }
 
@@ -601,30 +600,28 @@ impl GuestExecStream {
         if left == 0 {
             // Permit an exact-quota stream to reach EOF. If another byte is
             // available, reject it without copying beyond the configured cap.
-            let deadline = self.effective_deadline(deadline)?;
-            let mut excess = [0u8; 1];
-            loop {
-                self.check_live(deadline)?;
-                match self.stdout.read(&mut excess) {
-                    Ok(0) => return Ok(0),
-                    Ok(_) => return Err(GuestStreamError::QuotaExceeded),
-                    Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                        self.wait_stdout_readable(deadline)?
-                    }
-                    Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-                    Err(error) => return Err(GuestStreamError::Io(error)),
-                }
-            }
+            return if self.read_stdout(&mut [0u8; 1], deadline)? == 0 {
+                Ok(0)
+            } else {
+                Err(GuestStreamError::QuotaExceeded)
+            };
         }
         let amount = buffer.len().min(left);
+        let n = self.read_stdout(&mut buffer[..amount], deadline)?;
+        self.total_read += n;
+        Ok(n)
+    }
+
+    fn read_stdout(
+        &mut self,
+        buffer: &mut [u8],
+        deadline: Instant,
+    ) -> std::result::Result<usize, GuestStreamError> {
         let deadline = self.effective_deadline(deadline)?;
         loop {
             self.check_live(deadline)?;
-            match self.stdout.read(&mut buffer[..amount]) {
-                Ok(n) => {
-                    self.total_read += n;
-                    return Ok(n);
-                }
+            match self.stdout.read(buffer) {
+                Ok(n) => return Ok(n),
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
                     self.wait_stdout_readable(deadline)?
                 }
@@ -817,17 +814,24 @@ fn drain_stderr(
                     events: libc::POLLIN,
                     revents: 0,
                 };
-                if unsafe { libc::poll(&mut polled, 1, timeout) } < 0 {
-                    let error = io::Error::last_os_error();
-                    if error.kind() != io::ErrorKind::Interrupted {
-                        return Err(error);
-                    }
-                }
+                poll_stderr(&mut polled, timeout)?;
             }
             Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
             Err(error) => return Err(error),
         }
     }
+}
+
+#[cfg(unix)]
+fn poll_stderr(polled: &mut libc::pollfd, timeout: i32) -> io::Result<()> {
+    // SAFETY: `polled` is a live, exclusively borrowed pollfd, and nfds is 1.
+    if unsafe { libc::poll(polled, 1, timeout) } < 0 {
+        let error = io::Error::last_os_error();
+        if error.kind() != io::ErrorKind::Interrupted {
+            return Err(error);
+        }
+    }
+    Ok(())
 }
 
 /// The host stopped waiting for a guest process. Nothing here says what

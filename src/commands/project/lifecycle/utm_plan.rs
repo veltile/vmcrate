@@ -82,13 +82,13 @@ fn recorded_action(scope: &ProjectScope, machine: &str, run: &MachineRun) -> &'s
     if run.phase == Phase::Stopped
         && run.utm_import.as_ref().is_some_and(|receipt| {
             receipt
-                .check_binding(
-                    &scope.owner,
+                .check_binding(utm::ImportExpectation {
+                    owner: &scope.owner,
                     machine,
-                    &run.generation,
-                    &run.attempt_id,
-                    run.operation.as_deref(),
-                )
+                    generation: &run.generation,
+                    attempt: &run.attempt_id,
+                    reservation: run.operation.as_deref(),
+                })
                 .is_ok()
         })
     {

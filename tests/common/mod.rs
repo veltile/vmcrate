@@ -97,7 +97,6 @@ case "$cmd" in
         *) echo "fake tart: run: refusing $a" >&2; exit 1 ;;
       esac
     done
-    echo running > "$FAKE/state.$name"
     exec "$FAKE/tart run/runner" "$name" ;;
   exec)
     [ "${1:-}" = -i ] || { echo "fake tart: exec needs -i <vm>" >&2; exit 2; }; name="$2"; shift 2
@@ -135,6 +134,9 @@ const RUNNER: &str = r#"#!/bin/bash
 FAKE="$(cd "$(dirname "$0")/.." && pwd -P)"
 name="$1"
 trap 'echo stopped > "$FAKE/state.$name" 2>/dev/null; exit 143' TERM INT HUP
+# Publish readiness only after the TERM handler is installed and this runner
+# owns the process identity that vmcrate will observe.
+echo running > "$FAKE/state.$name"
 # a hung VM: the process dies on its own and the registry never learns of it
 if [ -f "$FAKE/run-crashes" ]; then sleep 2; exit 1; fi
 while [ ! -f "$FAKE/poweroff.$name" ]; do sleep 0.05; done

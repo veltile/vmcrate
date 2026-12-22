@@ -403,11 +403,7 @@ pub(crate) fn inspect_project_create_history(cfg: &Config, name: &str) -> Result
                     "'{name}': retained_history: runtime {namespace} artifacts must be preserved; refusing fresh create"
                 ),
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(error) => {
-                    return Err(error).with_context(|| {
-                        format!("'{name}': evidence_unavailable: cannot inspect {namespace} entry")
-                    });
-                }
+                Err(error) => return Err(history_observation_error(error, name, namespace)),
             }
         }
     }
@@ -416,6 +412,12 @@ pub(crate) fn inspect_project_create_history(cfg: &Config, name: &str) -> Result
     } else {
         CreateHistory::Clear
     })
+}
+
+fn history_observation_error(error: std::io::Error, name: &str, namespace: &str) -> anyhow::Error {
+    anyhow::Error::new(error).context(format!(
+        "'{name}': evidence_unavailable: cannot inspect {namespace} entry"
+    ))
 }
 
 /// Refuse a fresh project create if the runtime's history namespace already
@@ -531,12 +533,15 @@ pub(crate) fn set_expected_disk_id(cfg: &Config, name: &str, disk_id: &str) -> R
 
 pub(crate) fn purge_bound(
     cfg: &Config,
-    name: &str,
-    owner: &str,
-    generation: &str,
-    attempt_id: &str,
+    attempt: crate::api::ProjectAttempt<'_>,
     disk_id: &str,
 ) -> Result<()> {
+    let crate::api::ProjectAttempt {
+        name,
+        owner,
+        generation,
+        attempt_id,
+    } = attempt;
     validate_instance_name(name)?;
     if !registry_slot_vacant(cfg, name)? {
         let record = read_instance(cfg, name)?;
@@ -981,24 +986,30 @@ fn require_bound_spawn(cfg: &Config, project: bool) -> Result<()> {
 /// deliberate dead marker below is the only exception).
 pub(crate) fn observe_project_attempt(
     cfg: &Config,
-    name: &str,
-    owner: &str,
-    generation: &str,
-    attempt_id: &str,
+    attempt: crate::api::ProjectAttempt<'_>,
     timeout: Duration,
 ) -> Result<Option<DelegatedObservation>> {
+    let crate::api::ProjectAttempt {
+        name,
+        owner,
+        generation,
+        attempt_id,
+    } = attempt;
     let observed = read_delegated_status(cfg, name, || Ok(timeout))?;
     bind_delegated_runtime(name, owner, generation, attempt_id, observed)
 }
 
 pub(crate) fn observe_project_attempt_until(
     cfg: &Config,
-    name: &str,
-    owner: &str,
-    generation: &str,
-    attempt_id: &str,
+    attempt: crate::api::ProjectAttempt<'_>,
     deadline: std::time::Instant,
 ) -> Result<Option<DelegatedObservation>> {
+    let crate::api::ProjectAttempt {
+        name,
+        owner,
+        generation,
+        attempt_id,
+    } = attempt;
     let remaining = || {
         let timeout = deadline.saturating_duration_since(std::time::Instant::now());
         if timeout.is_zero() {
@@ -1252,10 +1263,12 @@ pub(crate) fn validate_firecracker_stop(
     {
         if observe_project_attempt(
             cfg,
-            binding.name,
-            binding.owner,
-            binding.generation,
-            binding.attempt,
+            crate::api::ProjectAttempt {
+                name: binding.name,
+                owner: binding.owner,
+                generation: binding.generation,
+                attempt_id: binding.attempt,
+            },
             QUERY_TIMEOUT,
         )?
         .is_some()
@@ -1290,10 +1303,12 @@ pub(crate) fn stop_firecracker_project(
 ) -> Result<()> {
     let live = observe_project_attempt(
         cfg,
-        binding.name,
-        binding.owner,
-        binding.generation,
-        binding.attempt,
+        crate::api::ProjectAttempt {
+            name: binding.name,
+            owner: binding.owner,
+            generation: binding.generation,
+            attempt_id: binding.attempt,
+        },
         QUERY_TIMEOUT,
     )?
     .context("managed Firecracker stop has no live dispatch target")?;
@@ -1334,15 +1349,16 @@ pub(crate) fn stop_firecracker_project(
 
 pub(crate) fn stop_bound(
     cfg: &Config,
-    name: &str,
-    owner: &str,
-    generation: &str,
-    attempt_id: &str,
+    attempt: crate::api::ProjectAttempt<'_>,
     flush_guest: bool,
 ) -> Result<()> {
-    match observe_project_attempt(cfg, name, owner, generation, attempt_id, QUERY_TIMEOUT)?
-        .as_deref()
-    {
+    let crate::api::ProjectAttempt {
+        name,
+        owner,
+        generation,
+        attempt_id,
+    } = attempt;
+    match observe_project_attempt(cfg, attempt, QUERY_TIMEOUT)?.as_deref() {
         None => {}
         Some("running" | "stopped" | "agent_unreachable") => {}
         other => bail!("runtime state is unconfirmed for lease '{name}': {other:?}"),
@@ -1377,10 +1393,35 @@ pub(crate) fn stop_bound(
     if String::from_utf8_lossy(&out.stderr).contains("legacy stop receipt") {
         bail!("micro stop: legacy stop receipt cannot confirm project attempt '{attempt_id}'");
     }
-    if observe_project_attempt(cfg, name, owner, generation, attempt_id, QUERY_TIMEOUT)?.is_some() {
+    if observe_project_attempt(cfg, attempt, QUERY_TIMEOUT)?.is_some() {
         bail!("runtime did not confirm absence for lease '{name}'");
     }
     Ok(())
+}
+
+#[cfg(unix)]
+fn early_spawn_error(
+    cfg: &Config,
+    name: &str,
+    status: std::process::ExitStatus,
+    log_file: &Path,
+) -> anyhow::Error {
+    let tail = fs::read_to_string(log_file).unwrap_or_default();
+    let tail: String = tail
+        .lines()
+        .rev()
+        .take(5)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect::<Vec<_>>()
+        .join("\n");
+    anyhow!(
+        "{} spawn for VM '{name}' exited early ({}): {}",
+        cfg.micro_bin,
+        status,
+        tail.trim()
+    )
 }
 
 impl Backend for MicroBackend {
@@ -1443,18 +1484,18 @@ impl Backend for MicroBackend {
             timeout,
             "vmicro status",
         )?;
+        // Legacy 129 also means an unresponsive guest. Only an
+        // explicit v2 absence can be interpreted as never spawned.
+        if !out.status.success() && out.status.code() == Some(EXIT_UNKNOWN_INSTANCE) {
+            let status = parse_status(&String::from_utf8_lossy(&out.stdout), name);
+            let state = if status.ok().flatten().as_deref() == Some("absent") {
+                "stopped"
+            } else {
+                "unknown"
+            };
+            return Ok(Some(state.to_string()));
+        }
         if !out.status.success() {
-            // Legacy 129 also means an unresponsive guest. Only an
-            // explicit v2 absence can be interpreted as never spawned.
-            if out.status.code() == Some(EXIT_UNKNOWN_INSTANCE) {
-                let status = parse_status(&String::from_utf8_lossy(&out.stdout), name);
-                let state = if status.ok().flatten().as_deref() == Some("absent") {
-                    "stopped"
-                } else {
-                    "unknown"
-                };
-                return Ok(Some(state.to_string()));
-            }
             bail!(
                 "{}",
                 micro_exit_error(&format!("vmicro status for VM '{name}'"), &out)
@@ -1671,29 +1712,12 @@ impl Backend for MicroBackend {
         let deadline = std::time::Instant::now() + SPAWN_EXIT_PATIENCE;
         while std::time::Instant::now() < deadline {
             match child.try_wait() {
-                Ok(Some(status)) => {
-                    if !status.success() {
-                        let tail = fs::read_to_string(log_file).unwrap_or_default();
-                        let tail: String = tail
-                            .lines()
-                            .rev()
-                            .take(5)
-                            .collect::<Vec<_>>()
-                            .into_iter()
-                            .rev()
-                            .collect::<Vec<_>>()
-                            .join("\n");
-                        bail!(
-                            "{} spawn for VM '{name}' exited early ({}): {}",
-                            cfg.micro_bin,
-                            status,
-                            tail.trim()
-                        );
-                    }
-                    // exited 0 within the window: spawn reported success and
-                    // vmicro owns the VM now — liveness is `vmicro status`
-                    break;
+                Ok(Some(status)) if !status.success() => {
+                    return Err(early_spawn_error(cfg, name, status, log_file));
                 }
+                // Exited 0 within the window: vmicro owns the VM now —
+                // liveness is `vmicro status`.
+                Ok(Some(_)) => break,
                 Ok(None) => std::thread::sleep(SPAWN_POLL),
                 Err(error) => return Err(anyhow!("cannot wait for vmicro spawn: {error}")),
             }
@@ -1737,8 +1761,7 @@ impl Backend for MicroBackend {
         _gui: bool,
         _os: &str,
         _rosetta: &str,
-        _mounts: &[crate::state::Mount],
-        _vm_sync_root: &Path,
+        _mounts: crate::backends::RunMounts<'_>,
     ) -> Vec<String> {
         Vec::new()
     }
@@ -2126,7 +2149,15 @@ mod tests {
             alias: "a".into(),
             flags: "ro".into(),
         };
-        let args = MicroBackend.build_run_args(true, "linux", "yes", &[m], Path::new("/sync"));
+        let args = MicroBackend.build_run_args(
+            true,
+            "linux",
+            "yes",
+            crate::backends::RunMounts {
+                declared: &[m],
+                sync_root: Path::new("/sync"),
+            },
+        );
         assert!(args.is_empty(), "{args:?}");
     }
 
@@ -2450,8 +2481,7 @@ exit 2
             &cfg,
             "vm-digest",
             image.to_str().unwrap(),
-            "2",
-            "1024",
+            ("2", "1024"),
             Some("sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),
         )
         .unwrap();

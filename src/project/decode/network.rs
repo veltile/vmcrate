@@ -8,7 +8,6 @@ use crate::project::schema::RouteRaw;
 use crate::project::schema::ServiceRaw;
 
 pub(super) fn decode_services(value: &Yaml, index: usize) -> Result<Vec<ServiceRaw>, LoadError> {
-    const ALLOWED: &[&str] = &["name", "port", "protocol"];
     if value.is_null() {
         return Ok(Vec::new());
     }
@@ -19,49 +18,51 @@ pub(super) fn decode_services(value: &Yaml, index: usize) -> Result<Vec<ServiceR
         .iter()
         .enumerate()
         .map(|(position, item)| {
-            let field = format!("machines[{index}].services[{position}]");
-            let hash = item
-                .as_hash()
-                .ok_or_else(|| LoadError::Parse(format!("{field} must be a mapping")))?;
-            let mut service = ServiceRaw {
-                name: String::new(),
-                port: 0,
-                protocol: String::new(),
-            };
-            let mut seen = Vec::new();
-            for (key, value) in hash {
-                let Some(name) = key.as_str() else {
-                    return Err(LoadError::Parse(format!("{field} keys must be strings")));
-                };
-                if !ALLOWED.contains(&name) {
-                    return Err(LoadError::Parse(format!(
-                        "unknown field '{name}' at {field}"
-                    )));
-                }
-                match name {
-                    "name" => service.name = scalar_string(value, &format!("{field}.name"))?,
-                    "port" => {
-                        service.port = value.as_i64().ok_or_else(|| {
-                            LoadError::Parse(format!("{field}.port must be an integer"))
-                        })?;
-                    }
-                    "protocol" => {
-                        service.protocol = scalar_string(value, &format!("{field}.protocol"))?
-                    }
-                    _ => unreachable!("allowed-key list checked above"),
-                }
-                seen.push(name);
-            }
-            for required in ALLOWED {
-                if !seen.contains(required) {
-                    return Err(LoadError::Parse(format!(
-                        "missing field '{required}' at {field}"
-                    )));
-                }
-            }
-            Ok(service)
+            decode_service(item, &format!("machines[{index}].services[{position}]"))
         })
         .collect()
+}
+
+fn decode_service(item: &Yaml, field: &str) -> Result<ServiceRaw, LoadError> {
+    const ALLOWED: &[&str] = &["name", "port", "protocol"];
+    let hash = item
+        .as_hash()
+        .ok_or_else(|| LoadError::Parse(format!("{field} must be a mapping")))?;
+    let mut service = ServiceRaw {
+        name: String::new(),
+        port: 0,
+        protocol: String::new(),
+    };
+    let mut seen = Vec::new();
+    for (key, value) in hash {
+        let Some(name) = key.as_str() else {
+            return Err(LoadError::Parse(format!("{field} keys must be strings")));
+        };
+        if !ALLOWED.contains(&name) {
+            return Err(LoadError::Parse(format!(
+                "unknown field '{name}' at {field}"
+            )));
+        }
+        match name {
+            "name" => service.name = scalar_string(value, &format!("{field}.name"))?,
+            "port" => {
+                service.port = value
+                    .as_i64()
+                    .ok_or_else(|| LoadError::Parse(format!("{field}.port must be an integer")))?;
+            }
+            "protocol" => service.protocol = scalar_string(value, &format!("{field}.protocol"))?,
+            _ => unreachable!("allowed-key list checked above"),
+        }
+        seen.push(name);
+    }
+    for required in ALLOWED {
+        if !seen.contains(required) {
+            return Err(LoadError::Parse(format!(
+                "missing field '{required}' at {field}"
+            )));
+        }
+    }
+    Ok(service)
 }
 
 pub(super) fn decode_routes(value: &Yaml) -> Result<Vec<RouteRaw>, LoadError> {

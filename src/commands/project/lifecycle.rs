@@ -161,7 +161,6 @@ struct ProviderObservation {
 impl crate::application::project::ProjectRuntimeObservation for ProviderObservation {
     fn observe(
         &self,
-        _key: &ProjectScopeKey,
         run: &crate::application::project::MachineKey,
         generation: &str,
         attempt_id: &str,
@@ -171,12 +170,14 @@ impl crate::application::project::ProjectRuntimeObservation for ProviderObservat
         crate::application::project::Diagnostic,
     > {
         use crate::application::project::{Diagnostic, ProbeBudget, RuntimeObservation};
-        api::observe_project_run_detail_until(
+        let observation = api::observe_project_run_detail_until(
             &self.cfg,
-            &run.machine,
-            &self.owner,
-            generation,
-            attempt_id,
+            api::ProjectAttempt {
+                name: &run.machine,
+                owner: &self.owner,
+                generation,
+                attempt_id,
+            },
             budget.deadline,
         )
         .map_err(|error| {
@@ -188,21 +189,26 @@ impl crate::application::project::ProjectRuntimeObservation for ProviderObservat
                     message: format!("{error:#}"),
                 }
             }
-        })
-        .and_then(|observation| {
-            observation.map(|proof| {
-                if cfg!(target_os = "linux")
-                    && proof.state == "running"
-                    && !(proof.capabilities.peer_v2 && proof.capabilities.flush && proof.capabilities.shutdown)
-                {
-                    return Err(Diagnostic {
-                        code: "guest_shutdown_unverified",
-                        message: "Firecracker is running, but the guest did not negotiate managed shutdown".into(),
-                    });
-                }
-                Ok(RuntimeObservation { state: proof.state, attempt_id: proof.attempt_id })
-            }).transpose()
-        })
+        })?;
+        let Some(proof) = observation else {
+            return Ok(None);
+        };
+        if cfg!(target_os = "linux")
+            && proof.state == "running"
+            && !(proof.capabilities.peer_v2
+                && proof.capabilities.flush
+                && proof.capabilities.shutdown)
+        {
+            return Err(Diagnostic {
+                code: "guest_shutdown_unverified",
+                message: "Firecracker is running, but the guest did not negotiate managed shutdown"
+                    .into(),
+            });
+        }
+        Ok(Some(RuntimeObservation {
+            state: proof.state,
+            attempt_id: proof.attempt_id,
+        }))
     }
 }
 
@@ -238,7 +244,7 @@ impl crate::application::project::ProjectQueries for ProjectScope {
                 scope: scope_key.clone(),
                 machine: name.clone(),
             };
-            let observation = self.observe_run_until(scope_key, &key, &run, budget);
+            let observation = self.observe_run_until(&key, &run, budget);
             machines.push(project_machine_report(
                 key,
                 &run,
@@ -439,7 +445,6 @@ impl ProjectScope {
     /// the report model expects.
     fn observe_run_until(
         &self,
-        scope_key: &ProjectScopeKey,
         key: &crate::application::project::MachineKey,
         run: &MachineRun,
         budget: crate::application::project::ProbeBudget,
@@ -455,13 +460,13 @@ impl ProjectScope {
                     .utm_import
                     .as_ref()
                     .context("UTM has no verified managed import receipt")?;
-                receipt.check_binding(
-                    &self.owner,
-                    &key.machine,
-                    &run.generation,
-                    &run.attempt_id,
-                    run.operation.as_deref(),
-                )?;
+                receipt.check_binding(crate::backends::utm::ImportExpectation {
+                    owner: &self.owner,
+                    machine: &key.machine,
+                    generation: &run.generation,
+                    attempt: &run.attempt_id,
+                    reservation: run.operation.as_deref(),
+                })?;
                 receipt.observe(budget.remaining())
             };
             return observe()
@@ -477,13 +482,9 @@ impl ProjectScope {
                 });
         }
         if !tart::is_tart(run) {
-            let observed = self.observation.observe(
-                scope_key,
-                key,
-                &run.generation,
-                &run.attempt_id,
-                budget,
-            )?;
+            let observed =
+                self.observation
+                    .observe(key, &run.generation, &run.attempt_id, budget)?;
             if run.requires_firecracker_shutdown()
                 && observed.is_none()
                 && matches!(
@@ -813,25 +814,30 @@ fn verify_runtimes(scope: &ProjectScope, desired: &BTreeMap<String, DesiredMachi
         crate::backends::micro::require_project_capabilities(&scope.ctx.cfg)
             .kind_with(Failure::Unsupported, || "vmicro runtime".to_owned())?;
         if cfg!(target_os = "linux") {
-            let allowed = std::env::var("VMCRATE_FIRECRACKER_GUEST_DIGESTS").ok();
-            for (name, machine) in desired
-                .iter()
-                .filter(|(_, machine)| machine.backend == "micro")
-            {
-                if !firecracker::compatible_image(allowed.as_deref(), &machine.digest) {
-                    return exit::fail(
-                        Failure::Unsupported,
-                        format!(
-                            "{name}: image is not pinned as a managed Firecracker shutdown-compatible guest; install the matching guest or set the trusted VMCRATE_FIRECRACKER_GUEST_DIGESTS pins"
-                        ),
-                    );
-                }
-            }
+            verify_firecracker_guest_digests(desired)?;
         }
     }
     if desired.values().any(|machine| machine.backend == "tart") {
         tart_backend::verified_tart(&scope.ctx.cfg)
             .kind_with(Failure::Unsupported, || "Tart".to_owned())?;
+    }
+    Ok(())
+}
+
+fn verify_firecracker_guest_digests(desired: &BTreeMap<String, DesiredMachine>) -> Result<()> {
+    let allowed = std::env::var("VMCRATE_FIRECRACKER_GUEST_DIGESTS").ok();
+    for (name, machine) in desired
+        .iter()
+        .filter(|(_, machine)| machine.backend == "micro")
+    {
+        if !firecracker::compatible_image(allowed.as_deref(), &machine.digest) {
+            return exit::fail(
+                Failure::Unsupported,
+                format!(
+                    "{name}: image is not pinned as a managed Firecracker shutdown-compatible guest; install the matching guest or set the trusted VMCRATE_FIRECRACKER_GUEST_DIGESTS pins"
+                ),
+            );
+        }
     }
     Ok(())
 }
@@ -998,12 +1004,7 @@ fn plan(
                         | Phase::Stopped,
                         None,
                     ) => {
-                        if run.requires_firecracker_shutdown()
-                            && (matches!(run.phase, Phase::Stopped | Phase::ResumePending)
-                                || run.phase == Phase::Prepared && run.disk_id.is_some())
-                        {
-                            firecracker::require_prior_stop(scope, name, run)?;
-                        }
+                        require_start_receipt(scope, name, run)?;
                         Action::Start
                     }
                     (Phase::Ready, Some("running")) if run.desired.exec != spec.exec => {
@@ -1021,6 +1022,16 @@ fn plan(
         actions.push((name.clone(), action));
     }
     Ok(actions)
+}
+
+fn require_start_receipt(scope: &ProjectScope, name: &str, run: &MachineRun) -> Result<()> {
+    if run.requires_firecracker_shutdown()
+        && (matches!(run.phase, Phase::Stopped | Phase::ResumePending)
+            || run.phase == Phase::Prepared && run.disk_id.is_some())
+    {
+        firecracker::require_prior_stop(scope, name, run)?;
+    }
+    Ok(())
 }
 
 fn verify_images(desired: &BTreeMap<String, DesiredMachine>) -> Result<()> {
@@ -1065,6 +1076,11 @@ fn guest_ready(
     Ok(())
 }
 
+struct ReadinessClock<Now, Sleep> {
+    now: Now,
+    sleep: Sleep,
+}
+
 /// Poll only the already-launched attempt. All calls and sleeps share the
 /// original readiness deadline; a pending reply cannot restart the budget.
 fn wait_for_starting_guest(
@@ -1072,10 +1088,10 @@ fn wait_for_starting_guest(
     exec_allowed: bool,
     deadline: Instant,
     mut observe: impl FnMut(Instant) -> Result<api::ProjectStartObservation>,
-    now: impl Fn() -> Instant,
-    mut sleep: impl FnMut(Duration),
+    clock: ReadinessClock<impl Fn() -> Instant, impl FnMut(Duration)>,
 ) -> Result<Option<String>> {
     use api::ProjectStartObservation;
+    let ReadinessClock { now, mut sleep } = clock;
     let mut reason = "guest agent did not become ready".to_owned();
     loop {
         if now() >= deadline {
@@ -1262,8 +1278,10 @@ fn prepare_utm_with(
     let staged = utm::prepare::stage(
         &scope.ctx.state.dir,
         &source,
-        &reservation,
-        &uuid,
+        utm::prepare::StageReservation {
+            token: &reservation,
+            uuid: &uuid,
+        },
         digest,
         (cpu, memory),
     )?;
@@ -1315,13 +1333,13 @@ fn prepare_utm_with(
     )
     .kind_with(Failure::Uncertain, pending)?;
     receipt
-        .check_binding(
-            &scope.owner,
-            &spec.name,
-            &generation,
-            &attempt,
-            Some(&reservation),
-        )
+        .check_binding(utm::ImportExpectation {
+            owner: &scope.owner,
+            machine: &spec.name,
+            generation: &generation,
+            attempt: &attempt,
+            reservation: Some(&reservation),
+        })
         .kind_with(Failure::Uncertain, pending)?;
     let run = current
         .machines
@@ -1573,8 +1591,10 @@ pub(crate) fn project_apply_confirm(
             &scope,
             &mut current,
             &desired,
-            actions,
-            Some(&approval.tart_proofs),
+            ApplySelection {
+                actions,
+                tart_proofs: Some(&approval.tart_proofs),
+            },
             |progress| {
                 if let ApplyProgress::Machine { name, label, .. } = progress {
                     rows.push(ProjectApplyRow {
@@ -1911,8 +1931,10 @@ fn apply_actions(
         scope,
         current,
         desired,
-        actions,
-        None,
+        ApplySelection {
+            actions,
+            tart_proofs: None,
+        },
         |progress| match progress {
             ApplyProgress::Machine {
                 name,
@@ -1932,14 +1954,43 @@ fn apply_actions(
     )
 }
 
+fn check_tart_apply_proof(
+    scope: &ProjectScope,
+    current: &ProjectState,
+    name: &str,
+    tart_proofs: Option<&TartApplyProofs>,
+) -> Result<bool> {
+    let Some(proof) = tart_proofs.and_then(|proofs| proofs.get(name)) else {
+        return Ok(false);
+    };
+    let run = current
+        .machines
+        .get(name)
+        .context("Tart Apply run disappeared")?;
+    if tart::apply_proof(scope, name, run)? != *proof {
+        return Err(invalid(format!(
+            "{name}: stale Tart Apply proof; preview again"
+        )));
+    }
+    Ok(true)
+}
+
+struct ApplySelection<'a> {
+    actions: Vec<(String, Action)>,
+    tart_proofs: Option<&'a TartApplyProofs>,
+}
+
 fn apply_actions_report(
     scope: &ProjectScope,
     current: &mut ProjectState,
     desired: &BTreeMap<String, DesiredMachine>,
-    actions: Vec<(String, Action)>,
-    tart_proofs: Option<&TartApplyProofs>,
+    selection: ApplySelection<'_>,
     mut report: impl FnMut(ApplyProgress<'_>) -> Result<()>,
 ) -> Result<i32> {
+    let ApplySelection {
+        actions,
+        tart_proofs,
+    } = selection;
     let total = actions.len();
     let mut completed = 0usize;
     for (index, (name, action)) in actions.into_iter().enumerate() {
@@ -1953,23 +2004,13 @@ fn apply_actions_report(
                 "{name}: plan snapshot is inconsistent: the start order names a machine this snapshot does not define"
             ))
         })?;
-        let result = (|| {
-            if let Some(proof) = tart_proofs.and_then(|proofs| proofs.get(&name)) {
-                let run = current
-                    .machines
-                    .get(&name)
-                    .context("Tart Apply run disappeared")?;
-                if tart::apply_proof(scope, &name, run)? != *proof {
-                    return Err(invalid(format!(
-                        "{name}: stale Tart Apply proof; preview again"
-                    )));
-                }
-                if action == Action::Keep {
+        let result =
+            check_tart_apply_proof(scope, current, &name, tart_proofs).and_then(|has_proof| {
+                if has_proof && action == Action::Keep {
                     return Ok("unchanged");
                 }
-            }
-            apply_one(scope, current, &name, action, spec)
-        })();
+                apply_one(scope, current, &name, action, spec)
+            });
         match result {
             Ok(label) => {
                 report(ApplyProgress::Machine {
@@ -2289,8 +2330,7 @@ fn apply_micro_one(
             cfg,
             &name,
             &spec.image,
-            &spec.cpu.to_string(),
-            &spec.memory.to_string(),
+            (&spec.cpu.to_string(), &spec.memory.to_string()),
             Some(&spec.digest),
         )?;
     }
@@ -2316,7 +2356,16 @@ fn apply_micro_one(
         &scope.owner,
         &current.machines[&name].generation,
     )?;
-    let mut args = api::build_run_args(cfg, false, "linux", "no", &[], &scope.ctx.state.dir)?;
+    let mut args = api::build_run_args(
+        cfg,
+        api::RunOptions {
+            gui: false,
+            os: "linux",
+            rosetta: "no",
+            mounts: &[],
+            vm_sync_root: &scope.ctx.state.dir,
+        },
+    )?;
     args.push(name.to_owned());
     current.machines.get_mut(&name).unwrap().phase = Phase::Starting;
     scope.save(current)?;
@@ -2352,8 +2401,10 @@ fn apply_micro_one(
             spec.exec,
             Instant::now() + Duration::from_secs(35),
             |deadline| api::observe_starting_project_run(&scope.ctx.cfg, &expected, deadline),
-            Instant::now,
-            std::thread::sleep,
+            ReadinessClock {
+                now: Instant::now,
+                sleep: std::thread::sleep,
+            },
         )?;
         if resuming && run.requires_firecracker_shutdown() && observed_disk != run.disk_id {
             bail!("{name}: Firecracker resume did not confirm the recorded disk identity");
@@ -2541,6 +2592,29 @@ fn stop(scope: &ProjectScope, force: bool) -> Result<i32> {
     stop_admitted(scope, &mut current, targets, force, &mut StopOutput::Cli)
 }
 
+fn observe_exact_stop_attempt(
+    scope: &ProjectScope,
+    name: &str,
+    run: &MachineRun,
+) -> Result<Option<String>> {
+    let proof = api::observe_project_run_detail(
+        &scope.ctx.cfg,
+        name,
+        &scope.owner,
+        &run.generation,
+        &run.attempt_id,
+    )?;
+    let Some(proof) = proof else {
+        return Ok(None);
+    };
+    if proof.attempt_id.as_deref() != Some(run.attempt_id.as_str()) {
+        return Err(invalid(format!(
+            "{name}: cannot verify the live start attempt"
+        )));
+    }
+    Ok(Some(proof.state))
+}
+
 fn stop_targets(
     scope: &ProjectScope,
     current: &ProjectState,
@@ -2561,25 +2635,7 @@ fn stop_targets(
             let (observed, identity) = tart::observe_stop_target(scope, name, run)?;
             (observed.map(str::to_owned), identity)
         } else {
-            (
-                api::observe_project_run_detail(
-                    &scope.ctx.cfg,
-                    name,
-                    &scope.owner,
-                    &run.generation,
-                    &run.attempt_id,
-                )?
-                .map(|proof| {
-                    if proof.attempt_id.as_deref() != Some(run.attempt_id.as_str()) {
-                        return Err(invalid(format!(
-                            "{name}: cannot verify the live start attempt"
-                        )));
-                    }
-                    Ok(proof.state)
-                })
-                .transpose()?,
-                None,
-            )
+            (observe_exact_stop_attempt(scope, name, run)?, None)
         };
         let stop_runtime = if tart::is_tart(run) {
             match (run.phase, observed.as_deref()) {
@@ -2662,17 +2718,9 @@ fn stop_admitted(
 ) -> Result<i32> {
     let total = targets.len();
     let mut stopped = 0usize;
-    for (
-        index,
-        StopTarget {
-            name,
-            stop_runtime,
-            tart_identity,
-            ..
-        },
-    ) in targets.into_iter().enumerate()
-    {
-        if let Err(error) = stop_one(scope, current, &name, stop_runtime, force, tart_identity) {
+    for (index, target) in targets.into_iter().enumerate() {
+        let name = &target.name;
+        if let Err(error) = stop_one(scope, current, &target, force) {
             let code = exit::exit_code(&error);
             output.line(format!("{name}\tfailed\t{code}"))?;
             let pending = total - index - 1;
@@ -2695,11 +2743,12 @@ fn stop_admitted(
 fn stop_one(
     scope: &ProjectScope,
     current: &mut ProjectState,
-    name: &str,
-    stop_runtime: bool,
+    target: &StopTarget,
     force: bool,
-    tart_identity: Option<tart_backend::ProcessIdentity>,
 ) -> Result<()> {
+    let name = target.name.as_str();
+    let stop_runtime = target.stop_runtime;
+    let tart_identity = target.tart_identity;
     if current.machines[name].requires_firecracker_shutdown() {
         return firecracker::stop_one(scope, current, name, stop_runtime);
     }
@@ -2714,10 +2763,12 @@ fn stop_one(
         } else {
             let outcome = classify_provider_result(api::stop_project_run(
                 &scope.ctx.cfg,
-                name,
-                &scope.owner,
-                &run.generation,
-                &run.attempt_id,
+                api::ProjectAttempt {
+                    name,
+                    owner: &scope.owner,
+                    generation: &run.generation,
+                    attempt_id: &run.attempt_id,
+                },
                 force,
             ));
             require_valid(
@@ -3042,6 +3093,23 @@ pub(crate) fn project_destroy_preview(
     })
 }
 
+fn validate_destroy_revision(
+    scope: &ProjectScope,
+    state: &ProjectState,
+    proof: &DestroyProof,
+    name: &str,
+    expected: &DestroyRevision,
+) -> Result<()> {
+    if manifest_snapshot(scope)?.fingerprint != proof.fingerprint
+        || destroy_revision(scope, name, &state.machines[name])? != *expected
+    {
+        return Err(invalid(
+            "destroy preview is stale; review a new preview".into(),
+        ));
+    }
+    Ok(())
+}
+
 pub(crate) fn project_destroy_confirm(
     parent: &Ctx,
     preview: ProjectDestroyPreview,
@@ -3064,16 +3132,11 @@ pub(crate) fn project_destroy_confirm(
         check(&current)?;
         let total = preview.proof.revisions.len();
         for (index, (name, expected)) in preview.proof.revisions.iter().enumerate() {
-            let result = (|| {
-                if manifest_snapshot(&scope)?.fingerprint != preview.proof.fingerprint
-                    || destroy_revision(&scope, name, &current.machines[name])? != *expected
-                {
-                    return Err(invalid(
-                        "destroy preview is stale; review a new preview".into(),
-                    ));
-                }
-                destroy_one_with_disk(&scope, &mut current, name, Some(expected))
-            })();
+            let result =
+                validate_destroy_revision(&scope, &current, &preview.proof, name, expected)
+                    .and_then(|()| {
+                        destroy_one_with_disk(&scope, &mut current, name, Some(expected))
+                    });
             if let Err(error) = result {
                 let code = exit::exit_code(&error);
                 rows.push(format!("{name}\tfailed\t{code}"));
@@ -3186,10 +3249,12 @@ fn destroy_one_with_disk(
     }
     let purge = api::purge_project_run(
         &scope.ctx.cfg,
-        name,
-        &scope.owner,
-        &generation,
-        &attempt,
+        api::ProjectAttempt {
+            name,
+            owner: &scope.owner,
+            generation: &generation,
+            attempt_id: &attempt,
+        },
         &disk_id,
     );
     match classify_provider_result(purge) {
@@ -3377,15 +3442,24 @@ fn status(scope: &ProjectScope, output: Option<ProjectOutput>) -> Result<i32> {
     Ok(i32::from(!steady))
 }
 
+struct GuestCommand {
+    timeout: Duration,
+    capture: bool,
+    argv: Vec<String>,
+}
+
 /// Admit and run one guest command on an admitted machine.
 fn exec_admitted(
     scope: &ProjectScope,
     machine: &str,
-    timeout: Duration,
-    capture: bool,
-    command: Vec<String>,
+    command: GuestCommand,
     expected: Option<&crate::application::project::RunKey>,
 ) -> Result<ExecResult> {
+    let GuestCommand {
+        timeout,
+        capture,
+        argv: command,
+    } = command;
     let _guard = if expected.is_some() {
         scope.ctx.state.ensure()?;
         OperationLocks::acquire(
@@ -3505,9 +3579,11 @@ fn exec_command(
     let result = exec_admitted(
         scope,
         machine,
-        Duration::from_secs(timeout),
-        json,
-        command,
+        GuestCommand {
+            timeout: Duration::from_secs(timeout),
+            capture: json,
+            argv: command,
+        },
         None,
     )?;
     let code = result.exit.pass_through();
@@ -3543,9 +3619,11 @@ pub(in crate::commands) fn tui_exec(
     exec_admitted(
         &scope,
         &expected.machine.machine,
-        Duration::from_secs(15),
-        true,
-        command,
+        GuestCommand {
+            timeout: Duration::from_secs(15),
+            capture: true,
+            argv: command,
+        },
         Some(expected),
     )
 }
@@ -4040,6 +4118,11 @@ fn read_tui_registry(scope: &ProjectScope) -> Result<ProjectState> {
     scope.decode_state(bytes)
 }
 
+pub(in crate::commands) struct TuiReportCallbacks<Preview, Cancel> {
+    pub preview: Preview,
+    pub cancelled: Cancel,
+}
+
 /// Open a scoped reader without creating state or taking a lifecycle lock.
 /// Emit a registry-only preview before starting any provider commands.
 pub(in crate::commands) fn tui_report(
@@ -4047,9 +4130,12 @@ pub(in crate::commands) fn tui_report(
     manifest: &Path,
     budget: crate::application::project::ProbeBudget,
     viewport: TuiViewport,
-    preview: impl FnOnce(crate::application::project::ProjectReport),
-    cancelled: impl Fn() -> bool,
+    callbacks: TuiReportCallbacks<
+        impl FnOnce(crate::application::project::ProjectReport),
+        impl Fn() -> bool,
+    >,
 ) -> Result<crate::application::project::ProjectReport> {
+    let TuiReportCallbacks { preview, cancelled } = callbacks;
     use crate::application::project::{
         Diagnostic, Freshness, MachineKey, ProjectReport, ProjectScopeKey,
     };
@@ -4119,7 +4205,7 @@ pub(in crate::commands) fn tui_report(
             scope: scope_key.clone(),
             machine: name.clone(),
         };
-        let observation = scope.observe_run_until(&scope_key, &key, run, budget);
+        let observation = scope.observe_run_until(&key, run, budget);
         let observed_at = std::time::SystemTime::now();
         report.machines[index] = project_machine_report(
             key,
@@ -4145,12 +4231,15 @@ pub(in crate::commands) fn tui_report(
 pub(in crate::commands) fn tui_metrics(
     parent: &Ctx,
     manifest: &Path,
-    machine: &str,
-    generation: &str,
-    attempt_id: &str,
+    target: crate::commands::tui::GuestMetricsRun<'_>,
     deadline: Instant,
     cancelled: impl Fn() -> bool,
 ) -> Result<serde_json::Value, String> {
+    let crate::commands::tui::GuestMetricsRun {
+        machine,
+        generation,
+        attempt_id,
+    } = target;
     let refuse = |message: String| Err(message);
     let scope = match ProjectScope::open(parent, manifest) {
         Ok(scope) => scope,
@@ -4389,10 +4478,12 @@ mod readiness_deadline_tests {
                 probes += 1;
                 Ok(api::ProjectStartObservation::PendingSpawn)
             },
-            || clock.get(),
-            |pause| {
-                sleeps.push(pause);
-                clock.set(clock.get() + pause);
+            ReadinessClock {
+                now: || clock.get(),
+                sleep: |pause| {
+                    sleeps.push(pause);
+                    clock.set(clock.get() + pause);
+                },
             },
         );
         assert!(

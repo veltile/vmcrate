@@ -36,4 +36,4 @@ Alternatives considered: NVX may offer reusable microVM components but currently
 
 ## Verification
 
-See `../migration/archive-openvmm/validation.md`, `poc-report.md`, `platform-support.md`, and `threat-model.md`. The additive backend Definition of Done remains open until boot, guest execution, full VM UEFI/disk support, profile checks, platform validation and real benchmarks are evidenced.
+Historical evidence from the superseded evaluation is preserved in the ARM64 prerelease source snapshot: [validation](https://github.com/veltile/vmcrate/blob/c2a073fda4d586a9a3090b54a22adfea9e98a8f2/docs/migration/archive-openvmm/validation.md), [proof of concept](https://github.com/veltile/vmcrate/blob/c2a073fda4d586a9a3090b54a22adfea9e98a8f2/docs/migration/archive-openvmm/poc-report.md), [platform support](https://github.com/veltile/vmcrate/blob/c2a073fda4d586a9a3090b54a22adfea9e98a8f2/docs/migration/archive-openvmm/platform-support.md), and [threat model](https://github.com/veltile/vmcrate/blob/c2a073fda4d586a9a3090b54a22adfea9e98a8f2/docs/migration/archive-openvmm/threat-model.md). These documents are not current support guidance.

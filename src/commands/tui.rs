@@ -326,6 +326,18 @@ pub(super) fn run_project(ctx: &Ctx, path: &std::path::Path, refresh: Option<u64
     shell::run_dashboard(ctx, path.to_owned(), refresh)
 }
 
+/// Exact machine generation and attempt to query in the metrics fixture seam;
+/// this is not a separate CLI or guest-agent protocol.
+#[derive(Clone, Copy, Debug)]
+pub struct GuestMetricsRun<'a> {
+    /// Machine name in the manifest.
+    pub machine: &'a str,
+    /// Recorded generation of the selected machine.
+    pub generation: &'a str,
+    /// Recorded attempt, not merely the machine name.
+    pub attempt_id: &'a str,
+}
+
 /// One bounded guest-metrics fetch for the dashboard's background lane: the
 /// same observation and sample `project stats` reads, pinned to the exact
 /// recorded run (`generation`, `attempt_id`) the report verified. The
@@ -340,20 +352,10 @@ pub(super) fn run_project(ctx: &Ctx, path: &std::path::Path, refresh: Option<u64
 pub fn project_guest_metrics(
     ctx: &Ctx,
     manifest: &std::path::Path,
-    machine: &str,
-    generation: &str,
-    attempt_id: &str,
+    target: GuestMetricsRun<'_>,
     deadline: std::time::Instant,
 ) -> Result<serde_json::Value, String> {
-    super::project::lifecycle::tui_metrics(
-        ctx,
-        manifest,
-        machine,
-        generation,
-        attempt_id,
-        deadline,
-        || false,
-    )
+    super::project::lifecycle::tui_metrics(ctx, manifest, target, deadline, || false)
 }
 
 /// Compact one-line rendering of a guest sample document: the cpu tick

@@ -164,10 +164,12 @@ impl RowsLane {
                         deadline: started + PROJECT_ROWS_BUDGET,
                     },
                     viewport,
-                    |preview| {
-                        let _ = sender.try_send(RowsUpdate::Preview(preview));
+                    lifecycle::TuiReportCallbacks {
+                        preview: |preview| {
+                            let _ = sender.try_send(RowsUpdate::Preview(preview));
+                        },
+                        cancelled: || worker_cancel.load(Ordering::Relaxed),
                     },
-                    || worker_cancel.load(Ordering::Relaxed),
                 )
                 .map_err(|error| format!("{error:#}"));
                 let _ = sender.try_send(RowsUpdate::Complete(answer));
@@ -286,9 +288,11 @@ impl MetricsLane {
                 let outcome = match lifecycle::tui_metrics(
                     &read,
                     &manifest,
-                    &machine.machine,
-                    &generation,
-                    &attempt,
+                    super::GuestMetricsRun {
+                        machine: &machine.machine,
+                        generation: &generation,
+                        attempt_id: &attempt,
+                    },
                     started + METRICS_BUDGET,
                     || worker_cancel.load(Ordering::Relaxed),
                 ) {
@@ -867,140 +871,134 @@ pub(in crate::commands) fn run_dashboard(
         if !event::poll(Duration::from_millis(100))? {
             continue;
         }
-        match event::read()? {
+        let key = match event::read()? {
             Event::Resize(width, height) => {
                 size = (width, height);
                 rows.supersede(&mut view);
                 redraw = true;
+                continue;
             }
             Event::Paste(text) => {
                 redraw |= exec.paste(&text);
+                continue;
             }
-            Event::Key(key) if key.kind != KeyEventKind::Release => {
-                let ctrl_c =
-                    key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL);
-                if exec.showing() {
-                    redraw |= exec.handle(ctx, key, size);
-                    continue;
+            Event::Key(key) if key.kind != KeyEventKind::Release => key,
+            _ => continue,
+        };
+        let ctrl_c =
+            key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL);
+        if exec.showing() {
+            redraw |= exec.handle(ctx, key, size);
+            continue;
+        }
+        if action_panel.mutation.is_some() {
+            continue;
+        }
+        if ctrl_c || key.code == KeyCode::Char('q') {
+            break;
+        }
+        if action_panel.showing {
+            let confirms = key.code == KeyCode::Char(action_panel.action.confirm_key())
+                && key.kind == KeyEventKind::Press
+                && (key.modifiers - KeyModifiers::SHIFT).is_empty();
+            match key.code {
+                KeyCode::Esc => action_panel.close(),
+                _ if confirms && action_panel.can_confirm(size) => {
+                    metrics.cancel_active();
+                    rows.supersede(&mut view);
+                    action_panel.confirm(ctx, size);
                 }
-                if action_panel.mutation.is_some() {
-                    continue;
+                _ if confirms => {}
+                KeyCode::Char('j') | KeyCode::Down => {
+                    action_panel.scroll = action_panel.scroll.saturating_add(1)
                 }
-                if ctrl_c || key.code == KeyCode::Char('q') {
-                    break;
+                KeyCode::Char('k') | KeyCode::Up => {
+                    action_panel.scroll = action_panel.scroll.saturating_sub(1)
                 }
-                if action_panel.showing {
-                    match key.code {
-                        KeyCode::Esc => action_panel.close(),
-                        KeyCode::Char(confirm)
-                            if confirm == action_panel.action.confirm_key()
-                                && key.kind == KeyEventKind::Press
-                                && (key.modifiers - KeyModifiers::SHIFT).is_empty() =>
-                        {
-                            if action_panel.can_confirm(size) {
-                                metrics.cancel_active();
-                                rows.supersede(&mut view);
-                                action_panel.confirm(ctx, size);
-                            }
-                        }
-                        KeyCode::Char('j') | KeyCode::Down => {
-                            action_panel.scroll = action_panel.scroll.saturating_add(1)
-                        }
-                        KeyCode::Char('k') | KeyCode::Up => {
-                            action_panel.scroll = action_panel.scroll.saturating_sub(1)
-                        }
-                        _ => continue,
-                    }
-                    redraw = true;
-                    continue;
-                }
-                if logs.showing() {
-                    match key.code {
-                        KeyCode::Esc | KeyCode::Char('l') => logs.close(),
-                        KeyCode::Down | KeyCode::Char('j') => logs.scroll(true),
-                        KeyCode::Up | KeyCode::Char('k') => logs.scroll(false),
-                        _ => continue,
-                    }
-                    redraw = true;
-                    continue;
-                }
-                if !plan.showing && key.kind == KeyEventKind::Press && key.modifiers.is_empty() {
-                    if key.code == KeyCode::Char('e') {
-                        let run =
-                            verified_selection(&view).map(|(machine, generation, attempt)| {
-                                crate::application::project::RunKey {
-                                    machine,
-                                    generation,
-                                    attempt,
-                                }
-                            });
-                        exec.open(run);
-                        redraw = true;
-                        continue;
-                    }
-                    let action = match key.code {
-                        KeyCode::Char('a') => Some(ProjectAction::Apply),
-                        KeyCode::Char('s') => Some(ProjectAction::Stop),
-                        KeyCode::Char('d') => Some(ProjectAction::Destroy),
-                        _ => None,
-                    };
-                    if let Some(action) = action {
-                        action_panel.open(ctx, view.manifest.clone(), action);
-                        redraw = true;
-                        continue;
-                    }
-                }
-                if key.code == KeyCode::Char('p') || (plan.showing && key.code == KeyCode::Esc) {
-                    plan.toggle(ctx, view.manifest.clone());
-                    redraw = true;
-                    continue;
-                }
-                if key.code == KeyCode::Esc {
-                    break;
-                }
-                if plan.showing {
-                    match key.code {
-                        KeyCode::Down | KeyCode::Char('j') => {
-                            plan.scroll = plan.scroll.saturating_add(1)
-                        }
-                        KeyCode::Up | KeyCode::Char('k') => {
-                            plan.scroll = plan.scroll.saturating_sub(1)
-                        }
-                        _ => {}
-                    }
-                    redraw = true;
-                    continue;
-                }
-                match key.code {
-                    KeyCode::Char('l')
-                        if key.kind == KeyEventKind::Press && key.modifiers.is_empty() =>
-                    {
-                        logs.open(ctx, &view)
-                    }
-                    KeyCode::Char('r') => {
-                        rows.pending = true;
-                        metrics.supersede(&mut view);
-                    }
-                    KeyCode::Char('m') => {
-                        view.show_metrics = !view.show_metrics;
-                        metrics.supersede(&mut view);
-                    }
-                    KeyCode::Down | KeyCode::Char('j') if view.move_selection(true) => {
-                        rows.supersede(&mut view);
-                        metrics.supersede(&mut view);
-                    }
-                    KeyCode::Up | KeyCode::Char('k') if view.move_selection(false) => {
-                        rows.supersede(&mut view);
-                        metrics.supersede(&mut view);
-                    }
-                    _ => {}
-                }
+                _ => continue,
+            }
+            redraw = true;
+            continue;
+        }
+        if logs.showing() {
+            match key.code {
+                KeyCode::Esc | KeyCode::Char('l') => logs.close(),
+                KeyCode::Down | KeyCode::Char('j') => logs.scroll(true),
+                KeyCode::Up | KeyCode::Char('k') => logs.scroll(false),
+                _ => continue,
+            }
+            redraw = true;
+            continue;
+        }
+        if !plan.showing && key.kind == KeyEventKind::Press && key.modifiers.is_empty() {
+            if key.code == KeyCode::Char('e') {
+                exec.open(selected_run(&view));
                 redraw = true;
+                continue;
+            }
+            let action = match key.code {
+                KeyCode::Char('a') => Some(ProjectAction::Apply),
+                KeyCode::Char('s') => Some(ProjectAction::Stop),
+                KeyCode::Char('d') => Some(ProjectAction::Destroy),
+                _ => None,
+            };
+            if let Some(action) = action {
+                action_panel.open(ctx, view.manifest.clone(), action);
+                redraw = true;
+                continue;
+            }
+        }
+        if key.code == KeyCode::Char('p') || (plan.showing && key.code == KeyCode::Esc) {
+            plan.toggle(ctx, view.manifest.clone());
+            redraw = true;
+            continue;
+        }
+        if key.code == KeyCode::Esc {
+            break;
+        }
+        if plan.showing {
+            match key.code {
+                KeyCode::Down | KeyCode::Char('j') => plan.scroll = plan.scroll.saturating_add(1),
+                KeyCode::Up | KeyCode::Char('k') => plan.scroll = plan.scroll.saturating_sub(1),
+                _ => {}
+            }
+            redraw = true;
+            continue;
+        }
+        match key.code {
+            KeyCode::Char('l') if key.kind == KeyEventKind::Press && key.modifiers.is_empty() => {
+                logs.open(ctx, &view)
+            }
+            KeyCode::Char('r') => {
+                rows.pending = true;
+                metrics.supersede(&mut view);
+            }
+            KeyCode::Char('m') => {
+                view.show_metrics = !view.show_metrics;
+                metrics.supersede(&mut view);
+            }
+            KeyCode::Down | KeyCode::Char('j') if view.move_selection(true) => {
+                rows.supersede(&mut view);
+                metrics.supersede(&mut view);
+            }
+            KeyCode::Up | KeyCode::Char('k') if view.move_selection(false) => {
+                rows.supersede(&mut view);
+                metrics.supersede(&mut view);
             }
             _ => {}
         }
+        redraw = true;
     }
     Ok(0)
+}
+
+fn selected_run(view: &View) -> Option<crate::application::project::RunKey> {
+    let (machine, generation, attempt) = verified_selection(view)?;
+    Some(crate::application::project::RunKey {
+        machine,
+        generation,
+        attempt,
+    })
 }
 
 fn visible_rows(height: usize) -> usize {

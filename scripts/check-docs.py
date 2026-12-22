@@ -18,7 +18,7 @@ Rules over every tracked ``*.md`` file:
     appear, substring-wise, so e.g. ``vmcrate stops`` is caught just like the
     gate grep catches it. ``__net-holder`` must not appear at all.
     Both rules skip the history/archive/test paths: ``docs/releases/``,
-    ``docs/adr/``, ``docs/migration/``, ``tests/`` — release notes and ADRs
+    ``docs/adr/``, ``tests/`` — release notes and ADRs
     legitimately describe superseded surfaces.
 3.  ``README.md`` and ``README.ru.md`` must show the same set of ``vmcrate …``
     command lines (compared as a normalized set, prompts stripped).
@@ -39,7 +39,6 @@ import sys
 SKIP_PREFIXES = (
     "docs/releases/",
     "docs/adr/",
-    "docs/migration/",
     "tests/",
 )
 

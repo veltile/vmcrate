@@ -7,6 +7,7 @@ memory or vCPUs. Exit 0 means
 preflight only, 2 means invalid/inconsistent evidence, 77 means missing capability.
 """
 import argparse
+import errno
 import hashlib
 import json
 import os
@@ -33,7 +34,14 @@ def check_kvm(probe_empty_vm=False):
         raise MissingCapability("only the existing Firecracker/jailer root profile is covered")
     import fcntl
 
-    fd = os.open("/dev/kvm", os.O_RDWR | os.O_CLOEXEC | os.O_NOFOLLOW)
+    try:
+        fd = os.open("/dev/kvm", os.O_RDWR | os.O_CLOEXEC | os.O_NOFOLLOW)
+    except OSError as error:
+        # Only an absent or inaccessible device is an expected skip at open.
+        # The same errno after opening it does not establish a missing capability.
+        if error.errno in (errno.ENOENT, errno.ENODEV, errno.ENXIO, errno.EACCES, errno.EPERM):
+            raise MissingCapability(str(error)) from error
+        raise
     try:
         node = os.fstat(fd)
         if not stat.S_ISCHR(node.st_mode):
@@ -90,9 +98,12 @@ def main():
             return 2
     try:
         kvm_api = check_kvm(args.probe_empty_kvm_vm)
-    except (MissingCapability, OSError) as error:
+    except MissingCapability as error:
         print(f"SKIP: {error}", file=sys.stderr)
         return 77
+    except OSError as error:
+        print(f"REFUSED: KVM probe: {error}", file=sys.stderr)
+        return 2
     print(json.dumps({
         "schema_version": 1,
         "result": "preflight_only",

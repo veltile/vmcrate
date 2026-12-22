@@ -295,7 +295,7 @@ mod project_metrics_lane {
         path::PathBuf,
         time::{Duration, Instant, SystemTime, UNIX_EPOCH},
     };
-    use vmcrate::commands::tui::{guest_metrics_summary, project_guest_metrics};
+    use vmcrate::commands::tui::{GuestMetricsRun, guest_metrics_summary, project_guest_metrics};
     use vmcrate::config::Config;
     use vmcrate::ctx::Ctx;
     use vmcrate::state::State;
@@ -441,9 +441,11 @@ exit 2
             project_guest_metrics(
                 &self.ctx,
                 &self.manifest,
-                &self.machine,
-                &self.generation,
-                &self.attempt,
+                GuestMetricsRun {
+                    machine: &self.machine,
+                    generation: &self.generation,
+                    attempt_id: &self.attempt,
+                },
                 Instant::now() + Duration::from_secs(4),
             )
         }
@@ -501,9 +503,11 @@ exit 2
         let error = project_guest_metrics(
             &env.ctx,
             &env.manifest,
-            &env.machine,
-            "ffff",
-            &env.attempt,
+            GuestMetricsRun {
+                machine: &env.machine,
+                generation: "ffff",
+                attempt_id: &env.attempt,
+            },
             Instant::now() + Duration::from_secs(4),
         )
         .unwrap_err();
