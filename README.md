@@ -12,7 +12,7 @@ vmcrate project <validate|plan|apply|status|exec|stats|tui|logs|stop|destroy>
 
 > [Русская версия](README.ru.md) · [User wiki](wiki/README.md) · [Documentation index](docs/README.md)
 
-The release (0.1.1) ships this surface only. The earlier imperative
+The 0.2.0-rc.1 prerelease keeps the 0.1.1 project interface. The earlier imperative
 VM manager and its commands (`create`, `start`, `rm`, `compose`, `run`, `init`, …),
 GUI desktop mode, host mounts, secrets, OAuth, sandboxes, Sandboxfile, and the vetu
 driver were removed; release history lives in Git. Hyper-V is not a project driver:
@@ -50,24 +50,29 @@ The `micro` driver consumes a separate, pinned `vmicro` binary: point `VMCRATE_M
 at it and, optionally, `VMCRATE_MICRO_SHA256` at its expected SHA-256 so every invocation
 is verified before it runs. See the [vmicro contract](docs/micro/contract.md).
 
-## Install
+## Install the ARM64 prerelease
 
-Download a release artefact and its checksums from the release page:
+Download the archive for your **host** from [Veltile 0.2.0-rc.1](https://github.com/veltile/vmcrate/releases/tag/v0.2.0-rc.1)
+along with `SHA256SUMS` and the platform's notices:
 
-- `vmcrate-<version>-aarch64-apple-darwin.tar.gz` — the macOS/arm64 binary
-- `SHA256SUMS` — SHA-256 of every artefact
-- `BUILD-MANIFEST.json` — what was built, from which revisions
+- macOS on Apple Silicon: `veltile-macos-arm64-0.2.0-rc.1-host-only.tar.xz`
+- Linux ARM64: `veltile-linux-arm64-0.2.0-rc.1-host-only.tar.gz`
 
-The artefacts are produced by `scripts/rc-build.sh` in this repository.
+In a fresh directory, verify the checksum for the archive you downloaded before
+extracting it. For example, on macOS:
 
-```bash
-shasum -a 256 -c SHA256SUMS          # must say OK for the tarball
-tar -xzf vmcrate-<version>-aarch64-apple-darwin.tar.gz
-install -m 0755 "vmcrate" /usr/local/bin/vmcrate
-vmcrate --version
+```sh
+archive=veltile-macos-arm64-0.2.0-rc.1-host-only.tar.xz
+awk -v name="$archive" '$2 == name { print; found=1 } END { if (!found) exit 1 }' SHA256SUMS > selected.sha256 &&
+  shasum -a 256 -c selected.sha256 &&
+  tar -xf "$archive"
 ```
 
-`/usr/local/bin` stands for any directory on your `PATH`.
+Inside the extracted directory, `bin/vmcrate --version` is a non-launch check.
+Follow the release's `INSTALL.md` to select the engine and the macOS helper.
+The package does not include a kernel, guest filesystem, Tart, Firecracker or
+jailer. Live Linux acceptance used privileged nested KVM, not a native host.
+The [support matrix](docs/support-matrix.md) separates verified scenarios from previews.
 
 ## Quickstart — full VM on macOS (Tart)
 

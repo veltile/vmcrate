@@ -18,8 +18,8 @@ Current documentation for the release — one product surface:
 ## Reference
 
 - [micro/contract.md](micro/contract.md) — the vmcrate↔vmicro CLI / exit-code
-  contract: a byte-identical copy of the paired vmicro repository's
-  `docs/contract.md`, resynced by copying at release time.
+  contract snapshot at vmicro `5b7caa4`. For the full current contract, including Linux
+  checked Stop receipts, use [the tested engine contract](https://github.com/veltile/vmicro/blob/0d63f6d5ecd89c422523bdcb0f8375d5bebd6629/docs/contract.md).
 - [sbom.md](sbom.md) — offline SBOM and third-party licence reports
   (`scripts/sbom.py`, `scripts/check-licenses.sh`).
 - [rc-build.md](rc-build.md) — how the release artefact pair is built,
@@ -32,9 +32,8 @@ Current documentation for the release — one product surface:
 
 ## History and decisions
 
-- [0.1.1 release notes](releases/0.1.1.md) — the current published release.
-- [0.2.0-rc.1 migration notes](releases/0.2.0-rc.1.md) — source changes for an
-  unpublished Rust API candidate. It does not update the support matrix.
+- [0.1.1 release notes](releases/0.1.1.md) — the stable release.
+- [0.2.0-rc.1 migration notes](releases/0.2.0-rc.1.md) — published ARM64 prerelease, source migrations and acceptance scope.
 - [adr/](adr/) — architecture decision records. Some record decisions that later
   releases superseded; each file's status header is authoritative.
 

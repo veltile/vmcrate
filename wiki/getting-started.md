@@ -14,7 +14,7 @@ One claimed profile per host — everything else is refused with exit 3
 
 Guests are Linux arm64 only. The `micro` driver shells out to a separate, pinned
 `vmicro` binary — see the [vmicro contract](../docs/micro/contract.md), a
-byte-identical copy of the paired vmicro repository's `docs/contract.md`
+byte-identical copy of vmicro's historical `docs/contract.md` at `5b7caa4`
 resynced by copying at release time, for the `VMCRATE_MICRO_BIN` /
 `VMCRATE_MICRO_SHA256` verification model.
 
