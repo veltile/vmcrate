@@ -2,7 +2,19 @@
 //! detection. This is the implementation behind `crate::api` — domain code
 //! never imports this module directly.
 
+mod registry;
+#[cfg(all(test, target_os = "macos", target_arch = "aarch64"))]
+pub(crate) use registry::FixtureRegistry;
+
+#[cfg(unix)]
+pub(crate) use registry::TartCommandConfig;
+pub(crate) use registry::{ManagedTart, TartRegistryBinding};
+
+use super::roster_table::{parse_list_state, parse_list_state_checked};
 use super::{Backend, BackendKind, RunMode};
+#[cfg(unix)]
+use crate::application::exit::FailureContext as _;
+use crate::application::exit::{self, Failure};
 use crate::config::Config;
 use crate::fsx::which;
 use crate::platform::GuestOs;
@@ -12,6 +24,7 @@ use std::fs;
 use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 /// The singleton tart backend (stateless — the configuration carries settings).
 pub(crate) static TART: TartBackend = TartBackend;
@@ -99,7 +112,7 @@ impl Backend for TartBackend {
         &self,
         cfg: &Config,
         name: &str,
-        timeout: std::time::Duration,
+        timeout: Duration,
     ) -> Result<Option<String>> {
         let out = super::run_bounded(
             Command::new(&cfg.tart_bin).arg("list"),
@@ -119,7 +132,7 @@ impl Backend for TartBackend {
         self.state(cfg, name).as_deref() == Some("running")
     }
 
-    /// vm_ip() analogue: stdout of `tart ip NAME`, or empty on any failure.
+    /// The VM IP: stdout of `tart ip NAME`, or empty on any failure.
     fn ip(&self, cfg: &Config, name: &str) -> Option<String> {
         let out = super::run_bounded(
             Command::new(&cfg.tart_bin).args(["ip", name]),
@@ -212,7 +225,7 @@ impl Backend for TartBackend {
             .status();
     }
 
-    fn stop_checked(&self, cfg: &Config, name: &str, timeout: std::time::Duration) -> Result<()> {
+    fn stop_checked(&self, cfg: &Config, name: &str, timeout: Duration) -> Result<()> {
         let out = super::run_bounded(
             Command::new(&cfg.tart_bin).args(["stop", name]),
             timeout,
@@ -241,12 +254,7 @@ impl Backend for TartBackend {
         let _ = child.wait();
     }
 
-    fn delete_checked_timeout(
-        &self,
-        cfg: &Config,
-        name: &str,
-        timeout: std::time::Duration,
-    ) -> Result<()> {
+    fn delete_checked_timeout(&self, cfg: &Config, name: &str, timeout: Duration) -> Result<()> {
         let out = super::run_bounded_input(
             Command::new(&cfg.tart_bin).args(["delete", name]),
             timeout,
@@ -303,17 +311,14 @@ impl Backend for TartBackend {
     /// vm_run_mode() analogue: gui | headless from the live `tart run … NAME`
     /// cmdline. More reliable than guessing from the pid file.
     fn run_mode_from_ps(&self, ps: &[String], name: &str) -> Option<RunMode> {
-        let mut found = None;
-        for line in ps {
-            if line.contains("tart run") && line.split_whitespace().last() == Some(name) {
-                found = Some(if line.contains("--no-graphics") {
-                    RunMode::Headless
-                } else {
-                    RunMode::Gui
-                });
-            }
-        }
-        found
+        let line = ps.iter().rfind(|line| {
+            line.contains("tart run") && line.split_whitespace().last() == Some(name)
+        })?;
+        Some(if line.contains("--no-graphics") {
+            RunMode::Headless
+        } else {
+            RunMode::Gui
+        })
     }
 
     /// Pure assembly of the `tart run` arguments (security checks happen
@@ -324,9 +329,12 @@ impl Backend for TartBackend {
         gui: bool,
         os: &str,
         rosetta: &str,
-        mounts: &[crate::state::Mount],
-        vm_sync_root: &Path,
+        mounts: crate::backends::RunMounts<'_>,
     ) -> Vec<String> {
+        let crate::backends::RunMounts {
+            declared: mounts,
+            sync_root: vm_sync_root,
+        } = mounts;
         let mut args = Vec::new();
         if !gui {
             args.push("--no-graphics".to_string()); // tart 2.x has no --headless flag
@@ -361,88 +369,603 @@ impl Backend for TartBackend {
     }
 }
 
-/// Parse `tart list` output (a pure function, covered by tests).
-pub(crate) fn parse_list_state(out: &str, name: &str) -> Option<String> {
-    for (i, line) in out.lines().enumerate() {
-        if i == 0 {
-            continue; // the header line
-        }
-        let mut it = line.split_whitespace();
-        let _source = it.next()?;
-        let vm = it.next()?;
-        if vm == name {
-            return line.split_whitespace().last().map(str::to_string);
-        }
+// ---------------------------------------------------------------------------
+// Project driver for the `macos/arm64 full/tart` profile.
+//
+// Project machines never share a name with a user's own VMs, are cloned only
+// from a digest-pinned OCI reference that is already in the local cache, run
+// with no host directory shares, and are identified by the kernel identity of
+// the `tart run` process rather than by name. Every mutation is bounded.
+// ---------------------------------------------------------------------------
+
+/// Kernel identity of one process: its PID plus its start time. A reused PID
+/// can never pass for the process that was recorded.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ProcessIdentity {
+    pub pid: u32,
+    pub start_seconds: u64,
+}
+
+/// The Tart minor release this candidate was verified with. A different
+/// `major.minor` is refused before any effect: the isolation flags, the
+/// holder protocol and the stop semantics are not assumed to hold there.
+pub(crate) const VERIFIED_TART_RELEASE: &str = "2.42";
+
+/// Deadline for one readiness probe through the guest agent.
+const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
+/// Output a single `project exec` may produce per stream.
+const EXEC_OUTPUT_CAP: usize = 8 * 1024 * 1024;
+
+/// The fixed, host-authored command that asks a systemd guest to power off.
+/// It is a constant, not guest input, and runs through the guest agent.
+const POWEROFF_COMMAND: &str = "nohup /usr/bin/sudo -n /bin/systemctl poweroff >/dev/null 2>&1 &";
+
+#[cfg(target_os = "macos")]
+pub(crate) fn process_identity(pid: u32) -> Option<ProcessIdentity> {
+    if pid < 2 {
+        return None;
     }
+    let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+    let size = i32::try_from(size_of::<libc::proc_bsdinfo>()).ok()?;
+    // SAFETY: the buffer is a zeroed `proc_bsdinfo` of the declared size.
+    let written = unsafe {
+        libc::proc_pidinfo(
+            pid as i32,
+            libc::PROC_PIDTBSDINFO,
+            0,
+            &mut info as *mut _ as *mut libc::c_void,
+            size,
+        )
+    };
+    // A short answer means the process no longer exists; a zombie is gone too.
+    if written != size || info.pbi_pid != pid || info.pbi_status == libc::SZOMB {
+        return None;
+    }
+    Some(ProcessIdentity {
+        pid,
+        start_seconds: info.pbi_start_tvsec,
+    })
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn process_identity(pid: u32) -> Option<ProcessIdentity> {
+    if pid < 2 {
+        return None;
+    }
+    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    // The command name may contain spaces and parentheses: everything after
+    // the final ')' is fixed-width; `starttime` is field 22 counted from 1.
+    let tail = stat.rsplit_once(") ")?.1;
+    let start_seconds = tail.split_whitespace().nth(19)?.parse().ok()?;
+    Some(ProcessIdentity { pid, start_seconds })
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+pub(crate) fn process_identity(_pid: u32) -> Option<ProcessIdentity> {
     None
 }
 
-/// Strict parser for lifecycle decisions. Empty or malformed output is an
-/// error, distinct from a valid listing that does not contain the VM.
-pub(crate) fn parse_list_state_checked(out: &str, name: &str) -> Result<Option<String>> {
-    let mut lines = out.lines().filter(|line| !line.trim().is_empty());
-    let header = lines
-        .next()
-        .ok_or_else(|| anyhow::anyhow!("backend list returned empty status output"))?;
-    let header: Vec<_> = header.split_whitespace().collect();
-    if !header
-        .iter()
-        .any(|field| field.eq_ignore_ascii_case("name"))
-        || !header
-            .iter()
-            .any(|field| field.eq_ignore_ascii_case("state"))
-    {
-        bail!("backend list returned an unrecognized status header");
-    }
-    for (line_number, line) in lines.enumerate() {
-        let fields: Vec<_> = line.split_whitespace().collect();
-        if fields.len() < 4 {
-            bail!(
-                "backend list returned malformed status row {}",
-                line_number + 2
-            );
-        }
-        if fields[1] == name {
-            return Ok(Some(fields[fields.len() - 1].to_string()));
-        }
-    }
-    Ok(None)
+/// Whether the kernel still reports exactly this process.
+pub(crate) fn identity_alive(identity: ProcessIdentity) -> bool {
+    process_identity(identity.pid) == Some(identity)
 }
+
+/// The Tart registry name of a project machine. The owner prefix binds the
+/// name to one manifest, so an ordinary `tart` VM can never be addressed by a
+/// project command, and two projects cannot collide.
+pub(crate) fn project_vm_name(owner: &str, machine: &str) -> Result<String> {
+    registry_name("veltile", owner, machine)
+}
+
+/// Only for verifying an existing owner- and generation-bound record.
+#[cfg(unix)]
+pub(crate) fn matches_recorded_name(owner: &str, machine: &str, recorded: &str) -> bool {
+    [
+        project_vm_name(owner, machine),
+        registry_name("bewray", owner, machine),
+    ]
+    .into_iter()
+    .any(|result| result.is_ok_and(|name| name == recorded))
+}
+
+fn registry_name(prefix: &str, owner: &str, machine: &str) -> Result<String> {
+    crate::security::check_vm_name(machine)?;
+    let short = owner
+        .get(..17)
+        .filter(|prefix| {
+            prefix.starts_with('p')
+                && prefix[1..]
+                    .bytes()
+                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+        })
+        .context("project owner must be a 16-hex-digit hash")?;
+    let name = format!("{prefix}-{short}-{machine}");
+    if name.len() > 64 || name.contains(['/', '\\', ':']) {
+        bail!("'{machine}': derived Tart name is not a safe registry name");
+    }
+    Ok(name)
+}
+
+/// Turn `image` + `imageDigest` into the single pinned OCI reference Tart is
+/// asked to clone. A floating tag is never accepted: the reference must be
+/// `repository@sha256:<64 hex>`, and an inline digest must agree with
+/// `imageDigest`.
+pub(crate) fn pinned_image_reference(image: &str, digest: &str) -> Result<String> {
+    let valid_digest = digest.strip_prefix("sha256:").is_some_and(|hex| {
+        hex.len() == 64
+            && hex
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+    });
+    if !valid_digest {
+        bail!("imageDigest must be sha256: followed by 64 lowercase hex digits");
+    }
+    let (repository, inline) = match image.split_once('@') {
+        Some((repository, inline)) => (repository, Some(inline)),
+        None => (image, None),
+    };
+    if let Some(inline) = inline
+        && inline != digest
+    {
+        bail!("image carries a different digest than imageDigest");
+    }
+    let bare = repository
+        .rsplit('/')
+        .next()
+        .is_some_and(|segment| !segment.contains(':'))
+        && repository.bytes().all(|b| {
+            b.is_ascii_lowercase()
+                || b.is_ascii_digit()
+                || matches!(b, b'.' | b'/' | b'\x3a' | b'_' | b'-')
+        })
+        && repository.ends_with(|c: char| c.is_ascii_lowercase() || c.is_ascii_digit());
+    if repository.is_empty() || !bare {
+        bail!("image must be a repository without a tag; the tag is replaced by imageDigest");
+    }
+    Ok(format!("{repository}@{digest}"))
+}
+
+/// Resolve the binary and one canonical, owner-checked Tart registry.
+pub(crate) fn managed_tart(cfg: &Config) -> Result<ManagedTart> {
+    let path = which(&cfg.tart_bin)
+        .with_context(|| format!("Tart not found at '{}'", cfg.tart_bin))?
+        .canonicalize()
+        .context("cannot resolve the Tart binary")?;
+    ManagedTart::resolve(path)
+}
+
+/// Verify the scoped provider version before the product uses it.
+pub(crate) fn verify_tart_version(provider: &ManagedTart) -> Result<()> {
+    let out = super::run_bounded(
+        provider.command()?.arg("--version"),
+        super::QUERY_TIMEOUT,
+        "tart --version",
+    )?;
+    provider.recheck()?;
+    if !out.status.success() {
+        bail!("Tart version probe failed ({})", out.status);
+    }
+    let version = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+    let release = version
+        .strip_prefix("tart ")
+        .unwrap_or(&version)
+        .split('.')
+        .take(2)
+        .collect::<Vec<_>>()
+        .join(".");
+    if release != VERIFIED_TART_RELEASE {
+        bail!(
+            "Tart {version} is not a verified release of this candidate (verified: {VERIFIED_TART_RELEASE}.x)"
+        );
+    }
+    Ok(())
+}
+
+/// One row of `tart list --format json`. The text listing is not parsed:
+/// it is localized (units, relative dates), which shifts every column.
+#[derive(Debug, PartialEq, Eq, serde::Deserialize)]
+struct ListedRow {
+    #[serde(rename = "Source")]
+    source: String,
+    #[serde(rename = "Name")]
+    name: String,
+    #[serde(rename = "State")]
+    state: String,
+}
+
+fn parse_list(json: &[u8]) -> Result<Vec<ListedRow>> {
+    serde_json::from_slice(json).context("tart list --format json returned an unreadable answer")
+}
+
+fn list_rows(provider: &ManagedTart, deadline: Option<Instant>) -> Result<Vec<ListedRow>> {
+    let mut command = provider.command()?;
+    command.args(["list", "--format", "json"]);
+    let out = match deadline {
+        Some(deadline) => {
+            super::run_bounded_with_deadline(&mut command, deadline, "tart list", None, None)
+        }
+        None => super::run_bounded(&mut command, super::QUERY_TIMEOUT, "tart list"),
+    }?;
+    provider.recheck()?;
+    if !out.status.success() {
+        bail!("tart list failed ({})", out.status);
+    }
+    parse_list(&out.stdout)
+}
+
+/// Whether the pinned image is already in the local Tart cache. This
+/// candidate never downloads: an absent image is an explicit `tart pull`
+/// away, done by the operator, never a side effect of `apply`.
+pub(crate) fn pinned_image_cached(provider: &ManagedTart, reference: &str) -> Result<bool> {
+    Ok(list_rows(provider, None)?
+        .iter()
+        .any(|row| row.source == "OCI" && row.name == reference))
+}
+
+/// Whether a VM with this exact name exists in the local Tart registry.
+pub(crate) fn project_vm_exists(provider: &ManagedTart, vm_name: &str) -> Result<bool> {
+    Ok(list_rows(provider, None)?
+        .iter()
+        .any(|row| row.source == "local" && row.name == vm_name))
+}
+
+/// The provider's own view of one local VM's power state.
+pub(crate) fn project_vm_state(provider: &ManagedTart, vm_name: &str) -> Result<Option<String>> {
+    project_vm_state_until(provider, vm_name, None)
+}
+
+/// Observe the registry using the caller's absolute deadline when provided.
+pub(crate) fn project_vm_state_until(
+    provider: &ManagedTart,
+    vm_name: &str,
+    deadline: Option<Instant>,
+) -> Result<Option<String>> {
+    Ok(list_rows(provider, deadline)?
+        .into_iter()
+        .find(|row| row.source == "local" && row.name == vm_name)
+        .map(|row| row.state))
+}
+
+/// Clone the pinned reference into a fresh project VM. Refuses to touch an
+/// existing name: Tart's `--overwrite` is never used.
+pub(crate) fn clone_project_vm(
+    provider: &ManagedTart,
+    reference: &str,
+    vm_name: &str,
+    cpu: u32,
+    memory_mib: u32,
+) -> Result<()> {
+    if project_vm_exists(provider, vm_name)? {
+        bail!("Tart VM '{vm_name}' already exists; refusing to overwrite it");
+    }
+    let out = super::run_bounded(
+        provider.command()?.args(["clone", reference, vm_name]),
+        // A cached clone is an APFS copy-on-write and returns in seconds; the
+        // bound only catches a clone that silently started downloading.
+        Duration::from_secs(120),
+        "tart clone",
+    )?;
+    provider.recheck()?;
+    if !out.status.success() {
+        bail!(
+            "tart clone {reference} {vm_name} failed ({}): {}",
+            out.status,
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+    }
+    let out = super::run_bounded(
+        provider.command()?.args([
+            "set",
+            vm_name,
+            "--cpu",
+            &cpu.to_string(),
+            "--memory",
+            &memory_mib.to_string(),
+        ]),
+        super::MUTATE_TIMEOUT,
+        "tart set",
+    )?;
+    provider.recheck()?;
+    if !out.status.success() {
+        bail!("tart set {vm_name} failed ({})", out.status);
+    }
+    Ok(())
+}
+
+/// Start a detached child in its own process group with a private log.
+/// Returns the child's kernel identity, read before anything else can reuse
+/// the PID. Unix-only: process groups and 0600 logs are the guarantees.
+#[cfg(unix)]
+fn spawn_detached(
+    provider: &ManagedTart,
+    mut command: Command,
+    log_file: &Path,
+) -> Result<ProcessIdentity> {
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::os::unix::process::CommandExt;
+    let log = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .mode(0o600)
+        .open(log_file)
+        .with_context(|| format!("cannot open the log file {}", log_file.display()))?;
+    let stderr = log.try_clone().context("failed to clone the log handle")?;
+    provider.recheck()?;
+    let child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(log))
+        .stderr(Stdio::from(stderr))
+        .process_group(0)
+        .spawn()
+        .context("cannot start detached project process")?;
+    process_identity(child.id()).with_context(|| format!("process {} exited at start", child.id()))
+}
+
+/// Launch a project VM with its only network attachment bound to a
+/// discard-only socket held by a dedicated holder process. `holder_config`
+/// is the private JSON file the holder reads; `runtime_path` is where it
+/// publishes the Tart child's identity. Returns that identity once the
+/// kernel confirms it.
+#[cfg(unix)]
+pub(crate) fn launch_isolated(
+    provider: &ManagedTart,
+    exe: &Path,
+    holder_config: &Path,
+    runtime_path: &Path,
+    log_file: &Path,
+) -> Result<ProcessIdentity> {
+    let exe = exe
+        .canonicalize()
+        .context("cannot resolve the vmcrate executable")?;
+    let mut command = Command::new(&exe);
+    command
+        .arg(HOLDER_SUBCOMMAND)
+        .arg("--config")
+        .arg(holder_config);
+    provider.recheck()?;
+    command.env_clear();
+    let holder = spawn_detached(provider, command, log_file)
+        .kind_with(Failure::Provider, || "isolated launch".to_owned())?;
+    // The holder publishes within milliseconds of a successful launch; the
+    // bound covers a slow first start of the Virtualization framework.
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        provider
+            .recheck()
+            .kind_with(Failure::Uncertain, || "isolated launch".to_owned())?;
+        if let Some(identity) =
+            crate::isolated_network::read_published_identity(runtime_path, provider.binding())
+                .kind_with(Failure::Uncertain, || "isolated launch".to_owned())?
+            && process_identity(identity.pid) == Some(identity)
+        {
+            return Ok(identity);
+        }
+        if !identity_alive(holder) {
+            let tail = crate::logging::read_tail(log_file, 4096).unwrap_or_default();
+            // Nothing runs and nothing was published: the outcome is known.
+            return Err(exit::error(
+                Failure::Provider,
+                format!("isolated launch exited before publishing the VM identity: {tail}"),
+            ));
+        }
+        if Instant::now() >= deadline {
+            // The holder is still working; the VM may or may not come up.
+            return Err(exit::error(
+                Failure::Uncertain,
+                format!(
+                    "isolated launch did not publish the VM identity within 15s; the holder {} is still running and must be inspected",
+                    holder.pid
+                ),
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// Non-Unix hosts have no process-group detachment or kernel-verified
+/// identity, so an isolated launch cannot meet its guarantees there: the
+/// seam fails closed instead of dropping either guarantee.
+#[cfg(not(unix))]
+pub(crate) fn launch_isolated(
+    _provider: &ManagedTart,
+    _exe: &Path,
+    _holder_config: &Path,
+    _runtime_path: &Path,
+    _log_file: &Path,
+) -> Result<ProcessIdentity> {
+    Err(exit::error(
+        Failure::Unsupported,
+        "Tart machines run on macOS/arm64 hosts only",
+    ))
+}
+
+/// Launch a project VM with Tart's default shared (NAT) networking. Used
+/// only for a machine whose manifest explicitly allows network access.
+#[cfg(unix)]
+pub(crate) fn launch_shared_network(
+    provider: &ManagedTart,
+    vm_name: &str,
+    log_file: &Path,
+) -> Result<ProcessIdentity> {
+    if !cfg!(target_os = "macos") {
+        bail!("Tart runs on macOS hosts only");
+    }
+    let mut command = provider.command()?;
+    command
+        .args([
+            "run",
+            "--no-graphics",
+            "--no-audio",
+            "--no-clipboard",
+            "--no-usb-accessories",
+        ])
+        .arg(vm_name);
+    let identity = spawn_detached(provider, command, log_file)
+        .kind_with(Failure::Provider, || "Tart launch".to_owned())?;
+    provider
+        .recheck()
+        .kind_with(Failure::Uncertain, || "Tart launch".to_owned())?;
+    Ok(identity)
+}
+
+/// Non-Unix counterpart: no process-group detachment, no Tart — fail closed.
+#[cfg(not(unix))]
+pub(crate) fn launch_shared_network(
+    _provider: &ManagedTart,
+    _vm_name: &str,
+    _log_file: &Path,
+) -> Result<ProcessIdentity> {
+    Err(exit::error(
+        Failure::Unsupported,
+        "Tart machines run on macOS/arm64 hosts only",
+    ))
+}
+
+/// Ask the guest to power itself off through the guest agent. The request is
+/// fire-and-forget: the agent's channel closes when the guest goes down, so
+/// the result is verified by waiting for the Tart process to exit.
+pub(crate) fn request_poweroff(
+    transport: &crate::guest_transport::TartGuestTransport,
+) -> Result<()> {
+    transport.exec(
+        &["/bin/sh".into(), "-c".into(), POWEROFF_COMMAND.into()],
+        None,
+        crate::guest_transport::ExecLimits {
+            timeout: PROBE_TIMEOUT,
+            max_stdin_bytes: 0,
+            max_stdout_bytes: 4096,
+            max_stderr_bytes: 4096,
+        },
+    )?;
+    Ok(())
+}
+
+/// The last resort behind an explicit `--force`: terminate exactly the
+/// verified Tart process. For Tart this is a power cut, not a shutdown —
+/// unwritten guest data is lost — which is why it is never the default.
+#[cfg(unix)]
+pub(crate) fn power_cut(identity: ProcessIdentity) -> Result<()> {
+    if !identity_alive(identity) {
+        return Ok(());
+    }
+    // SAFETY: the signal goes to the one PID whose kernel identity was just
+    // verified; `kill` has no other effect.
+    if unsafe { libc::kill(identity.pid as i32, libc::SIGTERM) } != 0 {
+        return Err(std::io::Error::last_os_error()).context("cannot signal the Tart process");
+    }
+    Ok(())
+}
+
+/// Non-Unix counterpart: there is no verified process to signal, so a power
+/// cut is refused — it must never guess.
+#[cfg(not(unix))]
+pub(crate) fn power_cut(_identity: ProcessIdentity) -> Result<()> {
+    Err(exit::error(
+        Failure::Unsupported,
+        "Tart machines run on macOS/arm64 hosts only",
+    ))
+}
+
+/// Wait until the Tart process is gone from the kernel. `false` at the
+/// deadline: the outcome is then unknown and nothing else is released.
+pub(crate) fn wait_for_exit(identity: ProcessIdentity, deadline: Instant) -> Result<bool> {
+    loop {
+        if !identity_alive(identity) {
+            return Ok(true);
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Ok(false);
+        }
+        std::thread::sleep(Duration::from_millis(100).min(remaining));
+    }
+}
+
+/// Run fixed, host-authored argv in the guest through the Tart guest agent
+/// (a vsock channel; no guest network is involved). Output is bounded.
+pub(crate) fn exec_guest(
+    transport: &crate::guest_transport::TartGuestTransport,
+    argv: &[std::ffi::OsString],
+    timeout: Duration,
+) -> Result<crate::guest_transport::ExecOutput> {
+    if argv.is_empty() {
+        bail!("guest command argv must not be empty");
+    }
+    transport.exec(
+        argv,
+        None,
+        crate::guest_transport::ExecLimits {
+            timeout,
+            max_stdin_bytes: 0,
+            max_stdout_bytes: EXEC_OUTPUT_CAP,
+            max_stderr_bytes: EXEC_OUTPUT_CAP,
+        },
+    )
+}
+
+/// One Linux guest sample through the agent: the fixed procfs reader, parsed
+/// by the shared metrics model. Unknown fields stay absent, never zero.
+#[cfg(unix)]
+pub(crate) fn guest_stats(
+    transport: &crate::guest_transport::TartGuestTransport,
+    machine: &str,
+) -> Result<crate::metrics::GuestStats> {
+    let output = exec_guest(
+        transport,
+        &[
+            "/bin/sh".into(),
+            "-c".into(),
+            crate::metrics::SSH_PROCFS_COMMAND.into(),
+        ],
+        PROBE_TIMEOUT,
+    )?;
+    if !output.status.success() {
+        bail!(
+            "guest metrics probe exited with {}",
+            output.status.code().unwrap_or(-1)
+        );
+    }
+    crate::metrics::GuestStats::parse_ssh(&output.stdout, machine)
+}
+
+/// Non-Unix counterpart: no guest agent transport, no metrics — fail closed.
+#[cfg(not(unix))]
+pub(crate) fn guest_stats(
+    _transport: &crate::guest_transport::TartGuestTransport,
+    _machine: &str,
+) -> Result<crate::metrics::GuestStats> {
+    Err(exit::error(
+        Failure::Unsupported,
+        "Tart machines run on macOS/arm64 hosts only",
+    ))
+}
+
+/// The hidden subcommand that runs the isolated-network holder process.
+pub(crate) const HOLDER_SUBCOMMAND: &str = "__net-holder";
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    const LIST_OUT: &str = "Source Name                       Disk  Size  Accessed       State\n\
-local  sandbox-dev                50 GB 32 GB 8 hours ago  running\n\
-OCI    ghcr.io/cirruslabs/macos-tahoe-base:latest   50 GB 33 GB 10 hours ago stopped";
-
+    /// The listing is read as JSON; a localized or truncated answer is an
+    /// error, never a guessed state.
     #[test]
-    fn parse_list_state_parses_rows() {
-        // awk equivalent: NR>1 && $2==n {print $NF}
-        assert_eq!(
-            parse_list_state(LIST_OUT, "sandbox-dev").as_deref(),
-            Some("running")
-        );
-        assert_eq!(
-            parse_list_state(LIST_OUT, "ghcr.io/cirruslabs/macos-tahoe-base:latest").as_deref(),
-            Some("stopped")
-        );
-        assert_eq!(parse_list_state(LIST_OUT, "nope"), None);
-    }
-
-    #[test]
-    fn checked_status_parser_distinguishes_absent_vm_from_malformed_output() {
-        assert_eq!(
-            parse_list_state_checked(LIST_OUT, "sandbox-dev")
-                .unwrap()
-                .as_deref(),
-            Some("running")
-        );
-        assert_eq!(parse_list_state_checked(LIST_OUT, "missing").unwrap(), None);
-        assert!(parse_list_state_checked("", "missing").is_err());
-        assert!(parse_list_state_checked("some unrelated output\n", "missing").is_err());
-        assert!(parse_list_state_checked("Source Name Disk State\nlocal vm\n", "vm").is_err());
+    fn listing_is_json_and_refuses_unreadable_answers() {
+        let rows = parse_list(
+            br#"[
+              {"Source":"local","Name":"veltile-p0123456789abcdef-a","State":"running","Running":true,"Disk":20,"Size":5,"Accessed":"2026-12-19T10:00:00Z"},
+              {"Source":"OCI","Name":"ghcr.io/cirruslabs/ubuntu@sha256:9e9d","State":"stopped","Running":false}
+            ]"#,
+        )
+        .unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].source, "local");
+        assert_eq!(rows[0].state, "running");
+        assert_eq!(rows[1].source, "OCI");
+        assert!(rows[1].name.ends_with("@sha256:9e9d"));
+        assert!(parse_list(b"Source Name\tDisk\tState").is_err());
+        assert!(parse_list(b"[{\"Source\":\"local\"}]").is_err());
     }
 
     #[test]
@@ -489,18 +1012,17 @@ OCI    ghcr.io/cirruslabs/macos-tahoe-base:latest   50 GB 33 GB 10 hours ago sto
             false,
             "macos",
             "no",
-            &[
-                m("/Users/u/Dev/proj", "proj", ""),
-                m("/Users/u/docs", "ref", "ro"),
-            ],
-            Path::new("/sync"),
+            crate::backends::RunMounts {
+                declared: &[m("~/Dev/proj", "proj", ""), m("~/Dev/docs", "ref", "ro")],
+                sync_root: Path::new("/sync"),
+            },
         );
         assert_eq!(
             args,
             vec![
                 "--no-graphics",
-                "--dir=proj:/Users/u/Dev/proj",
-                "--dir=ref:/Users/u/docs:ro"
+                "--dir=proj:~/Dev/proj",
+                "--dir=ref:~/Dev/docs:ro"
             ]
         );
     }
@@ -511,8 +1033,10 @@ OCI    ghcr.io/cirruslabs/macos-tahoe-base:latest   50 GB 33 GB 10 hours ago sto
             true,
             "linux",
             "yes",
-            &[m("/h/x", "x", "ro,force")],
-            Path::new("/sync"),
+            crate::backends::RunMounts {
+                declared: &[m("/h/x", "x", "ro,force")],
+                sync_root: Path::new("/sync"),
+            },
         );
         // force never reaches the args — it is a policy flag, not a tart one
         assert_eq!(args, vec!["--rosetta", "rosetta", "--dir=x:/h/x:ro"]);
@@ -525,8 +1049,10 @@ OCI    ghcr.io/cirruslabs/macos-tahoe-base:latest   50 GB 33 GB 10 hours ago sto
             false,
             "macos",
             "no",
-            &[m("/Users/u/Dev/proj", "proj", "sanitize")],
-            Path::new("/state/sync/sandbox-x"),
+            crate::backends::RunMounts {
+                declared: &[m("~/Dev/proj", "proj", "sanitize")],
+                sync_root: Path::new("/state/sync/sandbox-x"),
+            },
         );
         assert_eq!(
             args,
@@ -539,7 +1065,35 @@ OCI    ghcr.io/cirruslabs/macos-tahoe-base:latest   50 GB 33 GB 10 hours ago sto
         // macos + rosetta=yes must NOT produce the tart --rosetta flag
         // (create warns about the mismatch and only stores ROSETTA=yes for
         // linux guests — this unit pins the backend side of that contract)
-        let args = TartBackend.build_run_args(true, "macos", "yes", &[], Path::new("/sync"));
+        let args = TartBackend.build_run_args(
+            true,
+            "macos",
+            "yes",
+            crate::backends::RunMounts {
+                declared: &[],
+                sync_root: Path::new("/sync"),
+            },
+        );
         assert!(args.is_empty(), "{args:?}");
+    }
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn recorded_tart_names_are_bound_to_owner_and_machine() {
+    let owner = "p0123456789abcdef";
+    assert_eq!(
+        project_vm_name(owner, "web").unwrap(),
+        "veltile-p0123456789abcdef-web"
+    );
+    for prefix in ["veltile", "bewray"] {
+        let recorded = format!("{prefix}-{owner}-web");
+        assert!(matches_recorded_name(owner, "web", &recorded));
+        assert!(!matches_recorded_name(owner, "db", &recorded));
+        assert!(!matches_recorded_name(
+            "p1123456789abcdef",
+            "web",
+            &recorded
+        ));
     }
 }

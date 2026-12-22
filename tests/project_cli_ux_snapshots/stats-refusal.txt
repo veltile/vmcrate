@@ -1,0 +1,11 @@
+exit: 1
+stdout:
+{
+  "error": {
+    "exit_code": 1,
+    "kind": "invalid",
+    "message": "ghost: machine is not admitted in this project"
+  },
+  "schema": "veltile.dev/error/v1"
+}
+stderr:

@@ -15,6 +15,8 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+#[cfg(target_os = "macos")]
+pub(crate) mod macos_acl;
 #[cfg(unix)]
 mod unix;
 #[cfg(any(not(unix), test))]

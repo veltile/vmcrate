@@ -1,0 +1,20 @@
+exit: 0
+stdout:
+{
+  "fingerprint": "c15cca2deea9e70da01ad47e2534b90c01765702f54c9b1b299122f3dd6ccc7e",
+  "machines": [
+    {
+      "action": "create",
+      "machine_id": "builder",
+      "profile": "macos/arm64 micro/micro",
+      "runtime_evidence": false
+    }
+  ],
+  "profiles": [
+    "macos/arm64 micro/micro"
+  ],
+  "project": "<MANIFEST>",
+  "schema": "veltile.dev/plan/v1",
+  "static": true
+}
+stderr:

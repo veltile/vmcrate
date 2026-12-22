@@ -252,3 +252,276 @@ fn command_output_keeps_only_last_two_hundred_lines() {
     assert_eq!(tail.first().unwrap(), "50");
     assert_eq!(tail.last().unwrap(), "249");
 }
+
+/// The fake-shaped stats document `tests/common/mod.rs`'s vmicro answers
+/// (status ok, the sample values), rendered compactly for the bottom line.
+#[test]
+fn guest_metrics_summary_renders_the_fake_shaped_document_compactly() {
+    let document = serde_json::json!({
+        "status": "ok",
+        "sample": {
+            "cpu_total_ticks": 10,
+            "cpu_busy_ticks": 4,
+            "uptime_ms": 1000,
+            "mem_total_bytes": 2048,
+            "mem_available_bytes": null
+        }
+    });
+    assert_eq!(
+        vmcrate::commands::tui::guest_metrics_summary(&document).as_deref(),
+        Some("cpu 4/10 ticks | up 1.000s | mem 2048B")
+    );
+    assert_eq!(
+        vmcrate::commands::tui::guest_metrics_summary(
+            &serde_json::json!({"status": "unreachable", "sample": null})
+        ),
+        None
+    );
+}
+
+/// The dashboard's metrics lane against the fake vmicro: a verified,
+/// running machine yields the fake's sample; a failure knob yields
+/// `unreachable`; anything that is not the exact verified run yields the
+/// typed reason without a provider call. The fetch runs in-process (the
+/// same function the lane thread runs); the fake provider is a per-test
+/// script whose paths are baked in, mirroring the stats knobs of
+/// `tests/common/mod.rs` without touching process environment.
+#[cfg(unix)]
+mod project_metrics_lane {
+    use sha2::Digest as _;
+    use std::{
+        fs,
+        os::unix::fs::PermissionsExt,
+        path::PathBuf,
+        time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    };
+    use vmcrate::commands::tui::{GuestMetricsRun, guest_metrics_summary, project_guest_metrics};
+    use vmcrate::config::Config;
+    use vmcrate::ctx::Ctx;
+    use vmcrate::state::State;
+    use vmcrate::{api::BackendKind, i18n::Locale};
+
+    struct Env {
+        root: PathBuf,
+        ctx: Ctx,
+        manifest: PathBuf,
+        machine: String,
+        generation: String,
+        attempt: String,
+        calls: PathBuf,
+    }
+
+    impl Drop for Env {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.root);
+        }
+    }
+
+    impl Env {
+        /// One admitted micro machine `demo` in phase `phase`, a registry
+        /// the test writes directly, and a fake vmicro whose answers are
+        /// baked paths; `stats_status` is the optional document status the
+        /// fake answers instead of the ok sample (the FAKE_MICRO_STATS_STATUS
+        /// knob of the shared fake).
+        fn new(tag: &str, phase: &str, stats_status: Option<&str>) -> Self {
+            static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+            let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let root = std::env::temp_dir().join(format!(
+                "bw-tui-metrics-{}-{}-{tag}-{n}",
+                std::process::id(),
+                SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos(),
+            ));
+            fs::create_dir_all(&root).unwrap();
+            let machine = "demo".to_owned();
+            let generation = "abababababababababababababababab".to_owned();
+            let attempt = "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd".to_owned();
+
+            let manifest = root.join("veltile.yaml");
+            fs::write(
+                &manifest,
+                "apiVersion: veltile.dev/v1alpha1\nkind: Project\nmachines:\n  - name: demo\n    mode: micro\n    driver: micro\n    image: ./image\n    imageDigest: sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n",
+            )
+            .unwrap();
+            let owner = format!(
+                "p{:x}",
+                sha2::Sha256::digest(
+                    manifest
+                        .canonicalize()
+                        .unwrap()
+                        .as_os_str()
+                        .as_encoded_bytes()
+                )
+            );
+
+            let state = root.join("state");
+            let scope = state.join("p").join(&owner[..25]);
+            fs::create_dir_all(&scope).unwrap();
+            let registry = serde_json::json!({"owner": owner, "machines": {"demo": {
+                "phase": phase, "generation": generation, "attempt_id": attempt,
+                "desired": {"image": "fixture", "digest": "fixture", "cpu": 1, "memory": 384, "exec": false}
+            }}});
+            fs::write(scope.join("project.json"), registry.to_string()).unwrap();
+
+            // The fake vmicro: status answers the exact baked binding,
+            // stats answers the ok sample or the knob status. Every argv
+            // lands in the calls log the assertions read.
+            let fake = root.join("fake");
+            fs::create_dir_all(&fake).unwrap();
+            let micro = fake.join("vmicro");
+            fs::write(
+                &micro,
+                format!(
+                    r#"#!/bin/sh
+FAKE="{fake_dir}"
+LOG="$FAKE/vmicro-calls.log"
+printf '%s\n' "$*" >> "$LOG"
+cmd="$1"; shift
+name="$2"
+case "$cmd" in
+  status)
+    [ -f "$FAKE/state.demo" ] || {{ printf '{{"schema_version":2,"image":null,"name":"%s","pid":null,"state":"absent"}}\n' "$name"; exit 129; }}
+    printf '{{"schema_version":2,"image":null,"name":"%s","pid":4242,"state":"%s","generation":"{generation}","attempt_id":"{attempt}","owner_run_id":"{owner}","agent":{{"peer":"v2","exec2":true,"flush":true,"shutdown":true}}}}\n' "$name" "$(cat "$FAKE/state.demo")"
+    exit 0 ;;
+  stats)
+    if [ -f "$FAKE/stats-status" ]; then
+      printf '{{"schema_version":1,"name":"%s","source":"guest","status":"%s","sample":null}}\n' "$name" "$(cat "$FAKE/stats-status")"
+      exit 0
+    fi
+    printf '{{"schema_version":1,"name":"%s","source":"guest","status":"ok","sample":{{"cpu_total_ticks":10,"cpu_busy_ticks":4,"uptime_ms":1000,"mem_total_bytes":2048,"mem_available_bytes":null}}}}\n' "$name"
+    exit 0 ;;
+esac
+echo "fake vmicro: unknown verb: $cmd" >&2
+exit 2
+"#,
+                    fake_dir = fake.display(),
+                    generation = generation,
+                    attempt = attempt,
+                    owner = owner,
+                ),
+            )
+            .unwrap();
+            fs::set_permissions(&micro, fs::Permissions::from_mode(0o755)).unwrap();
+            if let Some(status) = stats_status {
+                fs::write(fake.join("stats-status"), status).unwrap();
+            }
+
+            let cfg = Config {
+                tart_bin: "tart".to_owned(),
+                micro_bin: micro.to_string_lossy().into_owned(),
+                hyperv_powershell: String::new(),
+                hyperv_vmconnect: String::new(),
+                backend: BackendKind::Micro,
+                locale: Locale::En,
+                default_cpu: "1".to_owned(),
+                default_memory_mb: "512".to_owned(),
+                state_dir: state.clone(),
+            };
+            Self {
+                ctx: Ctx {
+                    cfg,
+                    state: State::new(state),
+                },
+                manifest,
+                machine,
+                generation,
+                attempt,
+                calls: fake.join("vmicro-calls.log"),
+                root,
+            }
+        }
+
+        fn calls(&self) -> String {
+            fs::read_to_string(&self.calls).unwrap_or_default()
+        }
+
+        fn fetch(&self) -> Result<serde_json::Value, String> {
+            project_guest_metrics(
+                &self.ctx,
+                &self.manifest,
+                GuestMetricsRun {
+                    machine: &self.machine,
+                    generation: &self.generation,
+                    attempt_id: &self.attempt,
+                },
+                Instant::now() + Duration::from_secs(4),
+            )
+        }
+    }
+
+    #[test]
+    fn a_verified_running_machine_yields_the_fake_sample() {
+        let env = Env::new("verified", "ready", None);
+        fs::write(env.root.join("fake/state.demo"), "running").unwrap();
+        let document = env.fetch().unwrap();
+        assert_eq!(document["status"], "ok");
+        assert_eq!(document["sample"]["cpu_total_ticks"], 10);
+        assert_eq!(document["sample"]["cpu_busy_ticks"], 4);
+        assert_eq!(document["sample"]["uptime_ms"], 1000);
+        assert_eq!(document["sample"]["mem_total_bytes"], 2048);
+        // The same document the bottom line renders compactly.
+        assert_eq!(
+            guest_metrics_summary(&document).as_deref(),
+            Some("cpu 4/10 ticks | up 1.000s | mem 2048B")
+        );
+        // The provider call is the same one `project stats` makes: one
+        // observation, one stats fetch — nothing else.
+        assert_eq!(
+            env.calls(),
+            format!(
+                "status --name demo --read-only\nstats --name demo --owner p{:x} --attempt {}\n",
+                sha2::Sha256::digest(
+                    env.manifest
+                        .canonicalize()
+                        .unwrap()
+                        .as_os_str()
+                        .as_encoded_bytes()
+                ),
+                env.attempt
+            )
+        );
+    }
+
+    /// The failure knob: the provider answers a non-ok document, so the
+    /// lane reports the typed `unreachable` instead of a sample.
+    #[test]
+    fn the_failure_knob_yields_unreachable() {
+        let env = Env::new("knob", "ready", Some("unreachable"));
+        fs::write(env.root.join("fake/state.demo"), "running").unwrap();
+        assert_eq!(env.fetch().unwrap_err(), "unreachable");
+        assert!(env.calls().contains("stats --name demo"), "{}", env.calls());
+    }
+
+    /// A request that is not the exact verified run refuses on the render
+    /// path's own reason, before any provider call.
+    #[test]
+    fn a_not_verified_run_yields_the_typed_reason_without_a_provider_call() {
+        let env = Env::new("unverified", "ready", None);
+        fs::write(env.root.join("fake/state.demo"), "running").unwrap();
+        let error = project_guest_metrics(
+            &env.ctx,
+            &env.manifest,
+            GuestMetricsRun {
+                machine: &env.machine,
+                generation: "ffff",
+                attempt_id: &env.attempt,
+            },
+            Instant::now() + Duration::from_secs(4),
+        )
+        .unwrap_err();
+        assert_eq!(error, "exact current run is not verified");
+        assert_eq!(env.calls(), "", "no provider call may happen");
+    }
+
+    /// A machine that is not recorded Ready is `not ready` without any
+    /// provider call: the phase gate is checked before the guest channel.
+    #[test]
+    fn a_not_ready_machine_yields_the_typed_reason_without_a_provider_call() {
+        let env = Env::new("notready", "stopped", None);
+        fs::write(env.root.join("fake/state.demo"), "running").unwrap();
+        assert_eq!(env.fetch().unwrap_err(), "not ready");
+        assert_eq!(env.calls(), "", "no provider call may happen");
+    }
+}

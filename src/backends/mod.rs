@@ -17,8 +17,9 @@ use std::{fs, io::Read};
 
 pub(crate) mod hyperv;
 pub(crate) mod micro;
+mod roster_table;
 pub(crate) mod tart;
-pub(crate) mod vetu;
+pub(crate) mod utm;
 
 /// Which hypervisor backend drives the VMs (the `BACKEND` config key).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -30,13 +31,10 @@ pub enum BackendKind {
     Avf,
     /// QEMU — reserved for a cross-platform backend.
     Qemu,
-    /// Vetu (Linux host, Linux guests, Cloud Hypervisor).
-    Vetu,
     /// Microsoft Hyper-V (Windows hosts, Windows/Linux guests). The adapter
     /// (`hyperv.rs`) drives the PowerShell surface (`Get-VM`/`Start-VM`/
-    /// `vmconnect`); the Windows-only host gate
-    /// (`api::backend_host_supported_for_kind`) refuses every other host, and
-    /// off-Windows the adapter itself fails closed per operation.
+    /// `vmconnect`); off-Windows the adapter itself fails closed per
+    /// operation.
     HyperV,
     /// MicroVM runtime via the pinned external `vmicro` binary (ADR-0001
     /// external-pinned-binary house pattern; M1.3). The adapter
@@ -56,10 +54,9 @@ impl BackendKind {
             "tart" => Some(Self::Tart),
             "avf" | "apple" => Some(Self::Avf),
             "qemu" => Some(Self::Qemu),
-            "vetu" => Some(Self::Vetu),
             // Both spellings parse; the canonical one is `hyperv`. Parsing
-            // succeeds and the Windows-only host gate + adapter admission
-            // fail closed later, on the wrong host.
+            // succeeds and the adapter admission fails closed later, on the
+            // wrong host.
             "hyperv" | "hyper-v" => Some(Self::HyperV),
             // M1.3: the vmicro adapter landed. The removed microVM names
             // (`microvm`, `micro-vm`, …) stay in the removal mapping below —
@@ -75,7 +72,6 @@ impl BackendKind {
             Self::Tart => "tart",
             Self::Avf => "avf",
             Self::Qemu => "qemu",
-            Self::Vetu => "vetu",
             Self::HyperV => "hyperv",
             Self::Micro => "micro",
         }
@@ -91,7 +87,7 @@ impl BackendKind {
         match value {
             "openvmm" | "microvm" | "micro-vm" | "microsandbox" => Some(format!(
                 "backend '{value}' was removed; the microVM runtime moved to the vmicro \
-                 project (see docs/plan/micro-runner-backlog.md)"
+                 project; see docs/support-matrix.md for available profiles"
             )),
             _ => None,
         }
@@ -102,12 +98,11 @@ impl BackendKind {
 /// one explicitly.
 pub fn default_backend() -> BackendKind {
     match crate::platform::detect_host() {
-        crate::platform::HostOs::Linux => BackendKind::Vetu,
         crate::platform::HostOs::Macos => BackendKind::Tart,
-        // No backend is supported on Windows or other hosts yet. The legacy
-        // Tart default keeps this function total; the host-capability gate
-        // (`api::backend_host_supported_for_kind`) rejects it with a clear
-        // message before any VM mutation.
+        // No backend is released for Linux or Windows hosts in this candidate
+        // (`vetu` was removed; no Linux full-VM driver exists). The legacy
+        // Tart default keeps this function total; the adapters fail closed
+        // per operation on hosts they cannot run on.
         _ => BackendKind::Tart,
     }
 }
@@ -119,21 +114,17 @@ pub(crate) fn select(kind: BackendKind) -> Result<&'static dyn Backend> {
     match kind {
         BackendKind::Tart => Ok(&tart::TART),
         BackendKind::Avf => bail!(
-            "backend 'avf' (Apple Virtualization.framework) is not supported yet — available backends: tart, vetu, hyperv, micro"
+            "backend 'avf' (Apple Virtualization.framework) is not supported yet — available backends: tart, hyperv, micro"
         ),
-        BackendKind::Qemu => bail!(
-            "backend 'qemu' is not supported yet — available backends: tart, vetu, hyperv, micro"
-        ),
-        BackendKind::Vetu => Ok(&vetu::VETU),
-        // A2.2: the Hyper-V adapter landed. Admission is layered: the
-        // Windows-only host gate (`api::backend_host_supported_for_kind`)
-        // refuses every other host first, and off-Windows the adapter itself
+        BackendKind::Qemu => {
+            bail!("backend 'qemu' is not supported yet — available backends: tart, hyperv, micro")
+        }
+        // A2.2: the Hyper-V adapter landed. Off-Windows the adapter itself
         // fails closed per operation (the `hyperv::other_impl` stub); on
         // Windows the adapter's `require` probes the Hyper-V feature and the
         // `Get-VM` cmdlet before anything else may run.
         BackendKind::HyperV => Ok(&hyperv::HYPERV),
-        // M1.3: the vmicro adapter landed. Admission is layered like
-        // Hyper-V's, minus the host gate: vmicro is cross-platform, so
+        // M1.3: the vmicro adapter landed. vmicro is cross-platform, so
         // `select` returns the adapter on every host and the adapter's
         // `require` probe (the pinned binary's presence, `MICRO_BIN` /
         // `VMCRATE_MICRO_BIN`) decides availability per host.
@@ -141,8 +132,19 @@ pub(crate) fn select(kind: BackendKind) -> Result<&'static dyn Backend> {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct RunMounts<'a> {
+    pub declared: &'a [crate::state::Mount],
+    pub sync_root: &'a Path,
+}
+
 /// The operations every hypervisor backend must provide. All methods take the
 /// configuration: backends are stateless, settings live in `Config`.
+///
+/// The trait keeps its full method surface: the adapters (tart/micro are
+/// lead-owned in this branch) implement every method, and several are
+/// legacy-only until the lead's provider rewrite lands — hence the allowance.
+#[allow(dead_code)]
 pub(crate) trait Backend {
     /// The kind tag (the thin interop surface, like hal's `BackendKind`).
     fn kind(&self) -> BackendKind;
@@ -226,8 +228,7 @@ pub(crate) trait Backend {
         gui: bool,
         os: &str,
         rosetta: &str,
-        mounts: &[crate::state::Mount],
-        vm_sync_root: &Path,
+        mounts: RunMounts<'_>,
     ) -> Vec<String>;
 
     /// The human-readable command line about to be started (`up` echoes it),
@@ -240,6 +241,27 @@ const BOUNDED_OUTPUT_LIMIT: u64 = 4 * 1024 * 1024;
 pub(crate) const QUERY_TIMEOUT: Duration = Duration::from_secs(30);
 /// Deadline for one bounded backend mutation.
 pub(crate) const MUTATE_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// Deadline elapsed while running the child process.
+#[derive(Debug)]
+pub(crate) struct BackendQueryTimeout(String);
+
+impl std::fmt::Display for BackendQueryTimeout {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for BackendQueryTimeout {}
+
+impl BackendQueryTimeout {
+    fn elapsed(operation: &str, timeout: Option<Duration>) -> Self {
+        Self(match timeout {
+            Some(timeout) => format!("{operation} timed out after {}s", timeout.as_secs()),
+            None => format!("{operation} timed out (deadline elapsed)"),
+        })
+    }
+}
 
 /// Run a backend query/stop command with a hard deadline and bounded captured
 /// stdout. Output goes to a private temporary file, so a full pipe cannot
@@ -262,9 +284,23 @@ pub(crate) fn run_bounded_input(
     let deadline = Instant::now()
         .checked_add(timeout)
         .ok_or_else(|| anyhow::anyhow!("{operation} timeout is out of range"))?;
+    run_bounded_with_deadline(command, deadline, operation, input, Some(timeout))
+}
+
+fn run_bounded_with_deadline(
+    command: &mut Command,
+    deadline: Instant,
+    operation: &str,
+    input: Option<&[u8]>,
+    timeout: Option<Duration>,
+) -> Result<Output> {
+    let timeout_error = || BackendQueryTimeout::elapsed(operation, timeout);
+    if Instant::now() >= deadline {
+        return Err(timeout_error().into());
+    }
     let (stdout_path, stdout_file) = temp_output("stdout", operation)?;
-    let (stderr_path, stderr_file) = temp_output("stderr", operation)?;
     let _stdout_guard = TempOutput(stdout_path.clone());
+    let (stderr_path, stderr_file) = temp_output("stderr", operation)?;
     let _stderr_guard = TempOutput(stderr_path.clone());
     command
         .stdout(Stdio::from(stdout_file))
@@ -278,6 +314,10 @@ pub(crate) fn run_bounded_input(
     {
         use std::os::unix::process::CommandExt;
         command.process_group(0);
+    }
+    // Preparing the command and capture files did not start a fresh clock.
+    if Instant::now() >= deadline {
+        return Err(timeout_error().into());
     }
     let mut child = command
         .spawn()
@@ -322,19 +362,24 @@ pub(crate) fn run_bounded_input(
         };
         if let Some(status) = child_status {
             if Instant::now() >= deadline {
-                bail!("{operation} timed out after {}s", timeout.as_secs());
+                return Err(timeout_error().into());
             }
-            return Ok(Output {
+            let result = Output {
                 status,
                 stdout: read_bounded_output(&stdout_path, operation)?,
                 stderr: read_bounded_output(&stderr_path, operation)?,
-            });
+            };
+            if Instant::now() >= deadline {
+                return Err(timeout_error().into());
+            }
+            return Ok(result);
         }
-        if Instant::now() >= deadline {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
             terminate_group(&mut child);
-            bail!("{operation} timed out after {}s", timeout.as_secs());
+            return Err(timeout_error().into());
         }
-        thread::sleep(Duration::from_millis(10));
+        thread::sleep(Duration::from_millis(10).min(remaining));
     }
 }
 
@@ -408,7 +453,11 @@ fn terminate_group(child: &mut std::process::Child) {
     let _ = child.wait();
 }
 
-/// Display mode of a running instance.
+/// Display mode of a running instance. Produced by the adapters'
+/// `run_mode_from_ps` implementations; its only legacy consumer (the
+/// `run`/`up` plan path) was removed with the rc surface, so the enum is
+/// temporarily write-only — kept because the Backend trait carries it.
+#[allow(dead_code)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RunMode {
     /// Start the VM with its graphical console attached.
@@ -427,14 +476,15 @@ mod tests {
         assert_eq!(BackendKind::parse("avf"), Some(BackendKind::Avf));
         assert_eq!(BackendKind::parse("apple"), Some(BackendKind::Avf));
         assert_eq!(BackendKind::parse("qemu"), Some(BackendKind::Qemu));
-        // vetu is a supported Linux-host backend
-        assert_eq!(BackendKind::parse("vetu"), Some(BackendKind::Vetu));
+        // the vetu adapter was removed with the legacy surface: the name no
+        // longer parses, so a `driver: vetu` manifest value is rejected as an
+        // unknown driver by the existing project validation
+        assert_eq!(BackendKind::parse("vetu"), None);
         // micro is the vmicro adapter kind (M1.3)
         assert_eq!(BackendKind::parse("micro"), Some(BackendKind::Micro));
         assert_eq!(BackendKind::parse("virtualbox"), None);
         assert_eq!(BackendKind::default(), BackendKind::Tart);
         assert_eq!(BackendKind::Avf.as_conf(), "avf");
-        assert_eq!(BackendKind::Vetu.as_conf(), "vetu");
         assert_eq!(BackendKind::Micro.as_conf(), "micro");
         assert_eq!(
             BackendKind::parse(BackendKind::Micro.as_conf()),
@@ -451,8 +501,6 @@ mod tests {
         let err = select(BackendKind::Qemu).err().unwrap().to_string();
         assert!(err.contains("not supported yet"), "{err}");
         assert_eq!(select(BackendKind::Tart).unwrap().kind(), BackendKind::Tart);
-        // vetu is implemented now: select succeeds and returns the vetu kind
-        assert_eq!(select(BackendKind::Vetu).unwrap().kind(), BackendKind::Vetu);
     }
 
     /// The Hyper-V kind parses both conf spellings and round-trips its
@@ -500,9 +548,10 @@ mod tests {
                 "{err}"
             );
             assert!(err.contains("vmicro project"), "{err}");
-            assert!(err.contains("micro-runner-backlog.md"), "{err}");
+            assert!(err.contains("docs/support-matrix.md"), "{err}");
         }
         // live and reserved spellings stay outside the removal mapping
+        // (removed `vetu` is simply unknown, not part of the R0.4c removal set)
         assert_eq!(BackendKind::removed_backend_error("tart"), None);
         assert_eq!(BackendKind::removed_backend_error("vetu"), None);
         assert_eq!(BackendKind::removed_backend_error("hyperv"), None);

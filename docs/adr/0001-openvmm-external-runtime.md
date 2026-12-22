@@ -1,11 +1,14 @@
 # ADR 0001: External OpenVMM runtime, gated migration
 
+Status: historical — the surface this ADR describes was removed in the release candidate (see [ADR-0015](0015-release-candidate-surface.md)).
+
 > **Superseded historical decision.** OpenVMM has been removed from vmcrate.
 > MicroVM runtime now belongs to the separate `vmicro` repository, consumed as
-> a pinned binary. Full-VM tracks are Tart (macOS), vetu (Linux), and Hyper-V
-> (Windows). The proposal below records prior research only.
+> a pinned binary (ADR-0006). The release candidate has one full-VM track,
+> Tart on macOS; `vetu` was removed and Hyper-V is not a project driver
+> (ADR-0015). The proposal below records prior research only.
 
-Status: OpenVMM evaluation only. ADR 0002 supersedes the engine-replacement framing with an additive OpenVMM backend and multiple configurations. User canceled Tart deletion; Tart must remain an active backend.
+Status at the time: OpenVMM evaluation only. ADR 0002 supersedes the engine-replacement framing with an additive OpenVMM backend and multiple configurations. User canceled Tart deletion; Tart must remain an active backend.
 
 ## Context
 
@@ -33,4 +36,4 @@ Alternatives considered: NVX may offer reusable microVM components but currently
 
 ## Verification
 
-See `../migration/archive-openvmm/validation.md`, `poc-report.md`, `platform-support.md`, and `threat-model.md`. The additive backend Definition of Done remains open until boot, guest execution, full VM UEFI/disk support, profile checks, platform validation and real benchmarks are evidenced.
+Historical evidence from the superseded evaluation is preserved in the ARM64 prerelease source snapshot: [validation](https://github.com/veltile/vmcrate/blob/c2a073fda4d586a9a3090b54a22adfea9e98a8f2/docs/migration/archive-openvmm/validation.md), [proof of concept](https://github.com/veltile/vmcrate/blob/c2a073fda4d586a9a3090b54a22adfea9e98a8f2/docs/migration/archive-openvmm/poc-report.md), [platform support](https://github.com/veltile/vmcrate/blob/c2a073fda4d586a9a3090b54a22adfea9e98a8f2/docs/migration/archive-openvmm/platform-support.md), and [threat model](https://github.com/veltile/vmcrate/blob/c2a073fda4d586a9a3090b54a22adfea9e98a8f2/docs/migration/archive-openvmm/threat-model.md). These documents are not current support guidance.

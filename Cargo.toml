@@ -1,9 +1,9 @@
 [package]
 name = "vmcrate"
-version = "0.1.0-beta.2"
+version = "0.2.0-rc.1"
 edition = "2024"
-description = "vmcrate — a VM sandbox manager for safe AI agent work"
-repository = "https://github.com/bewray/vmcrate"
+description = "vmcrate — declarative VM projects for safe AI agent work"
+repository = "https://github.com/veltile/vmcrate"
 license = "MIT OR Apache-2.0"
 
 [lints]
@@ -13,18 +13,14 @@ workspace = true
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
 crossterm = "0.29"
-globset = "0.4"
 jiff = "0.2"
 sha2 = "0.10"
-toml = "0.9"
 yaml-rust2 = "0.10"
 tracing = "0.1"
 tracing-appender = "0.2"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-walkdir = "2"
 serde_json = "=1.0.157"
 serde = { version = "=1.0.230", features = ["derive"] }
-base64 = "=0.22.1"
 
 [workspace]
 
@@ -32,11 +28,19 @@ base64 = "=0.22.1"
 non_ascii_idents = "deny"
 unused_qualifications = "warn"
 missing_docs = "warn"
+# System call and FFI code is necessary; still require explicit unsafe blocks.
+unsafe_op_in_unsafe_fn = "deny"
 
 [workspace.lints.clippy]
-dbg_macro = "warn"
-todo = "warn"
-unimplemented = "warn"
+all = { level = "warn", priority = -1 }
+dbg_macro = "deny"
+todo = "deny"
+unimplemented = "deny"
+# Migration lints run separately in scripts/check.sh --strict.
+# Do not suppress them globally or change runtime semantics to clear style debt.
+
+[dev-dependencies]
+walkdir = "2"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

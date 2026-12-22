@@ -1,22 +1,24 @@
 # vmcrate wiki
 
-This repository wiki is organized around user tasks and implementation facts.
-Keep command examples executable against the current CLI. When describing a backend capability, distinguish the host platform from guest OS support.
+User and operator documentation for the released surface: declarative VM
+projects driven by `vmcrate project …` over a `veltile.dev/v1alpha1` / `kind: Project`
+manifest.
 
-## Pages
+| Page | Contents |
+|---|---|
+| [Getting started](getting-started.md) | Requirements, install, first project, where state lives. |
+| [CLI reference](cli.md) | Every action, flag, default and output form. |
+| [Project manifest](project-manifest.md) | How to write `veltile.yaml`: fields, policy, limits, refusals. |
+| [Troubleshooting](troubleshooting.md) | Exit-code triage and the common failure messages. |
 
-- [Overview and platform matrix](overview.md)
-- [Install and first sandbox](getting-started.md)
-- [CLI reference](cli.md)
-- [Mounts and data safety](mounts-and-security.md)
-- [Secrets and OAuth](secrets-and-oauth.md)
-- [Multi-VM projects](compose.md)
-- [Sandboxfile images](sandboxfile.md)
-- [Networking between guests](networking.md)
-- [Configuration and troubleshooting](configuration-and-troubleshooting.md)
-- [Testing and user-case coverage](testing.md)
-- [Architecture and backends](architecture.md)
+Primary documents outside the wiki:
 
-## Evidence policy
+- [README](../README.md) — overview, quickstarts, safety model ([Russian](../README.ru.md)).
+- [Support matrix](../docs/support-matrix.md) — claimed profiles and their evidence.
+- [E2E recipe](../docs/e2e.md) — how a verifier performs and records a live run.
+- [Project schema](../docs/project-schema.md) — the field-level manifest reference.
+- [Documentation index](../docs/README.md) — everything else, current only.
 
-Treat `src/cli.rs`, `src/commands/`, `src/api.rs`, `src/backends/`, and tests as the source of truth. `USER_CASES.md` records end-user workflows and dates for live verification. A mocked test is not evidence of a real hypervisor run. Mark platform-specific checks and known unverified paths explicitly.
+This wiki describes the released surface only. Pages about the removed imperative VM
+manager (compose files, Sandboxfile, secrets/OAuth, mounts, networking, agent
+sandboxes) were deleted; Git keeps their history.

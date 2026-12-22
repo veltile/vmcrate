@@ -1,7 +1,6 @@
-//! Shared integration-test harness: the fake `tart`/`rsync`/`ssh`/`expect`/`scp`
-//! shims plus the isolated per-test environment. Both test binaries
-//! (`cli`, `security`) include this module; items unused by one binary are
-//! allowed to sit idle, hence the dead_code allowance.
+//! Shared integration-test harness: the fake `tart` and `vmicro` shims plus
+//! the isolated per-test environment. The test binaries that include this
+//! module use different subsets, hence the dead_code allowance.
 
 #![allow(dead_code)]
 
@@ -15,155 +14,146 @@ pub static COUNTER: AtomicU32 = AtomicU32::new(0);
 
 pub struct Env {
     pub tmp: PathBuf,
+    /// The fake tart binary (VMCRATE_TART_BIN points here).
     pub shim: PathBuf,
-    /// The fake vetu binary (BACKEND=vetu tests point VMCRATE_VETU_BIN here).
-    pub vetu_shim: PathBuf,
-    /// The fake vmicro binary (BACKEND=micro tests point VMCRATE_MICRO_BIN
-    /// here).
+    /// The fake vmicro binary (VMCRATE_MICRO_BIN points here).
     pub micro_shim: PathBuf,
-    /// The fake powershell.exe (BACKEND=hyperv tests point
-    /// VMCRATE_HYPERV_POWERSHELL here).
-    pub powershell_shim: PathBuf,
     /// A unique VM name per test — parallel tests must not see each other's
     /// processes in ps (vm_run_mode matches by name).
     pub vm: String,
 }
 
-/// The fake curl: logs argv (never receives secrets on it — vmcrate sends the
-/// OAuth body via stdin, which lands in curl.body), honors FAKE_CURL_EXIT and
-/// answers with FAKE_CURL_BODY.
-const CURL: &str = r#"#!/bin/bash
-FAKE="${VMCRATE_FAKE_DIR:?}"
-printf 'curl %s\n' "$*" >> "$FAKE/curl.log"
-cat > "$FAKE/curl.body" 2>/dev/null
-[ -n "${FAKE_CURL_EXIT:-}" ] && { echo "fake curl failure" >&2; exit "$FAKE_CURL_EXIT"; }
-body='{"access_token":"TEST_ACCESS","refresh_token":"TEST_REFRESH","expires_in":3600,"scope":"repo"}'
-[ -n "${FAKE_CURL_BODY:-}" ] && body="$FAKE_CURL_BODY"
-printf '%s' "$body"
+/// The fake `tart`: the 2.42 CLI surface the project driver relies on. Every
+/// argv is logged into calls.log; the registry lives in files —
+/// `$FAKE/images` (cached OCI references, what `clone` accepts), `$FAKE/names`
+/// (one local VM per line) and `$FAKE/state.<name>` (`running`; absent means
+/// `stopped`). `tart run` is the VM: it blocks until the guest "powers off"
+/// (the agent's power-off command touches `$FAKE/poweroff.<name>`) or the
+/// process is cut, so callers observe a real kernel identity that appears and
+/// disappears. The holder starts `tart run` with a cleared environment, so
+/// the directory is derived from this script's own path. `$FAKE/run-refuses`
+/// makes `run` exit at once (a VM that fails to start); `$FAKE/run-crashes`
+/// is a hung VM whose process dies two seconds in while its agent never
+/// answers; `$FAKE/procfs` is the guest's `/proc` sample the metrics probe
+/// answers.
+const SHIM: &str = r#"#!/bin/bash
+FAKE="$(cd "$(dirname "$0")" && pwd -P)"
+LOG="$FAKE/calls.log"
+names="$FAKE/names"
+log() { printf '%s\n' "$*" >> "$LOG"; }
+log "$*"
+listed() { [ -f "$names" ] && grep -Fxq -- "$1" "$names"; }
+cached() { [ -f "$FAKE/images" ] && grep -Fxq -- "$1" "$FAKE/images"; }
+state_of() { if [ -f "$FAKE/state.$1" ]; then cat "$FAKE/state.$1"; else echo stopped; fi; }
+cmd="${1:-}"; shift 2>/dev/null
+printf '%s|%s|%s|%s|%s\n' "$cmd" "${TART_HOME:-}" "${VELTILE_TEST_UNTRUSTED:-}" "${TART_NO_AUTO_PRUNE:-}" "${TART_CLONE_PRUNE_LIMIT:-}" >> "$FAKE/tart-env.log"
+case "$cmd" in
+  --version|-v)
+    version=2.42.0
+    if [ -f "$FAKE/reported-version" ]; then version=$(cat "$FAKE/reported-version"); fi
+    echo "tart $version"
+    exit 0
+    ;;
+  list)
+    if [ "${1:-}" = "--quiet" ]; then [ -f "$names" ] && cat "$names"; exit 0; fi
+    if [ "$*" != "--format json" ]; then echo "fake tart: only --format json and --quiet are listed" >&2; exit 2; fi
+    if [ -f "$FAKE/list-delay-seconds" ]; then sleep "$(cat "$FAKE/list-delay-seconds")"; fi
+    rows=""
+    if [ -f "$FAKE/images" ]; then
+      while IFS= read -r image; do
+        [ -n "$image" ] || continue
+        rows+="{\"Source\":\"OCI\",\"Name\":\"$image\",\"State\":\"stopped\",\"Running\":false},"
+      done < "$FAKE/images"
+    fi
+    if [ -f "$names" ]; then
+      while IFS= read -r n; do
+        [ -n "$n" ] || continue
+        state=$(state_of "$n"); running=false; [ "$state" = running ] && running=true
+        rows+="{\"Source\":\"local\",\"Name\":\"$n\",\"State\":\"$state\",\"Running\":$running,\"Disk\":20,\"Size\":10,\"Accessed\":\"2026-12-19T10:00:00Z\"},"
+      done < "$names"
+    fi
+    printf '[%s]\n' "${rows%,}"
+    exit 0 ;;
+  clone)
+    image="$1"; name="$2"
+    cached "$image" || { echo "fake tart: cannot clone $image: not in the local cache" >&2; exit 1; }
+    if listed "$name"; then echo "fake tart: VM $name already exists" >&2; exit 1; fi
+    echo "$name" >> "$names"; rm -f "$FAKE/state.$name"; exit 0 ;;
+  set)
+    name="$1"; shift
+    listed "$name" || { echo "fake tart: VM $name not found" >&2; exit 1; }
+    for a in "$@"; do
+      case "$a" in
+        --cpu|--memory) ;;
+        -*) echo "fake tart: set: unsupported option $a" >&2; exit 1 ;;
+      esac
+    done
+    exit 0 ;;
+  run)
+    name="${@: -1}"; count=$#; set -- "${@:1:count - 1}"
+    log "run-options[$name] $*"
+    [ -f "$FAKE/run-refuses" ] && { echo "fake tart: refusing to run $name" >&2; exit 1; }
+    [ "$(state_of "$name")" = stopped ] || { echo "fake tart: VM $name is already running" >&2; exit 1; }
+    for a in "$@"; do
+      case "$a" in
+        --no-graphics|--no-audio|--no-clipboard|--no-usb-accessories) ;;
+        --net-fd=*)
+          # the only network attachment: a live datagram socket in this child
+          python3 -c 'import socket,sys; s=socket.socket(fileno=int(sys.argv[1])); sys.exit(0 if s.getsockopt(socket.SOL_SOCKET, socket.SO_TYPE)==socket.SOCK_DGRAM else 3)' "${a#--net-fd=}" || { echo "fake tart: $a is not a datagram socket in this process" >&2; exit 1; } ;;
+        *) echo "fake tart: run: refusing $a" >&2; exit 1 ;;
+      esac
+    done
+    exec "$FAKE/tart run/runner" "$name" ;;
+  exec)
+    [ "${1:-}" = -i ] || { echo "fake tart: exec needs -i <vm>" >&2; exit 2; }; name="$2"; shift 2
+    # like real Tart 2.42: everything after the VM name IS the guest argv —
+    # no separator is required, stripped or rejected; a `--` in the program
+    # position reaches the guest and fails there, silently, with exit 125
+    [ "${1:-}" = -- ] && exit 125
+    [ "$(state_of "$name")" = running ] || { echo "fake tart: VM $name is not running" >&2; exit 1; }
+    [ ! -f "$FAKE/run-crashes" ] || { echo "fake tart: VM $name: guest agent is unreachable" >&2; exit 1; }
+    log "guest[$name] $*"
+    case "$*" in
+      "/usr/bin/true") exit 0 ;;
+      "/bin/sh -c nohup /usr/bin/sudo -n /bin/systemctl poweroff >/dev/null 2>&1 &")
+        : > "$FAKE/poweroff.$name"; exit 0 ;;
+      "/bin/sh -c LC_ALL=C awk "*) cat "$FAKE/procfs"; exit 0 ;;
+    esac
+    # anything else is the caller's own guest command, executed verbatim
+    exec "$@" ;;
+  delete)
+    name="$1"
+    read -r answer; log "delete-answer[$name] $answer"
+    [ "$answer" = y ] || { echo "fake tart: delete needs y on stdin" >&2; exit 1; }
+    listed "$name" || { echo "fake tart: VM $name not found" >&2; exit 1; }
+    [ "$(state_of "$name")" = stopped ] || { echo "fake tart: VM $name is running" >&2; exit 1; }
+    grep -vFx -- "$name" "$names" > "$names.tmp"; mv "$names.tmp" "$names"
+    rm -f "$FAKE/state.$name"; exit 0 ;;
+  *) echo "fake tart: unknown command: $cmd $*" >&2; exit 2 ;;
+esac
+"#;
+
+/// The VM behind `tart run`: lives until the guest powers off or the process
+/// is cut. A cut leaves the VM listed stopped, like a real Tart VM that was
+/// killed — which is what `project stop --force` waits for.
+const RUNNER: &str = r#"#!/bin/bash
+FAKE="$(cd "$(dirname "$0")/.." && pwd -P)"
+name="$1"
+trap 'echo stopped > "$FAKE/state.$name" 2>/dev/null; exit 143' TERM INT HUP
+# Publish readiness only after the TERM handler is installed and this runner
+# owns the process identity that vmcrate will observe.
+echo running > "$FAKE/state.$name"
+# a hung VM: the process dies on its own and the registry never learns of it
+if [ -f "$FAKE/run-crashes" ]; then sleep 2; exit 1; fi
+while [ ! -f "$FAKE/poweroff.$name" ]; do sleep 0.05; done
+rm -f "$FAKE/poweroff.$name"
+echo stopped > "$FAKE/state.$name"
 exit 0
 "#;
 
-/// The fake `open`: the OAuth login "browser" — logs the URL, opens nothing.
-const OPEN: &str =
-    "#!/bin/bash\nprintf 'open %s\\n' \"$*\" >> \"${VMCRATE_FAKE_DIR:?}/open.log\"\nexit 0\n";
-
-/// The fake tart: logs every call into calls.log and keeps the VM state in files.
-const SHIM: &str = r#"#!/bin/bash
-# Fake tart for the vmcrate integration tests.
-FAKE="${VMCRATE_FAKE_DIR:?}"
-LOG="$FAKE/calls.log"
-printf '%s\n' "$*" >> "$LOG"
-cmd="$1"; shift 2>/dev/null
-names="$FAKE/names"
-state_of() { if [ -f "$FAKE/state.$1" ]; then cat "$FAKE/state.$1"; else echo stopped; fi; }
-case "$cmd" in
-  --version|-v) echo "tart 2.42-fake"; exit 0 ;;
-  list)
-    if [ "${1:-}" = "--quiet" ]; then [ -f "$names" ] && cat "$names"; exit 0; fi
-    echo "Source Name Disk Size Accessed State"
-    [ -f "$names" ] || exit 0
-    while IFS= read -r n; do
-      [ -n "$n" ] || continue
-      printf 'local  %s  4  4096MB  60GB  %s\n' "$n" "$(state_of "$n")"
-    done < "$names"
-    exit 0 ;;
-  ip)
-    s=$(state_of "$1"); [ "$s" = "running" ] && echo "192.168.64.2"
-    exit 0 ;;
-  pull) echo "$1" >> "$names"; exit 0 ;;
-  clone) echo "$2" >> "$names"; echo stopped > "$FAKE/state.$2"; exit 0 ;;
-  set)
-    case "$*" in
-      *--disk-size*) [ "${FAKE_DISK_FAIL:-0}" = "1" ] && exit 1 ;;
-    esac
-    exit 0 ;;
-  run)
-    last=""; for a in "$@"; do last="$a"; done
-    n="$last"
-    echo running > "$FAKE/state.$n"
-    flags="gui"
-    for a in "$@"; do [ "$a" = "--no-graphics" ] && flags="--no-graphics"; done
-    nohup "$FAKE/tart run/runner" "$flags" 20 "$n" >/dev/null 2>&1 &
-    exit 0 ;;
-  stop)
-    echo stopped > "$FAKE/state.$1"
-    # kill only this VM's runner: the cmdline ends with the VM name, so a
-    # trailing ERE anchor keeps sibling VMs alive (docker stop semantics)
-    pkill -f "tart run/runner.* $1$" 2>/dev/null
-    exit 0 ;;
-  delete)
-    [ "${FAKE_DELETE_FAIL:-0}" = "1" ] && exit 1
-    if [ -f "$names" ]; then
-      grep -v "^$1$" "$names" > "$names.tmp" 2>/dev/null
-      mv "$names.tmp" "$names"
-    fi
-    rm -f "$FAKE/state.$1"
-    exit 0 ;;
-  *) echo "fake tart: unknown command: $cmd" >&2; exit 1 ;;
-esac
-"#;
-
-/// The fake vetu: identical protocol to the tart shim; the list shape is
-/// `Source Name Disk State` (4 columns, from the vetu source); `run` is
-/// always headless (no graphics flag exists).
-const VETU_SHIM: &str = r#"#!/bin/bash
-# Fake vetu for the vmcrate integration tests.
-FAKE="${VMCRATE_FAKE_DIR:?}"
-LOG="$FAKE/calls.log"
-printf '%s\n' "$*" >> "$LOG"
-cmd="$1"; shift 2>/dev/null
-names="$FAKE/names"
-state_of() { if [ -f "$FAKE/state.$1" ]; then cat "$FAKE/state.$1"; else echo stopped; fi; }
-case "$cmd" in
-  --version|-v) echo "vetu 0.3-fake"; exit 0 ;;
-  list)
-    if [ "${1:-}" = "--quiet" ]; then [ -f "$names" ] && cat "$names"; exit 0; fi
-    echo "Source Name Disk State"
-    [ -f "$names" ] || exit 0
-    while IFS= read -r n; do
-      [ -n "$n" ] || continue
-      printf 'local  %s  60GB  %s\n' "$n" "$(state_of "$n")"
-    done < "$names"
-    exit 0 ;;
-  ip)
-    s=$(state_of "$1"); [ "$s" = "running" ] && echo "192.168.64.2"
-    exit 0 ;;
-  pull) echo "$1" >> "$names"; exit 0 ;;
-  clone) echo "$2" >> "$names"; echo stopped > "$FAKE/state.$2"; exit 0 ;;
-  set)
-    case "$*" in
-      *--disk-size*) [ "${FAKE_DISK_FAIL:-0}" = "1" ] && exit 1 ;;
-    esac
-    exit 0 ;;
-  run)
-    last=""; for a in "$@"; do last="$a"; done
-    n="$last"
-    echo running > "$FAKE/state.$n"
-    nohup "$FAKE/vetu run/runner" "headless" 20 "$n" >/dev/null 2>&1 &
-    exit 0 ;;
-  stop)
-    echo stopped > "$FAKE/state.$1"
-    pkill -f "vetu run/runner.* $1$" 2>/dev/null
-    exit 0 ;;
-  delete)
-    [ "${FAKE_DELETE_FAIL:-0}" = "1" ] && exit 1
-    if [ -f "$names" ]; then
-      grep -v "^$1$" "$names" > "$names.tmp" 2>/dev/null
-      mv "$names.tmp" "$names"
-    fi
-    rm -f "$FAKE/state.$1"
-    exit 0 ;;
-  *) echo "fake vetu: unknown command: $cmd" >&2; exit 1 ;;
-esac
-"#;
-
-/// The "live tart run process": the cmdline must contain "tart run" and end
-/// with the VM name — vm_run_mode finds the mode via ps, like the bash version.
-const RUNNER: &str =
-    "#!/bin/bash\n# args: <mode-flag> <seconds> <name>; keeps the process alive\nsleep \"$2\"\n";
-
 /// The fake `vmicro`: the micro backend's shim (M1.3), modeling the
-/// vmcrate↔vmicro contract (docs/micro/contract.md). Logs argv into
+/// vmcrate↔vmicro contract (`docs/micro/contract.md`, a byte-identical
+/// copy of vmicro's `docs/contract.md` at vmicro `5b7caa4`). Logs argv into
 /// `$FAKE/vmicro-calls.log`, keeps per-VM state files (`$FAKE/state.<name>`
 /// = running; a missing file answers the contract's 129 unknown-instance
 /// exit), dumps the spawn stdin spec into `$FAKE/spawn-spec.json`, and
@@ -185,30 +175,196 @@ done
 [ -n "${FAKE_MICRO_EXIT:-}" ] && { echo "fake vmicro failure" >&2; exit "$FAKE_MICRO_EXIT"; }
 case "$cmd" in
   --version|-V) echo "vmicro 0.1.0-fake sha256-fake0123"; exit 0 ;;
+  capabilities)
+    [ -z "${FAKE_MICRO_CAPABILITIES_STDERR:-}" ] || printf '%s\n' "$FAKE_MICRO_CAPABILITIES_STDERR" >&2
+    printf '{"schema_version":1,"delegated_spawn":%s,"project_flush":%s,"helpers":{"process_identity":%s,"disk_id":%s,"intent":%s}}\n' "${FAKE_MICRO_DELEGATED_SPAWN:-true}" "${FAKE_MICRO_PROJECT_FLUSH:-true}" "${FAKE_MICRO_HELPER_PROCESS_IDENTITY:-true}" "${FAKE_MICRO_HELPER_DISK_ID:-true}" "${FAKE_MICRO_HELPER_INTENT:-true}"
+    exit 0 ;;
+  image)
+    # digest resolution: a non-empty $FAKE/image-resolve-answer is the
+    # bundle path the manifest "records"; without the file it is a miss
+    [ -f "$FAKE/image-resolve-answer" ] && { cat "$FAKE/image-resolve-answer"; exit 0; }
+    echo "fake vmicro: no recorded image for the requested digest" >&2
+    exit 1 ;;
   spawn)
     cat > "$FAKE/spawn-spec.json"
     name="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("name", ""))' "$FAKE/spawn-spec.json")"
     [ -n "${FAKE_MICRO_SPAWN_EXIT:-}" ] && { echo "fake vmicro spawn failure" >&2; exit "$FAKE_MICRO_SPAWN_EXIT"; }
-    echo running > "$FAKE/state.$name"
+    cp "$FAKE/spawn-spec.json" "$FAKE/binding.$name.json"
+    intent=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("intent", ""))' "$FAKE/spawn-spec.json")
+    mkdir -p "${VMICRO_STATE_DIR:-$FAKE}/$name"
+    [ -f "${VMICRO_STATE_DIR:-$FAKE}/$name/overlay.img" ] || printf 'overlay-persistent:%s\n' "$name" > "${VMICRO_STATE_DIR:-$FAKE}/$name/overlay.img"
+    expected_disk=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("disk_id", ""))' "$FAKE/spawn-spec.json")
+    if [ "$intent" = create ] || [ -z "$expected_disk" ]; then
+      image_digest=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("image_digest", ""))' "$FAKE/spawn-spec.json")
+      printf '{"disk_id":"fake-disk-%s","image_digest":"%s"}\n' "$name" "$image_digest" > "${VMICRO_STATE_DIR:-$FAKE}/$name/disk.json"
+    else
+      actual_disk=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("disk_id", ""))' "${VMICRO_STATE_DIR:-$FAKE}/$name/disk.json")
+      [ -n "$expected_disk" ] && [ "$expected_disk" = "$actual_disk" ] || { echo "resume disk identity mismatch" >&2; exit 1; }
+    fi
+    echo "${FAKE_MICRO_SPAWN_STATE:-running}" > "$FAKE/state.$name"
+    # marker for FAKE_MICRO_STATUS_EXIT_AFTER_SPAWN: status fails only for a
+    # spawn this fake has already completed (a post-effect provider failure)
+    : > "$FAKE/spawned.$name"
     exit 0 ;;
   status)
+    if [ -n "${FAKE_MICRO_STATUS_EXIT_AFTER_SPAWN:-}" ] && [ -f "$FAKE/spawned.$name" ]; then
+      echo "fake vmicro status failure after spawn" >&2
+      exit "$FAKE_MICRO_STATUS_EXIT_AFTER_SPAWN"
+    fi
+    if [ -f "$FAKE/binding.$name.json" ]; then
+      status_attempt=$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d.get("attempt_id", d.get("generation", "")))' "$FAKE/binding.$name.json")
+      printf '%s %s\n' "$name" "$status_attempt" >> "$FAKE/status-attempts.log"
+    fi
+    if [ -n "${FAKE_MICRO_MUTATE_ON_STATUS:-}" ] && [ "$name" = "$FAKE_MICRO_MUTATE_ON_STATUS" ]; then
+      count_file="$FAKE/status-count.$name"
+      count=0; [ -f "$count_file" ] && count=$(cat "$count_file")
+      count=$((count + 1)); echo "$count" > "$count_file"
+      if [ "$count" = "2" ] && [ -n "${FAKE_MICRO_MUTATE_CONF:-}" ]; then
+        printf 'OWNER_RUN_ID=foreign-during-destroy\n' > "$FAKE_MICRO_MUTATE_CONF"
+      fi
+      if [ "$count" = "2" ] && [ -n "${FAKE_MICRO_MUTATE_ATTEMPT_CONF:-}" ]; then
+        printf 'OWNER_RUN_ID=%s\nATTEMPT_ID=foreign-during-exec\n' "$FAKE_MICRO_EXPECT_OWNER" > "$FAKE_MICRO_MUTATE_ATTEMPT_CONF"
+      fi
+    fi
     [ -n "${FAKE_MICRO_STATUS_EXIT:-}" ] && { echo "fake vmicro status failure" >&2; exit "$FAKE_MICRO_STATUS_EXIT"; }
     if [ -f "$FAKE/state.$name" ]; then
       state=$(cat "$FAKE/state.$name")
-      printf '{"image":null,"name":"%s","pid":4242,"state":"%s"}\n' "$name" "$state"
+      if [ -n "${FAKE_MICRO_LEGACY_STATUS:-}" ]; then
+        python3 -c 'import json,sys
+spec=json.load(open(sys.argv[1]))
+print(json.dumps(dict(schema_version=2, image=None, name=sys.argv[2], pid=4242, state=sys.argv[3], generation=spec.get("generation", "aabbccdd"), owner_run_id=spec.get("owner_run_id", ""))))' "$FAKE/binding.$name.json" "$name" "$state"
+      elif [ -f "$FAKE/binding.$name.json" ]; then
+        python3 -c 'import json,sys
+spec=json.load(open(sys.argv[1]))
+record=dict(schema_version=2, image=None, name=sys.argv[2], pid=4242, state=sys.argv[3], generation=spec.get("generation", "aabbccdd"), attempt_id=spec.get("attempt_id", spec.get("generation", "aabbccdd")))
+if "owner_run_id" in spec: record["owner_run_id"]=spec["owner_run_id"]
+record["agent"]={"peer":"v2","features":"0x0d","exec2":__import__("os").environ.get("FAKE_MICRO_EXEC2", "true").lower() == "true","flush":__import__("os").environ.get("FAKE_MICRO_FLUSH", "true").lower() == "true"}
+print(json.dumps(record))' "$FAKE/binding.$name.json" "$name" "$state"
+      else
+        printf '{"schema_version":2,"image":null,"name":"%s","pid":4242,"state":"%s","generation":"aabbccdd","agent":{"peer":"v2","features":"0x0d","exec2":%s,"flush":%s}}\n' "$name" "$state" "${FAKE_MICRO_EXEC2:-true}" "${FAKE_MICRO_FLUSH:-true}"
+      fi
       exit 0
     fi
-    echo "fake vmicro: unknown instance: $name" >&2
+    if [ -n "${FAKE_MICRO_CONTRADICTORY_ABSENCE:-}" ]; then
+      printf '{"schema_version":2,"image":null,"name":"%s","pid":null,"state":"absent","generation":"aabbccdd"}\n' "$name"
+    else
+      printf '{"schema_version":2,"image":null,"name":"%s","pid":null,"state":"absent"}\n' "$name"
+    fi
     exit 129 ;;
+  stats)
+    if [ -n "${FAKE_MICRO_STATS_STATUS:-}" ]; then
+      printf '{"schema_version":1,"name":"%s","source":"guest","status":"%s","sample":null}\n' "$name" "$FAKE_MICRO_STATS_STATUS"
+    else
+      printf '{"schema_version":1,"name":"%s","source":"guest","status":"ok","sample":{"cpu_total_ticks":10,"cpu_busy_ticks":4,"uptime_ms":1000,"mem_total_bytes":2048,"mem_available_bytes":null}}\n' "${FAKE_MICRO_STATS_NAME:-$name}"
+    fi
+    exit 0 ;;
   stop)
     [ -n "${FAKE_MICRO_STOP_EXIT:-}" ] && { echo "fake vmicro stop failure" >&2; exit "$FAKE_MICRO_STOP_EXIT"; }
+    generation=""; [ -f "$FAKE/binding.$name.json" ] && generation=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("generation", ""))' "$FAKE/binding.$name.json")
+    [ -n "$generation" ] || generation=aabbccdd
+    requested_generation=""; requested_attempt=""; requested_owner=""; flush=false; previous=""
+    for arg in "$@"; do
+      if [ "$previous" = "--generation" ]; then requested_generation="$arg"; fi
+      if [ "$previous" = "--attempt" ]; then requested_attempt="$arg"; fi
+      if [ "$previous" = "--owner" ]; then requested_owner="$arg"; fi
+      [ "$arg" = "--flush-guest" ] && flush=true
+      previous="$arg"
+    done
+    # Ordinary, non-delegated instances do not have a generation binding.
+    # Keep their existing stop behavior; project stops always supply one and
+    # use receipt semantics below.
+    if [ -z "$requested_generation" ]; then
+      [ -f "$FAKE/state.$name" ] || exit 1
+      rm -f "$FAKE/state.$name"
+      exit 0
+    fi
+    if [ "$generation" != "$requested_generation" ]; then exit 1; fi
+    if [ -n "$requested_owner" ] && [ -f "$FAKE/binding.$name.json" ]; then
+      owner_binding=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("owner_run_id", ""))' "$FAKE/binding.$name.json")
+      [ "$owner_binding" = "$requested_owner" ] || { echo "foreign owner" >&2; exit 1; }
+    fi
+    if [ -f "$FAKE/binding.$name.json" ]; then
+      bound_attempt=$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d.get("attempt_id", d.get("generation", "")))' "$FAKE/binding.$name.json")
+      [ "$bound_attempt" = "$requested_attempt" ] || { echo "foreign attempt" >&2; exit 1; }
+    fi
+    if [ ! -f "$FAKE/state.$name" ]; then
+      receipt="${VMICRO_STATE_DIR:-$FAKE}/receipts/$name.json"
+      if [ "${FAKE_MICRO_STOP_RECEIPT:-}" = none ]; then
+        rm -f "$receipt"
+      elif [ "${FAKE_MICRO_STOP_RECEIPT:-}" = matching ] || [ "${FAKE_MICRO_STOP_RECEIPT:-}" = skipped ]; then
+        mkdir -p "${VMICRO_STATE_DIR:-$FAKE}/receipts"
+        receipt_flush=confirmed; [ "${FAKE_MICRO_STOP_RECEIPT:-}" = skipped ] && receipt_flush=skipped
+        printf '{"schema":1,"name":"%s","generation":"%s","attempt_id":"%s","owner_run_id":"%s","disk_id":"fake-disk-%s","stopped_unix":1,"flush":"%s"}\n' "$name" "$requested_generation" "$requested_attempt" "$requested_owner" "$name" "$receipt_flush" > "$receipt"
+      elif [ "${FAKE_MICRO_STOP_RECEIPT:-}" = mismatching ]; then
+        mkdir -p "${VMICRO_STATE_DIR:-$FAKE}/receipts"
+        printf '{"schema":1,"name":"%s","generation":"%s","attempt_id":"wrong","owner_run_id":"%s","disk_id":"fake-disk-%s","stopped_unix":1,"flush":"skipped"}\n' "$name" "$requested_generation" "$requested_owner" "$name" > "$receipt"
+      elif [ "${FAKE_MICRO_STOP_RECEIPT:-}" = failed ]; then
+        mkdir -p "${VMICRO_STATE_DIR:-$FAKE}/receipts"
+        printf '{"schema":1,"name":"%s","generation":"%s","attempt_id":"%s","owner_run_id":"%s","disk_id":"fake-disk-%s","stopped_unix":1,"flush":"failed"}\n' "$name" "$requested_generation" "$requested_attempt" "$requested_owner" "$name" > "$receipt"
+      elif [ "${FAKE_MICRO_STOP_RECEIPT:-}" = legacy ]; then
+        mkdir -p "${VMICRO_STATE_DIR:-$FAKE}/receipts"
+        printf '{"schema":1,"name":"%s","generation":"%s","owner_run_id":"%s","disk_id":"fake-disk-%s","stopped_unix":1,"flush":"confirmed"}\n' "$name" "$requested_generation" "$requested_owner" "$name" > "$receipt"
+      fi
+      receipt_attempt=""; receipt_generation=""
+      if [ -f "$receipt" ]; then
+        receipt_attempt=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("attempt_id", ""))' "$receipt")
+        receipt_generation=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("generation", ""))' "$receipt")
+      fi
+      receipt_identity_matches=false
+      [ "$receipt_attempt" = "$requested_attempt" ] && receipt_identity_matches=true
+      if [ -z "$receipt_attempt" ] && [ "${FAKE_MICRO_STOP_RECEIPT:-}" = legacy ] && [ "$receipt_generation" = "$requested_generation" ]; then
+        receipt_identity_matches=true
+        # the real vmicro sentence verbatim (crates/vmicro/src/main.rs,
+        # "legacy stop receipt acknowledged by generation only for …") —
+        # the vmcrate stop guard keys on this wording
+        echo "legacy stop receipt acknowledged by generation only for $name" >&2
+      fi
+      if [ -f "$receipt" ] && [ "$receipt_identity_matches" = true ] && [ "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("owner_run_id", ""))' "$receipt")" = "$requested_owner" ]; then
+        receipt_flush=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("flush", "none"))' "$receipt")
+        [ "$receipt_flush" != failed ] || { echo "guest flush failed" >&2; exit 1; }
+        if [ "$flush" = true ] && [ "$receipt_flush" != confirmed ]; then echo "flush was not confirmed" >&2; exit 1; fi
+        exit 0
+      fi
+      exit 1
+    fi
+    if [ "$flush" = true ] && [ "${FAKE_MICRO_FLUSH_REFUSE:-}" = true ]; then echo "flush was not confirmed" >&2; exit 1; fi
     rm -f "$FAKE/state.$name"
+    mkdir -p "${VMICRO_STATE_DIR:-$FAKE}/receipts"
+    owner=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("owner_run_id", ""))' "$FAKE/binding.$name.json")
+    disk_id=$(python3 -c 'import json,sys; p=sys.argv[1]; print(json.load(open(p)).get("disk_id", "")) if __import__("os").path.exists(p) else print("")' "${VMICRO_STATE_DIR:-$FAKE}/$name/disk.json")
+    flush_value=skipped; [ "$flush" = true ] && flush_value=confirmed
+    printf '{"schema":1,"name":"%s","generation":"%s","attempt_id":"%s","owner_run_id":"%s","disk_id":"%s","stopped_unix":1,"flush":"%s"}\n' "$name" "$requested_generation" "$requested_attempt" "$owner" "$disk_id" "$flush_value" > "${VMICRO_STATE_DIR:-$FAKE}/receipts/$name.json"
+    exit 0 ;;
+  purge)
+    generation=""; attempt=""; owner=""; disk_id=""; previous=""
+    for arg in "$@"; do [ "$previous" = "--generation" ] && generation="$arg"; [ "$previous" = "--attempt" ] && attempt="$arg"; [ "$previous" = "--owner" ] && owner="$arg"; [ "$previous" = "--disk-id" ] && disk_id="$arg"; previous="$arg"; done
+    [ -n "${FAKE_MICRO_PURGE_EXIT:-}" ] && exit "$FAKE_MICRO_PURGE_EXIT"
+    if [ "${FAKE_MICRO_PURGE_FAIL_NAME:-}" = "$name" ]; then exit 1; fi
+    receipt="${VMICRO_STATE_DIR:-$FAKE}/receipts/$name.json"
+    if [ ! -f "$receipt" ] || [ "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("generation", ""))' "$receipt")" != "$generation" ]; then exit 1; fi
+    if [ -f "$FAKE/state.$name" ] && [ "$(cat "$FAKE/state.$name")" = running ]; then exit 1; fi
+    if [ -f "$FAKE/binding.$name.json" ]; then
+      binding_generation=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("generation", ""))' "$FAKE/binding.$name.json")
+      binding_owner=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("owner_run_id", ""))' "$FAKE/binding.$name.json")
+      receipt_owner=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("owner_run_id", ""))' "$receipt")
+      [ "$binding_generation" = "$generation" ] || exit 1
+      [ "$binding_owner" = "$receipt_owner" ] || exit 1
+    fi
+    [ "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("attempt_id", ""))' "$receipt")" = "$attempt" ] || exit 1
+    [ "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("owner_run_id", ""))' "$receipt")" = "$owner" ] || exit 1
+    [ "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("disk_id", ""))' "$receipt")" = "$disk_id" ] || exit 1
+    python3 -c 'import json,sys; json.load(open(sys.argv[1]))' "${VMICRO_STATE_DIR:-$FAKE}/$name/disk.json" >/dev/null 2>&1 || { echo "invalid disk.json proof" >&2; exit 1; }
+    actual_disk=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("disk_id", ""))' "${VMICRO_STATE_DIR:-$FAKE}/$name/disk.json")
+    [ "$actual_disk" = "$disk_id" ] || exit 1
+    rm -rf "${VMICRO_STATE_DIR:-$FAKE}/$name"
     exit 0 ;;
   exec)
     printf '%s\n' "$*" >> "$FAKE/vmicro-exec.log"
     printf '%s\n' "exec:$*" >> "$FAKE/vmicro-markers.log"
     printf '%s\n' "exec $*" >> "$FAKE/vmicro-calls.log"
     printf '%s\n' "${VMICRO_STATE_DIR:-}" >> "$FAKE/vmicro-state-dirs.log"
+    # bounded test hook: model a guest command that runs longer than a caller budget
+    [ -n "${FAKE_MICRO_EXEC_SLEEP:-}" ] && sleep "${FAKE_MICRO_EXEC_SLEEP}"
     exit "${FAKE_MICRO_EXEC_EXIT:-0}" ;;
   copy-in)
     printf '%s\n' "$*" >> "$FAKE/vmicro-copy-in.log"
@@ -230,96 +386,19 @@ echo "fake vmicro: unknown verb: $cmd" >&2
 exit 2
 "#;
 
-/// The fake rsync: performs -a/--delete itself (rm -rf + re-copy),
-/// --exclude PATH excludes the exact match and its subtree; files are copied
-/// one by one (dirs via mkdir) so exclusions cannot leak through a wholesale
-/// parent-directory copy.
-const RSYNC: &str = r#"#!/bin/bash
-[ -n "${RSYNC_FAIL:-}" ] && { echo "rsync: simulated failure" >&2; exit "${RSYNC_FAIL}"; }
-excludes=(); rest=()
-while [ $# -gt 0 ]; do
-  case "$1" in
-    --exclude) excludes+=("${2#/}"); shift 2 ;;
-    -*) shift ;;
-    *) rest+=("$1"); shift ;;
-  esac
-done
-src="${rest[0]}"; dst="${rest[1]}"
-src="${src%/}"
-rm -rf "$dst"; mkdir -p "$dst"
-while IFS= read -r -d '' rel; do
-  rel="${rel#./}"
-  skip=""
-  for e in "${excludes[@]}"; do
-    case "$rel" in "$e"|"$e"/*) skip=1; break ;; esac
-  done
-  [ -n "$skip" ] && continue
-  if [ -d "$src/$rel" ]; then
-    mkdir -p "$dst/$rel"
-  else
-    mkdir -p "$dst/$(dirname "$rel")"
-    cp "$src/$rel" "$dst/$rel"
-  fi
-done < <(cd "$src" && find . -mindepth 1 -print0)
-exit 0
-"#;
-
 pub fn setup(tag: &str) -> Env {
     let n = COUNTER.fetch_add(1, Ordering::SeqCst);
     // IMPORTANT: never std::env::temp_dir() — on macOS it is /var/folders →
-    // /private/var → a system zone that the mount policy forbids.
+    // /private/var → a system zone. Keep the root directly under HOME to
+    // leave room under macOS's ~104-byte AF_UNIX socket path limit.
     let base = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
-    let tmp = PathBuf::from(base)
-        .join("Dev")
-        .join(format!(".vmcrate-test-{}-{tag}-{n}", std::process::id()));
+    let tmp = PathBuf::from(base).join(format!(".vmctest/{}-{tag}-{n}", std::process::id()));
     fs::create_dir_all(tmp.join("home")).unwrap();
     fs::create_dir_all(tmp.join("state")).unwrap();
+    fs::set_permissions(tmp.join("state"), fs::Permissions::from_mode(0o700)).unwrap();
     let fake = tmp.join("fake");
     fs::create_dir_all(fake.join("tart run")).unwrap();
-    let fakebin = tmp.join("fakebin");
-    fs::create_dir_all(&fakebin).unwrap();
-    // ssh always behaves as "key not installed" — deterministic, no real network;
-    // every invocation is logged so tests can assert the exact ssh arguments
-    // fake ssh: logs every invocation; `cat /etc/hosts` serves the last
-    // uploaded hosts file so the net-sync round trip is modelled
-    let ssh = fakebin.join("ssh");
-    fs::write(
-        &ssh,
-        "#!/bin/bash\nprintf 'ssh %s\\n' \"$*\" >> \"${VMCRATE_FAKE_DIR:?}/ssh.log\"\ncat >/dev/null 2>/dev/null || true\ncase \"$*\" in\n  *\"cat /etc/hosts\"*) [ -f \"${VMCRATE_FAKE_DIR:?}/hosts\" ] && cat \"${VMCRATE_FAKE_DIR:?}/hosts\"; exit \"${FAKE_SSH_EXIT:-1}\" ;;\nesac\nexit \"${FAKE_SSH_EXIT:-1}\"\n",
-    )
-    .unwrap();
-    fs::set_permissions(&ssh, fs::Permissions::from_mode(0o755)).unwrap();
-    // fake expect: saves the script from stdin and the delivered password
-    // (out of band, via the process environment) so tests can assert that a
-    // hostile password never lands inside the Tcl script; the exit code is
-    // configurable
-    let expect = fakebin.join("expect");
-    fs::write(
-        &expect,
-        "#!/bin/bash\ncat > \"${VMCRATE_FAKE_DIR:?}/expect.script\"\nprintf '%s' \"${VMCRATE_EXPECT_PASS-}\" > \"${VMCRATE_FAKE_DIR:?}/expect.pass\"\nexit \"${FAKE_EXPECT_EXIT:-0}\"\n",
-    )
-    .unwrap();
-    fs::set_permissions(&expect, fs::Permissions::from_mode(0o755)).unwrap();
-    // fake scp: logs the arguments (never the values) and succeeds by default;
-    // a hosts upload lands in $FAKE/hosts so `cat /etc/hosts` can read it back.
-    // -F/-i/-o/-P take a value — skip it, so config and key paths are not
-    // mistaken for the source file.
-    let scp = fakebin.join("scp");
-    fs::write(
-        &scp,
-        "#!/bin/bash\nprintf 'scp %s\\n' \"$*\" >> \"${VMCRATE_FAKE_DIR:?}/scp.log\"\nsrc=\"\"; dst=\"\"; prev=\"\"\nfor a in \"$@\"; do\n  if [ \"$prev\" = \"needval\" ]; then prev=\"\"; continue; fi\n  case \"$a\" in\n    -F|-i|-o|-P) prev=\"needval\" ;;\n    -*) ;;\n    *) if [ -z \"$src\" ]; then src=\"$a\"; else dst=\"$a\"; fi ;;\n  esac\ndone\ncase \"$dst\" in\n  *vmcrate-hosts-*) cp \"$src\" \"${VMCRATE_FAKE_DIR:?}/hosts\" 2>/dev/null ;;\nesac\nexit \"${FAKE_SCP_EXIT:-0}\"\n",
-    )
-    .unwrap();
-    fs::set_permissions(&scp, fs::Permissions::from_mode(0o755)).unwrap();
-    let rsync = fakebin.join("rsync");
-    fs::write(&rsync, RSYNC).unwrap();
-    fs::set_permissions(&rsync, fs::Permissions::from_mode(0o755)).unwrap();
-    let curl = fakebin.join("curl");
-    fs::write(&curl, CURL).unwrap();
-    fs::set_permissions(&curl, fs::Permissions::from_mode(0o755)).unwrap();
-    let open = fakebin.join("open");
-    fs::write(&open, OPEN).unwrap();
-    fs::set_permissions(&open, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::set_permissions(&fake, fs::Permissions::from_mode(0o700)).unwrap();
     let shim = fake.join("tart");
     fs::write(&shim, SHIM).unwrap();
     fs::write(fake.join("tart run/runner"), RUNNER).unwrap();
@@ -329,37 +408,17 @@ pub fn setup(tag: &str) -> Env {
         fs::Permissions::from_mode(0o755),
     )
     .unwrap();
-    // The fake vetu: the same call-logging protocol, tart-like shape (vetu
-    // mirrors the tart CLI); `run` knows no graphics flag — headless only.
-    fs::create_dir_all(fake.join("vetu run")).unwrap();
-    let vetu_shim = fake.join("vetu");
-    fs::write(&vetu_shim, VETU_SHIM).unwrap();
-    fs::write(fake.join("vetu run/runner"), RUNNER).unwrap();
-    fs::set_permissions(&vetu_shim, fs::Permissions::from_mode(0o755)).unwrap();
-    fs::set_permissions(
-        fake.join("vetu run/runner"),
-        fs::Permissions::from_mode(0o755),
-    )
-    .unwrap();
     // The fake vmicro: the micro adapter's contract shim (M1.3) — the same
     // call-logging protocol, vmicro verb shape (spawn/status/stop with
     // `--name <vm>`, JSON spawn spec on stdin).
     let micro_shim = fake.join("vmicro");
     fs::write(&micro_shim, MICRO_SHIM).unwrap();
     fs::set_permissions(&micro_shim, fs::Permissions::from_mode(0o755)).unwrap();
-    // The fake powershell.exe: the Hyper-V adapter's shim-test seam (its
-    // per-test fake dir sits beside it, mirroring the lib-level shim).
-    fs::create_dir_all(fakebin.join("fake")).unwrap();
-    let powershell_shim = fakebin.join("powershell.exe");
-    fs::write(&powershell_shim, POWERSHELL_SHIM).unwrap();
-    fs::set_permissions(&powershell_shim, fs::Permissions::from_mode(0o755)).unwrap();
     let vm = format!("sandbox-dev{n}");
     Env {
         tmp,
         shim,
-        vetu_shim,
         micro_shim,
-        powershell_shim,
         vm,
     }
 }
@@ -378,137 +437,78 @@ impl Env {
 
     /// Run vmcrate with an environment isolated to this test.
     pub fn run(&self, args: &[&str], extra: &[(&str, &str)]) -> Output {
-        self.run_with(args, extra, None)
-    }
-
-    /// The shared command assembly for `run*` and `spawn` — one isolated
-    /// environment for every invocation.
-    fn base_cmd(&self, args: &[&str]) -> Command {
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_vmcrate"));
-        cmd.args(args)
-            .env("HOME", self.tmp.join("home"))
-            .env("VMCRATE_STATE_DIR", self.state_dir())
-            // The primary fake CLI models Tart on every host; Vetu tests opt
-            // in explicitly below, independent of the host-aware defaults.
-            .env("VMCRATE_BACKEND", "tart")
-            .env("VMCRATE_LOCALE", "en")
-            .env("VMCRATE_TART_BIN", &self.shim)
-            .env("VMCRATE_FAKE_DIR", self.tmp.join("fake"))
-            .env("VMCRATE_ALLOWED_MOUNT_ROOTS", &self.tmp)
-            .env("VMCRATE_IP_WAIT_SECONDS", "10")
-            .env("VMCRATE_SSH_READY_TIMEOUT_SECONDS", "0")
-            // fakebin first: it overrides ssh, curl and open (and nothing else)
-            .env(
-                "PATH",
-                format!(
-                    "{}:{}",
-                    self.tmp.join("fakebin").display(),
-                    std::env::var("PATH").unwrap_or_default()
-                ),
-            );
-        cmd
-    }
-
-    /// Spawn vmcrate with the same isolated environment — for interactive
-    /// flows (the OAuth loopback login) the test then drives by hand.
-    pub fn spawn(&self, args: &[&str], extra: &[(&str, &str)]) -> std::process::Child {
         let mut cmd = self.base_cmd(args);
         for (k, v) in extra {
             cmd.env(k, v);
         }
         cmd.stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .expect("vmcrate spawn")
+            .output()
+            .expect("vmcrate invocation")
     }
 
-    /// The fake curl argv log — tokens must never appear here (the body
-    /// travels via stdin, dumped into fake/curl.body instead).
-    pub fn curl_log(&self) -> String {
-        fs::read_to_string(self.tmp.join("fake/curl.log")).unwrap_or_default()
-    }
-
-    /// The fake curl stdin dump — the OAuth token-exchange body.
-    pub fn curl_body(&self) -> String {
-        fs::read_to_string(self.tmp.join("fake/curl.body")).unwrap_or_default()
-    }
-
-    /// The fake `open` log (the OAuth login browser).
-    pub fn open_log(&self) -> String {
-        fs::read_to_string(self.tmp.join("fake/open.log")).unwrap_or_default()
-    }
-
-    pub fn run_with(&self, args: &[&str], extra: &[(&str, &str)], stdin: Option<Stdio>) -> Output {
-        self.run_with_stdin(args, extra, stdin, None)
-    }
-
-    /// Variant with text on stdin (the destroy confirmation).
-    pub fn run_stdin_text(&self, args: &[&str], input: &str) -> Output {
-        self.run_with_stdin(args, &[], None, Some(input.to_string()))
-    }
-
-    pub fn run_with_stdin(
-        &self,
-        args: &[&str],
-        extra: &[(&str, &str)],
-        stdin: Option<Stdio>,
-        text: Option<String>,
-    ) -> Output {
-        let mut cmd = self.base_cmd(args);
-        for (k, v) in extra {
-            cmd.env(k, v);
-        }
-        match (text, stdin) {
-            (Some(t), _) => {
-                // feed the text via a temp file — more reliable than piped
-                let f = self.tmp.join("stdin.txt");
-                fs::write(&f, t).unwrap();
-                cmd.stdin(fs::File::open(&f).unwrap());
-            }
-            (None, Some(s)) => {
-                cmd.stdin(s);
-            }
-            (None, None) => {
-                cmd.stdin(Stdio::null());
-            }
-        }
-        cmd.output().expect("vmcrate invocation")
+    /// The shared command assembly — one isolated environment for every
+    /// invocation.
+    fn base_cmd(&self, args: &[&str]) -> Command {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_vmcrate"));
+        cmd.args(args)
+            .env("HOME", self.tmp.join("home"))
+            .env("XDG_CONFIG_HOME", self.tmp.join("home/.config"))
+            .env("VMCRATE_STATE_DIR", self.state_dir())
+            .env("VMCRATE_BACKEND", "tart")
+            .env("VMCRATE_LOCALE", "en")
+            .env("VMCRATE_TART_BIN", &self.shim)
+            .env("TART_HOME", self.tmp.join("fake").canonicalize().unwrap())
+            .env("VMCRATE_FAKE_DIR", self.tmp.join("fake"));
+        cmd
     }
 
     pub fn calls_log(&self) -> String {
         fs::read_to_string(self.tmp.join("fake/calls.log")).unwrap_or_default()
     }
 
+    /// Every fake tart argv, in order.
+    pub fn tart_calls(&self) -> Vec<String> {
+        self.calls_log().lines().map(str::to_owned).collect()
+    }
+
+    /// The local VMs the fake Tart registry lists, in order.
+    pub fn tart_registry(&self) -> Vec<String> {
+        fs::read_to_string(self.tmp.join("fake/names"))
+            .unwrap_or_default()
+            .lines()
+            .filter(|line| !line.is_empty())
+            .map(str::to_owned)
+            .collect()
+    }
+
+    /// List local VMs in the fake registry, as if the user had created them.
+    pub fn tart_register(&self, names: &[&str]) {
+        let path = self.tmp.join("fake/names");
+        let mut text = fs::read_to_string(&path).unwrap_or_default();
+        for name in names {
+            text.push_str(name);
+            text.push('\n');
+        }
+        fs::write(path, text).unwrap();
+    }
+
+    /// The cached OCI references `tart clone` accepts (apply never downloads).
+    pub fn tart_cache(&self, references: &[&str]) {
+        let text: String = references
+            .iter()
+            .map(|reference| format!("{reference}\n"))
+            .collect();
+        fs::write(self.tmp.join("fake/images"), text).unwrap();
+    }
+
     /// The fake vmicro argv log — the micro backend analogue of `calls_log`.
     pub fn micro_calls_log(&self) -> String {
         fs::read_to_string(self.tmp.join("fake/vmicro-calls.log")).unwrap_or_default()
     }
-
     /// The JSON spawn spec the fake vmicro received on stdin (the contract:
     /// the spec never travels on argv).
     pub fn micro_spawn_spec(&self) -> String {
         fs::read_to_string(self.tmp.join("fake/spawn-spec.json")).unwrap_or_default()
-    }
-
-    /// The fake powershell argv log — every invocation of the shim, one blob
-    /// per call (the hyperv analogue of `calls_log`). Must stay EMPTY on
-    /// non-Windows hosts, where the Hyper-V adapter is the fail-closed stub.
-    pub fn hyperv_calls_log(&self) -> String {
-        fs::read_to_string(self.tmp.join("fakebin/fake/powershell-calls.log")).unwrap_or_default()
-    }
-
-    /// The fake scp log — scp calls are recorded separately from tart calls.
-    pub fn scp_log(&self) -> String {
-        fs::read_to_string(self.tmp.join("fake/scp.log")).unwrap_or_default()
-    }
-
-    pub fn run_lines(&self) -> Vec<String> {
-        self.calls_log()
-            .lines()
-            .filter(|l| l.starts_with("run "))
-            .map(str::to_string)
-            .collect()
     }
 
     /// Kill the "running" fake VMs of this test.
@@ -521,79 +521,24 @@ impl Env {
             ))
             .output();
     }
-
-    pub fn project(&self, tag: &str, files: &[(&str, &str)]) -> PathBuf {
-        let p = self.tmp.join(tag);
-        fs::create_dir_all(&p).unwrap();
-        for (name, content) in files {
-            let f = p.join(name);
-            if let Some(parent) = f.parent() {
-                fs::create_dir_all(parent).unwrap();
-            }
-            fs::write(&f, content).unwrap();
-        }
-        p
-    }
-
-    pub fn mounts_file(&self, vm: &str) -> PathBuf {
-        self.state_dir().join(format!("{vm}.mounts"))
-    }
 }
 
-/// The fake `powershell.exe` for the Hyper-V backend integration tests. On
-/// non-Windows CI hosts the adapter is the fail-closed Windows-only stub, so
-/// this shim must never actually run — tests point
-/// VMCRATE_HYPERV_POWERSHELL at it and assert the calls log stays EMPTY
-/// (the stub must not spawn PowerShell). If a future Windows host path ever
-/// drives the CLI-level tests, the shim is ready: it logs argv (one blob per
-/// invocation) and models the Hyper-V cmdlet surface with per-VM state
-/// files plus FAKE_HYPERV_EXIT / FAKE_HYPERV_PROBE failure modes, exactly
-/// like the lib-level shim in `src/backends/hyperv.rs`. The A2.3 mount push
-/// scripts (`Enable-VMIntegrationService` + `Copy-VMFile`) are modeled too:
-/// FAKE_HYPERV_GUESTSERVICE=absent exits 53 (the copy service cannot be
-/// enabled), FAKE_HYPERV_COPY=error exits 51 (the guest never accepts the
-/// copy) — the same failure-honesty modes as the lib-level shim.
-const POWERSHELL_SHIM: &str = r#"#!/bin/bash
-FAKE="$(cd "$(dirname "$0")" && pwd)/fake"
-LOG="$FAKE/powershell-calls.log"
-printf '%s\n' "$*" >> "$LOG"
-script="$4"
-q="'"
-name=$(printf '%s' "$script" | sed -n "s/.*-Name ${q}\\([^${q}]*\\)${q}.*/\\1/p" | head -n1)
-[ -n "${FAKE_HYPERV_EXIT:-}" ] && { echo "fake powershell failure" >&2; exit "$FAKE_HYPERV_EXIT"; }
-case "$script" in
-  *Get-WindowsOptionalFeature*)
-    case "${FAKE_HYPERV_PROBE:-ok}" in
-      off) exit 21 ;;
-      nocmdlet) exit 22 ;;
-    esac
-    echo ok; exit 0 ;;
-  *PSVersionTable*) echo "PowerShell 5.1-fake"; exit 0 ;;
-esac
-state_of() { if [ -f "$FAKE/state.$1" ]; then cat "$FAKE/state.$1"; else echo NotFound; fi; }
-case "$script" in
-  *"Get-VM -Name"*)
-    s=$(state_of "$name")
-    if [ "$s" = "NotFound" ]; then echo NotFound; else echo "$s"; fi
-    exit 0 ;;
-  *"New-VHD -ParentPath"*) echo diff > "$FAKE/clone-branch"; echo Off > "$FAKE/state.$name"; exit 0 ;;
-  *Resize-VHD*) [ "${FAKE_HYPERV_RESIZE:-ok}" = "missing" ] && exit 44; exit 0 ;;
-  *"Get-VMNetworkAdapter"*)
-    s=$(state_of "$name")
-    if [ "$s" = "Running" ] && [ -f "$FAKE/ip.$name" ]; then cat "$FAKE/ip.$name"; fi
-    exit 0 ;;
-  *"Enable-VMIntegrationService"*)
-    # the A2.3 mount push script: the copy channel must open, then every
-    # Copy-VMFile must land — failure modes model a guest that refuses both
-    [ "${FAKE_HYPERV_GUESTSERVICE:-ok}" = "absent" ] && { echo "fake: Enable-VMIntegrationService failed" >&2; exit 53; }
-    [ "${FAKE_HYPERV_COPY:-ok}" = "error" ] && { echo "fake: Copy-VMFile failed" >&2; exit 51; }
-    exit 0 ;;
-  *"Start-VM -Name"*) echo Running > "$FAKE/state.$name"; exit 0 ;;
-  *"Stop-VM -Name"*) echo Off > "$FAKE/state.$name"; exit 0 ;;
-  *"Remove-VM -Name"*) rm -f "$FAKE/state.$name"; exit 0 ;;
-esac
-exit 0
-"#;
+/// The canonical vmicro image digest of a bundle directory, computed
+/// host-side with the published recipe (`docs/micro/contract.md`:
+/// `sha256("vmicro-image-v1" || u64le(len) || vmlinux || u64le(len) ||
+/// rootfs.ext4)`). Tests pin real digests — an allowlisted digest string is
+/// authorization, the bundle bytes are the proof.
+pub fn canonical_bundle_digest(bundle: &std::path::Path) -> String {
+    use sha2::Digest as _;
+    let mut hasher = sha2::Sha256::new();
+    hasher.update(b"vmicro-image-v1");
+    for name in ["vmlinux", "rootfs.ext4"] {
+        let bytes = fs::read(bundle.join(name)).unwrap();
+        hasher.update((bytes.len() as u64).to_le_bytes());
+        hasher.update(&bytes);
+    }
+    format!("sha256:{:x}", hasher.finalize())
+}
 
 pub fn out_str(o: &Output) -> String {
     format!(
