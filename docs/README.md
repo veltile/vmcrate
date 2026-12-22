@@ -19,7 +19,7 @@ Current documentation for the release — one product surface:
 
 - [micro/contract.md](micro/contract.md) — the vmcrate↔vmicro CLI / exit-code
   contract snapshot at vmicro `5b7caa4`. For Linux checked Stop receipts and
-  current behavior, see [the engine contract pinned by this checkout](https://github.com/veltile/vmicro/blob/0d1995aa881fe4e1ae9e71f49f2b80e99b841898/docs/contract.md).
+  current behavior, see [the engine contract pinned by this checkout](https://github.com/veltile/vmicro/blob/8e1a61679be91c2f51dbc7c7b884cc9b7f0dcaf5/docs/contract.md).
 - [sbom.md](sbom.md) — offline SBOM and third-party licence reports
   (`scripts/sbom.py`, `scripts/check-licenses.sh`).
 - [rc-build.md](rc-build.md) — how the release artefact pair is built,

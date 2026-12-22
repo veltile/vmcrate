@@ -22,6 +22,22 @@ For source builds, the [engine pin](../release/vmicro.sha) may be newer than
 the published pair. The acceptance report above applies only to the listed
 commits and images, not to a later engine or a rebuilt guest image.
 
+## Managed Firecracker history v2 in the pinned source
+
+The pinned engine records the disk, owner and provider resources for each
+managed launch in its [version 2 history format](https://github.com/veltile/vmicro/blob/8e1a61679be91c2f51dbc7c7b884cc9b7f0dcaf5/docs/contract.md).
+Checked Stop requires evidence that the whole recorded process has exited,
+not just its main thread. Destroy checks the retained resources for every
+attempt before removing them; ambiguous or older records are refused, not
+adopted.
+
+The published ARM64 archives above are unchanged. No live result for this
+source pair is recorded here. Before promoting it, run two managed Linux
+ARM64 boots with the same disk, observe each provider exit independently,
+verify persisted guest data after Resume, and confirm Destroy retires only
+the recorded resources. A passing build or a previous engine's run does
+not satisfy this check.
+
 ## Implemented profiles and earlier evidence
 
 CLI and TUI share project operations. In the dashboard, `e` accepts a JSON argument
