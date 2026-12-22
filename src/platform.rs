@@ -1,6 +1,6 @@
 //! Platform layer — the single seam for host-OS and guest-OS specifics.
 //!
-//! vmcrate runs on macOS hosts through Tart and Linux hosts through vetu.
+//! vmcrate runs on macOS hosts through Tart (the candidate's released host).
 //! Windows hosts plug in here the same way: system-zone prefixes, process
 //! probes (`tasklist`/WMI — no procps, no `/proc`) and path normalization are
 //! defined per host OS in this module, so the Hyper-V backend (Track A) never
@@ -362,9 +362,7 @@ pub fn guest_secrets_dir() -> &'static str {
 pub fn validate_guest_os(value: &str) -> Result<GuestOs> {
     match GuestOs::parse(value) {
         Some(GuestOs::Windows) => {
-            bail!(
-                "Windows guests are not supported yet (Tart supports macOS/Linux guests; vetu supports Linux guests)"
-            )
+            bail!("Windows guests are not supported yet (Tart supports macOS/Linux guests)")
         }
         Some(guest) => Ok(guest),
         None => bail!("unknown guest OS '{value}' (expected: macos | linux)"),

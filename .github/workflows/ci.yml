@@ -2,8 +2,13 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, 'rc/**']
   pull_request:
+    branches: [main, 'rc/**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -12,135 +17,134 @@ concurrency:
 jobs:
   fmt:
     name: formatting (rustfmt)
-    runs-on: macos-latest
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@v1
-        with:
-          toolchain: 1.100.1
-          components: rustfmt
       - uses: Swatinem/rust-cache@v2
-      - run: cargo fmt --all -- --check
+      # The toolchain is not pinned in this file: rustup installs the
+      # rust-toolchain.toml pin (1.100.1, profile minimal, with its
+      # rustfmt/clippy components) on the first cargo invocation.
+      - run: ./scripts/check.sh --fmt
 
-  lint:
-    name: lint (clippy)
-    runs-on: macos-latest
+  clippy:
+    name: lint (clippy, --all-features)
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@v1
-        with:
-          toolchain: 1.100.1
-          components: clippy
       - uses: Swatinem/rust-cache@v2
-      - run: cargo clippy --all-targets --locked -- -D warnings
+      - run: ./scripts/check.sh --lint
 
-  test:
-    name: tests (${{ matrix.os }})
-    # macOS runs the full suite; see tests-linux below for the Linux host job.
+  clippy-migration-audit:
+    name: strict Rust migration audit (non-gating)
+    runs-on: macos-15
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v5
+      - uses: Swatinem/rust-cache@v2
+      - run: ./scripts/check.sh --lint-audit
+
+  clippy-linux:
+    name: lint (clippy, ${{ matrix.target }})
+    runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest]
-    runs-on: ${{ matrix.os }}
+        target: [aarch64-unknown-linux-musl, x86_64-unknown-linux-gnu]
     steps:
       - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@v1
-        with:
-          toolchain: 1.100.1
       - uses: Swatinem/rust-cache@v2
-      - run: cargo test --locked
-      - run: cargo test --locked --test cli
-      - run: bash -n scripts/install.sh
+      - name: Install pinned toolchain, then the cross target
+        run: |
+          cargo --version
+          rustup target add ${{ matrix.target }}
+      # tests/project_cli_ux.rs gates its closed-stdout helper (and its Stdio
+      # import) to macOS/aarch64, so -D warnings is green on every Linux target.
+      - run: ./scripts/check.sh --lint --target ${{ matrix.target }}
+
+  test-macos:
+    name: tests + inventory (macos-15, aarch64)
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: Swatinem/rust-cache@v2
+      - name: Full workspace test run
+        run: |
+          set -o pipefail
+          ./scripts/check.sh --test 2>&1 | tee test-log.txt
+      - name: SBOM generator tests
+        run: python3 -I scripts/test-sbom.py
+      - name: Offline Linux ARM64 UTM lab builder regression tests
+        run: python3 -I -B scripts/test-prepare-linux-arm64-utm-lab.py
+      - name: Upload test log
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: test-log-macos-15
+          path: test-log.txt
+          if-no-files-found: error
+          retention-days: 7
 
   test-linux:
-    name: tests (ubuntu-latest host)
-    # Linux-host unit paths and the Vetu shim tests. Tart-host CLI scenarios
-    # are exercised on macOS; compile the full integration binaries here.
+    name: tests + inventory (ubuntu-latest, x86_64)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@v1
-        with:
-          toolchain: 1.100.1
       - uses: Swatinem/rust-cache@v2
-      - run: cargo test --locked --lib
-      - run: cargo test --locked --test cli vetu_backend_full_lifecycle
-      - run: cargo test --locked --test cli create_backend_is_persisted_and_routes_later_commands
-      - run: cargo test --locked --test cli vetu_restart_gui_is_refused
-      - run: cargo test --locked --test cli --no-run
-      - run: cargo test --locked --test security --no-run
-      - run: bash -n scripts/install.sh
+      # rustfmt output is cfg-independent, so this lane re-checks the Linux
+      # rendering as well.
+      - run: ./scripts/check.sh --fmt
+      - name: Full workspace test run (macOS-only suites appear as 0-test blocks)
+        run: |
+          set -o pipefail
+          ./scripts/check.sh --test 2>&1 | tee test-log.txt
+      - name: Upload test log
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: test-log-ubuntu-latest
+          path: test-log.txt
+          if-no-files-found: error
+          retention-days: 7
 
-  check-windows:
-    name: check (windows-latest host)
-    # windows runtime test execution hangs on GH runners (3 attempts, 40+ min in codegen/link/run); tracked in docs/plan/micro-runner-backlog.md — compile gate only
-    runs-on: windows-latest
+  rustdoc:
+    name: docs (rustdoc, -D warnings)
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@v1
-        with:
-          toolchain: 1.100.1
       - uses: Swatinem/rust-cache@v2
-      - run: cargo check --locked --all-targets
+      - run: ./scripts/check.sh --docs
 
   advisories:
     name: advisories (cargo-deny)
-    # Known vulnerabilities in the dependency tree (RustSec advisory database).
-    runs-on: macos-latest
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-deny
+      - uses: Swatinem/rust-cache@v2
+      # Version pinned to the cargo-deny verified locally for this lane.
+      - run: cargo install --locked cargo-deny --version 0.22.3
       - run: cargo deny check advisories
 
-  lints:
-    name: documentation and spelling lints
+  typos:
+    name: spelling (typos)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@v1
-        with:
-          toolchain: 1.100.1
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: typos@1.53.0
-      - name: Install Vale 3.31.0
-        run: |
-          curl --fail --location --retry 3 https://github.com/errata-ai/vale/releases/download/v3.31.0/vale_3.31.0_Linux_64-bit.tar.gz -o /tmp/vale.tar.gz
-          tar -xzf /tmp/vale.tar.gz -C /tmp vale
-          sudo install /tmp/vale /usr/local/bin/vale
-      - name: Install Harper 3.4.0
-        run: |
-          curl --fail --location --retry 3 https://github.com/Automattic/harper/releases/download/v3.4.0/harper-cli-x86_64-unknown-linux-gnu.tar.gz -o /tmp/harper.tar.gz
-          tar -xzf /tmp/harper.tar.gz -C /tmp
-          sudo install /tmp/harper-cli /usr/local/bin/harper
-      - run: vale sync
+      # Version pinned to the typos-cli verified locally for this lane.
+      - run: cargo install --locked typos-cli --version 1.53.0
       - run: typos
-      - run: vale docs/*.md README.md
-      # Harper has no ignore-file support and flags project terms; review-only.
-      - run: harper lint README.md || true
-      - run: find docs -maxdepth 1 -name '*.md' -print0 | xargs -0 -n1 harper lint || true
 
-  audit:
-    name: dependency audit
+  cross-linux:
+    name: cross-check (${{ matrix.target }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [aarch64-unknown-linux-musl, x86_64-unknown-linux-gnu]
     steps:
       - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@v1
-        with:
-          toolchain: 1.100.1
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-audit@0.23.0
-      - run: cargo audit
-
-  rustdoc:
-    name: rustdoc warnings
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@v1
-        with:
-          toolchain: 1.100.1
-      - run: RUSTDOCFLAGS="-D warnings" cargo doc --no-deps
+      - uses: Swatinem/rust-cache@v2
+      - name: Install pinned toolchain, then the cross target
+        run: |
+          cargo --version
+          rustup target add ${{ matrix.target }}
+      - run: cargo check --locked --all-targets --target ${{ matrix.target }}

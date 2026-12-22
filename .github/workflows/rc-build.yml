@@ -1,0 +1,96 @@
+name: rc-build
+
+# Build-only; a tag, release-pair PR or manual request must identify exact sources.
+on:
+  workflow_dispatch:
+    inputs:
+      vmcrate_sha:
+        description: Exact vmcrate commit SHA to build (full 40 hex)
+        required: true
+        type: string
+      vmicro_sha:
+        description: Exact vmicro commit SHA (must match any committed pair pin)
+        required: true
+        type: string
+  push:
+    tags: ['v*']
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/rc-build.yml'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'release/vmicro.sha'
+      - 'scripts/package-host-only.py'
+      - 'scripts/test-package-host-only.py'
+      - 'scripts/rc-build.sh'
+      - 'scripts/resolve-rc-pin.py'
+      - 'scripts/test-rc-pin.py'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  rc-build:
+    name: rc artefact pair from pinned SHAs (no publishing)
+    runs-on: macos-15
+    env:
+      VMCRATE_SHA: ${{ inputs.vmcrate_sha || github.sha }}
+      REQUESTED_VMICRO_SHA: ${{ inputs.vmicro_sha }}
+    steps:
+      - name: Validate source revision format before checkout
+        shell: bash
+        run: '[[ "$VMCRATE_SHA" =~ ^[0-9a-f]{40}$ ]]'
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.sha }}
+          path: release-tools
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/resolve-rc-pin.py
+            scripts/test-rc-pin.py
+            scripts/package-host-only.py
+            scripts/test-package-host-only.py
+          sparse-checkout-cone-mode: false
+      - uses: actions/checkout@v5
+        with:
+          repository: veltile/vmcrate
+          ref: ${{ inputs.vmcrate_sha || github.sha }}
+          path: veltile/vmcrate
+          persist-credentials: false
+      - name: Test pair selection
+        run: python3 -I release-tools/scripts/test-rc-pin.py
+      - name: Test deterministic host-only packaging
+        run: python3 -I release-tools/scripts/test-package-host-only.py
+      - name: Resolve the exact engine revision
+        id: pair
+        shell: bash
+        run: |
+          set -euo pipefail
+          pin=$(python3 -I release-tools/scripts/resolve-rc-pin.py veltile/vmcrate "$VMCRATE_SHA" "$GITHUB_EVENT_NAME" "$REQUESTED_VMICRO_SHA")
+          printf 'vmicro=%s\n' "$pin" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v5
+        with:
+          repository: veltile/vmicro
+          ref: ${{ steps.pair.outputs.vmicro }}
+          path: veltile/vmicro
+          persist-credentials: false
+      - name: Build the RC artefact pair
+        env:
+          VMICRO_SHA: ${{ steps.pair.outputs.vmicro }}
+        run: |
+          cd veltile/vmcrate
+          bash scripts/rc-build.sh \
+            --vmcrate . --vmcrate-sha "$VMCRATE_SHA" \
+            --vmicro ../vmicro --vmicro-sha "$VMICRO_SHA" \
+            --out "$RUNNER_TEMP/rc-out"
+      - name: Upload the RC output directory (never a release)
+        uses: actions/upload-artifact@v6
+        with:
+          name: veltile-rc-${{ inputs.vmcrate_sha || github.sha }}
+          path: ${{ runner.temp }}/rc-out/veltile-rc-*/
+          if-no-files-found: error

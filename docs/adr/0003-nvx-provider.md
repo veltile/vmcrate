@@ -1,11 +1,14 @@
 # ADR 0003: Optional NVX microVM provider
 
+Status: historical — the surface this ADR describes was removed in the release candidate (see [ADR-0015](0015-release-candidate-surface.md)).
+
 > **Superseded historical decision.** OpenVMM has been removed from vmcrate.
 > MicroVM runtime now belongs to the separate `vmicro` repository, consumed as
-> a pinned binary. Full-VM tracks are Tart (macOS), vetu (Linux), and Hyper-V
-> (Windows). The proposal below records prior research only.
+> a pinned binary (ADR-0006). The release candidate has one full-VM track,
+> Tart on macOS; `vetu` was removed and Hyper-V is not a project driver
+> (ADR-0015). The proposal below records prior research only.
 
-Status: accepted design addition; no selectable or installed NVX backend yet.
+Status at the time: accepted design addition; no selectable or installed NVX backend yet.
 
 ## Context
 
@@ -37,4 +40,4 @@ NVX documents Linux KVM/MSHV and Windows WHP runners. No macOS/HVF runner is est
 
 Before enabling a functional provider, verify provision/create, start, agent command stdout/stderr/status, stop, cleanup, crash recovery and persistent identity on a supported host. Test default absence of NIC/shares, explicit network policy, resource/disk limits and safe capture/restore semantics. The provider must not expose host management authority to its guest.
 
-See `../migration/archive-openvmm/nvx-integration.md`, `nvx-adapter-design.md`, and `nvx-security.md` for source contracts and implementation gates.
+Historical evidence from the superseded evaluation is preserved in the ARM64 prerelease source snapshot: [integration notes](https://github.com/veltile/vmcrate/blob/c2a073fda4d586a9a3090b54a22adfea9e98a8f2/docs/migration/archive-openvmm/nvx-integration.md), [adapter design](https://github.com/veltile/vmcrate/blob/c2a073fda4d586a9a3090b54a22adfea9e98a8f2/docs/migration/archive-openvmm/nvx-adapter-design.md), and [security review](https://github.com/veltile/vmcrate/blob/c2a073fda4d586a9a3090b54a22adfea9e98a8f2/docs/migration/archive-openvmm/nvx-security.md). These documents are not current support guidance.

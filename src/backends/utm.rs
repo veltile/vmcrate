@@ -1,0 +1,440 @@
+//! UTM project capability boundary. Only stopped import is admitted.
+//!
+//! Accepting the manifest spelling only admits a read-only plan. Runtime
+//! status consumes an independently committed import receipt and never
+//! derives a UUID from the manifest, a machine name, or a caller probe.
+
+use crate::{
+    application::exit::{self, Failure},
+    project::{MachineSpec, TargetSpec},
+};
+#[cfg(any(test, all(target_os = "macos", target_arch = "aarch64")))]
+use anyhow::Context as _;
+use anyhow::{Result, bail};
+use serde::{Deserialize, Serialize};
+use std::{path::Path, time::Duration};
+
+pub(crate) const PREVIEW: &str = "macos/arm64 full/utm (preview; apply blocked)";
+pub(crate) const APPLY_BLOCKED: &str = "UTM Apply is disabled: approved launch, accessory isolation and checked shutdown are unavailable";
+pub(crate) const MUTATION_BLOCKED: &str = "UTM shutdown and deletion are not admitted";
+pub(crate) const GUEST_BLOCKED: &str = "UTM has no authenticated guest exec, stats or logs channel";
+
+pub(crate) fn requested(spec: &MachineSpec) -> bool {
+    spec.driver.as_deref() == Some("utm")
+}
+
+pub(crate) fn admission_reason(mode: &str, target: Option<&TargetSpec>) -> &'static str {
+    admission_reason_for(
+        cfg!(all(target_os = "macos", target_arch = "aarch64")),
+        mode,
+        target,
+    )
+}
+
+pub(crate) fn admission_reason_for(
+    preview_host: bool,
+    mode: &str,
+    target: Option<&TargetSpec>,
+) -> &'static str {
+    if !preview_host {
+        "the UTM project preview requires a macOS/arm64 host"
+    } else if mode != "full" {
+        "UTM requires mode: full; use the native micro profile for microVMs"
+    } else if target.is_some_and(|target| target.os != "linux" || target.arch != "arm64") {
+        "the first UTM project profile is limited to ARM64 Linux guests"
+    } else {
+        APPLY_BLOCKED
+    }
+}
+
+pub(super) fn limits(cpu: u32, memory: u32) -> bool {
+    (1..=8).contains(&cpu) && (128..=4096).contains(&memory)
+}
+
+pub(crate) fn check_preview(spec: &MachineSpec) -> Result<()> {
+    let reason = admission_reason(spec.mode.as_deref().unwrap_or(""), spec.target.as_ref());
+    if reason != APPLY_BLOCKED {
+        return exit::fail(Failure::Unsupported, format!("{}: {reason}", spec.name));
+    }
+    if !limits(spec.cpu.unwrap_or(2), spec.memory_mib.unwrap_or(512)) {
+        return exit::fail(
+            Failure::Invalid,
+            format!("{}: UTM requires 1–8 CPUs and 128–4096 MiB", spec.name),
+        );
+    }
+    if [
+        &spec.policy_network,
+        &spec.policy_transfer,
+        &spec.policy_exec,
+        &spec.policy_tty,
+    ]
+    .iter()
+    .any(|rule| rule.is_some() && rule.as_ref().and_then(Option::as_deref) != Some("deny"))
+        || spec.readiness.is_some()
+        || !spec.services.is_empty()
+        || spec.ttl.is_some()
+        || spec.profile.is_some()
+        || spec.disk_gb.is_some()
+    {
+        return exit::fail(
+            Failure::Unsupported,
+            format!(
+                "{}: UTM preview admits no readiness promise, network, guest operation, transfer, TTY or service",
+                spec.name
+            ),
+        );
+    }
+    if !spec.image.as_ref().is_some_and(|image| {
+        let path = Path::new(image);
+        !path.is_absolute()
+            && !image.contains(['\r', '\n', '\\'])
+            && path.components().all(|part| {
+                matches!(
+                    part,
+                    std::path::Component::Normal(_) | std::path::Component::CurDir
+                )
+            })
+            && path.extension().is_some_and(|suffix| suffix == "utm")
+    }) || spec.image_digest.is_none()
+    {
+        return exit::fail(
+            Failure::Invalid,
+            format!(
+                "{}: UTM preview requires a project-relative .utm bundle and an explicit imageDigest (not opened or verified by Plan)",
+                spec.name
+            ),
+        );
+    }
+    Ok(())
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct OwnedImport {
+    schema: u8,
+    owner: String,
+    machine: String,
+    generation: String,
+    attempt: String,
+    /// The pre-effect reservation token must be retained in project state
+    /// and matched by the independent import completion record.
+    reservation: String,
+    uuid: String,
+    package: String,
+    package_device: u64,
+    package_inode: u64,
+    config_sha256: String,
+}
+
+/// Exact project record expected to own a UTM import.
+pub(crate) struct ImportExpectation<'a> {
+    pub owner: &'a str,
+    pub machine: &'a str,
+    pub generation: &'a str,
+    pub attempt: &'a str,
+    pub reservation: Option<&'a str>,
+}
+
+impl OwnedImport {
+    pub(crate) fn check_binding(&self, expected: ImportExpectation<'_>) -> Result<()> {
+        let ImportExpectation {
+            owner,
+            machine,
+            generation,
+            attempt,
+            reservation,
+        } = expected;
+        if self.schema != 1
+            || self.owner != owner
+            || self.machine != machine
+            || self.generation != generation
+            || self.attempt != attempt
+            || reservation != Some(self.reservation.as_str())
+            || !canonical_uuid(&self.uuid)
+            || !lower_hex(&self.reservation, 32)
+            || !lower_hex(&self.config_sha256, 64)
+            || !canonical_package_spelling(&self.package)
+            || self.package_inode == 0
+        {
+            bail!("UTM import ownership receipt is missing, malformed, or mismatched");
+        }
+        Ok(())
+    }
+
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    pub(crate) fn observe(&self, timeout: Duration) -> Result<&'static str> {
+        native::observe(self, timeout)
+    }
+
+    #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+    pub(crate) fn observe(&self, _timeout: Duration) -> Result<&'static str> {
+        exit::fail(
+            Failure::Unsupported,
+            "UTM observation requires a macOS/arm64 host",
+        )
+    }
+}
+
+fn lower_hex(value: &str, length: usize) -> bool {
+    value.len() == length
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+fn canonical_uuid(value: &str) -> bool {
+    value.len() == 36
+        && value.bytes().enumerate().all(|(i, byte)| {
+            if [8, 13, 18, 23].contains(&i) {
+                byte == b'-'
+            } else {
+                byte.is_ascii_digit() || (b'A'..=b'F').contains(&byte)
+            }
+        })
+        && value.bytes().any(|byte| byte != b'-' && byte != b'0')
+}
+
+fn canonical_package_spelling(value: &str) -> bool {
+    let path = Path::new(value);
+    path.is_absolute()
+        && path.extension().is_some_and(|suffix| suffix == "utm")
+        && !value.contains(['\r', '\n', '\t', '\0'])
+        && value.as_bytes().first() == Some(&b'/')
+        && value
+            .split('/')
+            .skip(1)
+            .all(|component| !matches!(component, "" | "." | ".."))
+}
+
+#[cfg(any(test, all(target_os = "macos", target_arch = "aarch64")))]
+fn parse_observation(bytes: &[u8], receipt: &OwnedImport) -> Result<&'static str> {
+    if bytes.len() > 4096 {
+        bail!("UTM status report exceeds its size bound");
+    }
+    let output = std::str::from_utf8(bytes).context("UTM status was not UTF-8")?;
+    let Some(output) = output.strip_suffix('\n') else {
+        bail!("UTM status report is empty or incomplete");
+    };
+    let mut fields = output.split('\n');
+    if fields.next() != Some("VELTILE_UTM_STATUS_V1")
+        || fields.next() != Some(receipt.uuid.as_str())
+        || fields.next() != Some(receipt.package.as_str())
+        || fields.next() != Some("apple_linux")
+    {
+        bail!("UTM did not confirm the exact owned UUID, package and backend");
+    }
+    let state = match fields.next() {
+        Some("stopped") => "utm_provider_stopped",
+        Some("started") => "utm_provider_started",
+        Some("transition") => "utm_provider_transition",
+        _ => bail!("UTM returned an unknown provider state"),
+    };
+    if fields.next().is_some() {
+        bail!("UTM returned unexpected status fields");
+    }
+    Ok(state)
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+pub(crate) mod prepare;
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+mod native {
+    use super::{OwnedImport, parse_observation};
+    use anyhow::{Context as _, Result, bail};
+    use sha2::{Digest, Sha256};
+    use std::{
+        fs::{self, OpenOptions},
+        io::Read as _,
+        os::fd::{AsRawFd as _, FromRawFd as _},
+        os::unix::fs::{MetadataExt as _, OpenOptionsExt as _},
+        path::Path,
+        process::Command,
+        time::{Duration, Instant},
+    };
+
+    pub(super) fn verify_package(receipt: &OwnedImport) -> Result<()> {
+        let path = Path::new(&receipt.package);
+        if path.canonicalize()? != path {
+            bail!("UTM owned bundle is no longer at its canonical path");
+        }
+        let directory = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
+            .open(path)?;
+        let metadata = directory.metadata()?;
+        // SAFETY: geteuid has no arguments or shared state supplied by Rust.
+        let uid = unsafe { libc::geteuid() };
+        if !metadata.is_dir()
+            || metadata.uid() != uid
+            || metadata.mode() & 0o022 != 0
+            || metadata.dev() != receipt.package_device
+            || metadata.ino() != receipt.package_inode
+        {
+            bail!("UTM owned bundle no longer matches the retained directory identity");
+        }
+        // SAFETY: use the held, valid directory descriptor and one static
+        // NUL-terminated basename; no mode is needed without O_CREAT.
+        let fd = unsafe {
+            libc::openat(
+                directory.as_raw_fd(),
+                c"config.plist".as_ptr(),
+                libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC,
+            )
+        };
+        if fd < 0 {
+            return Err(std::io::Error::last_os_error().into());
+        }
+        // SAFETY: openat returned a fresh owned descriptor on success.
+        let file = unsafe { fs::File::from_raw_fd(fd) };
+        let metadata = file.metadata()?;
+        if !metadata.is_file()
+            || metadata.uid() != uid
+            || metadata.mode() & 0o022 != 0
+            || metadata.nlink() != 1
+        {
+            bail!("UTM configuration is not an owned regular file");
+        }
+        let mut bytes = Vec::new();
+        file.take(1024 * 1024 + 1).read_to_end(&mut bytes)?;
+        if bytes.len() > 1024 * 1024
+            || format!("{:x}", Sha256::digest(&bytes)) != receipt.config_sha256
+        {
+            bail!("UTM configuration no longer matches the receipt");
+        }
+        let current = fs::symlink_metadata(path)?;
+        if !current.is_dir()
+            || current.dev() != receipt.package_device
+            || current.ino() != receipt.package_inode
+        {
+            bail!("UTM owned bundle was replaced during verification");
+        }
+        Ok(())
+    }
+
+    pub(super) fn observe(receipt: &OwnedImport, timeout: Duration) -> Result<&'static str> {
+        let deadline = Instant::now()
+            .checked_add(timeout)
+            .context("UTM status deadline is invalid")?;
+        verify_package(receipt)?;
+        let app = super::prepare::preflight_app_before(deadline)?;
+        let mut command = Command::new("/usr/bin/osascript");
+        command.env_clear().args([
+            "-e",
+            include_str!("utm/status.applescript"),
+            "--",
+            &receipt.uuid,
+        ]);
+        let remaining = deadline
+            .saturating_duration_since(Instant::now())
+            .min(Duration::from_secs(5));
+        let output = crate::backends::run_bounded(&mut command, remaining, "UTM owned status")?;
+        if !output.status.success() || !output.stderr.is_empty() {
+            bail!("UTM owned status was refused or unavailable");
+        }
+        let state = parse_observation(&output.stdout, receipt)?;
+        super::prepare::same_app_before(app, deadline)?;
+        verify_package(receipt)?;
+        if Instant::now() >= deadline {
+            bail!("UTM status proof exceeded the shared deadline");
+        }
+        Ok(state)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn receipt() -> OwnedImport {
+        OwnedImport {
+            schema: 1,
+            owner: "owner".into(),
+            machine: "smoke".into(),
+            generation: "generation".into(),
+            attempt: "attempt".into(),
+            reservation: "ab".repeat(16),
+            uuid: "16E71E6A-33FE-4EFA-A603-882EC3E3D869".into(),
+            package: "/private/example.utm".into(),
+            package_device: 2,
+            package_inode: 3,
+            config_sha256: "cd".repeat(32),
+        }
+    }
+
+    fn expected_import(reservation: Option<&str>) -> ImportExpectation<'_> {
+        ImportExpectation {
+            owner: "owner",
+            machine: "smoke",
+            generation: "generation",
+            attempt: "attempt",
+            reservation,
+        }
+    }
+
+    fn evaluate(receipt: &OwnedImport) -> Result<()> {
+        receipt.check_binding(expected_import(Some(&"ab".repeat(16))))
+    }
+
+    #[test]
+    fn owned_import_requires_the_exact_committed_reservation_and_scope() {
+        let r = receipt();
+        let token = "ab".repeat(16);
+        assert!(evaluate(&r).is_ok());
+        assert!(r.check_binding(expected_import(None)).is_err());
+        assert!(
+            r.check_binding(ImportExpectation {
+                attempt: "second",
+                ..expected_import(Some(&token))
+            })
+            .is_err()
+        );
+        assert!(
+            r.check_binding(ImportExpectation {
+                owner: "other",
+                ..expected_import(Some(&token))
+            })
+            .is_err()
+        );
+        for package in [
+            "/private/../example.utm",
+            "//private/example.utm",
+            "example.utm",
+            "/private/example.utm\n",
+        ] {
+            let mut other = r.clone();
+            other.package = package.into();
+            assert!(evaluate(&other).is_err());
+        }
+        let mut other = r.clone();
+        other.uuid = "00000000-0000-0000-0000-000000000000".into();
+        assert!(evaluate(&other).is_err());
+    }
+
+    #[test]
+    fn observed_provider_state_never_proves_guest_readiness() {
+        let r = receipt();
+        let raw = |uuid: &str, path: &str, backend: &str, state: &str| {
+            format!("VELTILE_UTM_STATUS_V1\n{uuid}\n{path}\n{backend}\n{state}\n")
+        };
+        let report = raw(&r.uuid, &r.package, "apple_linux", "started");
+        assert_eq!(
+            parse_observation(report.as_bytes(), &r).unwrap(),
+            "utm_provider_started"
+        );
+        for broken in [
+            String::new(),
+            report.trim_end().into(),
+            report.repeat(2),
+            raw("foreign", &r.package, "apple_linux", "started"),
+            raw(&r.uuid, "/private/foreign.utm", "apple_linux", "started"),
+            raw(&r.uuid, &r.package, "qemu", "started"),
+            raw(&r.uuid, &r.package, "apple_linux", "ready"),
+        ] {
+            assert!(
+                parse_observation(broken.as_bytes(), &r).is_err(),
+                "{broken}"
+            );
+        }
+    }
+}

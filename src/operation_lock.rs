@@ -28,6 +28,28 @@ pub enum AdmissionMode {
     Exclusive,
 }
 
+/// Another cooperating vmcrate process held a required lock for the whole
+/// acquisition budget. The operation had no effect; it is safe to retry once
+/// that process finishes. Typed so the exit-code contract can name it
+/// instead of matching the message.
+#[derive(Debug)]
+pub struct Busy {
+    pub description: String,
+    pub waited_ms: u128,
+}
+
+impl std::fmt::Display for Busy {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            out,
+            "{} is busy (operation lock timed out after {} ms)",
+            self.description, self.waited_ms
+        )
+    }
+}
+
+impl std::error::Error for Busy {}
+
 /// RAII guard for the global admission lock and zero or more VM operation locks.
 ///
 /// Names are validated, sorted, and deduplicated before any lock is acquired.
@@ -102,6 +124,27 @@ impl OperationLocks {
         Self::acquire(state, admission, names, timeout_from_env()?)
     }
 
+    /// Exclude cooperating VM mutations, then verify the selected metadata
+    /// revision while the same admission guard is held. Keep the returned guard
+    /// alive through all dependent mutations. Call already-unlocked internal
+    /// handlers: reacquiring admission would deadlock. Runtime verification
+    /// is separate; external edits and direct hypervisor calls do not lock here.
+    pub fn acquire_for_metadata_revision(
+        state: &State,
+        expected: &crate::state::VmMetadataRevision,
+        timeout: Duration,
+    ) -> Result<Self> {
+        if state.dir.canonicalize()? != expected.root {
+            bail!("VM metadata revision belongs to a different state root");
+        }
+        let guard = Self::acquire(state, AdmissionMode::Exclusive, &expected.names, timeout)?;
+        let current = state.vm_metadata_revision(&expected.names)?;
+        if current.root != expected.root || current.fingerprint != expected.fingerprint {
+            bail!("VM metadata revision changed; recompute the plan before mutating state");
+        }
+        Ok(guard)
+    }
+
     /// VM names held by this guard, in the acquisition order.
     pub fn names(&self) -> &[String] {
         &self.names
@@ -127,10 +170,11 @@ fn acquire_file(
                 return Err(error).with_context(|| format!("cannot acquire {description}"));
             }
             Err(TryLockError::WouldBlock) if Instant::now() >= deadline => {
-                bail!(
-                    "{description} is busy (operation lock timed out after {} ms)",
-                    timeout.as_millis()
-                );
+                return Err(Busy {
+                    description: description.to_owned(),
+                    waited_ms: timeout.as_millis(),
+                }
+                .into());
             }
             Err(TryLockError::WouldBlock) => {
                 let remaining = deadline.saturating_duration_since(Instant::now());
@@ -330,6 +374,106 @@ fn check_lock_file(file: &File, path: &Path, _expected: Option<&fs::Metadata>) -
 #[cfg(test)]
 mod unit_tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn revision_test_writer_child() {
+        let Some(root) = std::env::var_os("VMCRATE_METADATA_REVISION_TEST_ROOT") else {
+            return;
+        };
+        let expected_busy = std::env::var_os("VMCRATE_METADATA_REVISION_EXPECT_BUSY").is_some();
+        let state = State::new(root);
+        let names = vec!["worker".to_owned()];
+        let result = OperationLocks::acquire(&state, AdmissionMode::Shared, &names, Duration::ZERO);
+        if expected_busy {
+            assert!(result.err().unwrap().to_string().contains("is busy"));
+        } else {
+            let _guard = result.unwrap();
+            state.set_conf_key("worker", "CPU", "2").unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn metadata_revision_serializes_with_existing_cross_process_admission() {
+        let dir = crate::testutil::TempDir::new(&std::env::temp_dir(), "metadata-revision-lock");
+        let state = State::new(dir.path());
+        state
+            .write_conf("worker", &[("CPU".to_owned(), "1".to_owned())].into())
+            .unwrap();
+        let names = vec!["worker".to_owned()];
+        let expected = state.vm_metadata_revision(&names).unwrap();
+        assert!(
+            !state.operation_lock_dir().exists(),
+            "snapshot must not write state"
+        );
+        let run_writer = |busy| {
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+            child
+                .args([
+                    "--exact",
+                    "operation_lock::unit_tests::revision_test_writer_child",
+                ])
+                .env("VMCRATE_METADATA_REVISION_TEST_ROOT", dir.path())
+                .env_remove("VMCRATE_METADATA_REVISION_EXPECT_BUSY");
+            if busy {
+                child.env("VMCRATE_METADATA_REVISION_EXPECT_BUSY", "1");
+            }
+            let output = child.output().unwrap();
+            assert!(output.status.success(), "{output:?}");
+            assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+        };
+        let guard =
+            OperationLocks::acquire_for_metadata_revision(&state, &expected, Duration::ZERO)
+                .unwrap();
+        run_writer(true);
+        assert_eq!(state.conf_value("worker", "CPU", "").unwrap(), "1");
+        drop(guard);
+        run_writer(false);
+        assert_eq!(state.conf_value("worker", "CPU", "").unwrap(), "2");
+        let stale =
+            OperationLocks::acquire_for_metadata_revision(&state, &expected, Duration::ZERO);
+        assert!(
+            stale
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("revision changed")
+        );
+        let current = state.vm_metadata_revision(&names).unwrap();
+        // The child writer just released the lock by exiting; release
+        // propagation across processes is not instantaneous, so this wait
+        // gets a REALISTIC bounded deadline — a zero try-lock here races
+        // the child's teardown under load (review: every bounded waiter
+        // needs a realistic deadline).
+        let _fresh_guard =
+            OperationLocks::acquire_for_metadata_revision(&state, &current, Duration::from_secs(2))
+                .unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn metadata_revision_rejects_wrong_scope_and_non_regular_records() {
+        let original =
+            crate::testutil::TempDir::new(&std::env::temp_dir(), "metadata-revision-original");
+        let other = crate::testutil::TempDir::new(&std::env::temp_dir(), "metadata-revision-other");
+        let state = State::new(original.path());
+        let foreign = State::new(other.path());
+        let names = vec!["worker".to_owned()];
+        let absent = state.vm_metadata_revision(&names).unwrap();
+        assert!(
+            OperationLocks::acquire_for_metadata_revision(&foreign, &absent, Duration::ZERO,)
+                .is_err()
+        );
+        assert!(!foreign.operation_lock_dir().exists());
+        fs::write(state.mounts_file("worker"), "").unwrap();
+        assert!(state.vm_metadata_revision(&names).unwrap() != absent);
+        std::os::unix::fs::symlink(state.mounts_file("worker"), state.conf_file("worker")).unwrap();
+        assert!(state.vm_metadata_revision(&names).is_err());
+        fs::remove_file(state.conf_file("worker")).unwrap();
+        fs::hard_link(state.mounts_file("worker"), state.conf_file("worker")).unwrap();
+        assert!(state.vm_metadata_revision(&names).is_err());
+    }
 
     #[test]
     fn names_are_validated_sorted_and_deduplicated() {

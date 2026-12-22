@@ -14,6 +14,7 @@ use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 use tracing_subscriber::Layer;
 use tracing_subscriber::fmt::format::{Format, Writer};
 use tracing_subscriber::fmt::{FmtContext, FormatEvent, FormatFields};
@@ -31,6 +32,13 @@ mod unix {
     use std::io;
     use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
     use std::path::Path;
+
+    pub(super) fn open_provider_log(path: &Path) -> io::Result<fs::File> {
+        fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
+            .open(path)
+    }
 
     /// Create `dir` and any missing parents with `mode` permissions.
     pub(super) fn create_dir_all(dir: &Path, mode: u32) -> io::Result<()> {
@@ -153,7 +161,7 @@ mod windows {
     const UNSUPPORTED: &str =
         "private log files (POSIX modes + O_NOFOLLOW) are not supported on Windows hosts yet";
 
-    fn unsupported() -> io::Error {
+    pub(super) fn unsupported() -> io::Error {
         io::Error::new(io::ErrorKind::Unsupported, UNSUPPORTED)
     }
 
@@ -168,6 +176,7 @@ mod windows {
     }
 
     /// Fail closed: no `O_NOFOLLOW`-equivalent append open yet.
+    #[cfg(test)]
     pub(super) fn open_append_nofollow(_path: &Path, _mode: u32) -> io::Result<fs::File> {
         Err(unsupported())
     }
@@ -240,6 +249,7 @@ static EVENTS_PATH: OnceLock<PathBuf> = OnceLock::new();
 /// Install the event/audit paths without installing a tracing subscriber.
 /// The hidden runtime worker deliberately skips CLI logging initialization,
 /// but its guest and egress events must still reach the shared log.
+#[cfg(unix)]
 pub fn init_paths(state_dir: &Path) {
     let log_dir = state_dir.join("logs");
     if fs::create_dir_all(&log_dir).is_err() {
@@ -247,6 +257,12 @@ pub fn init_paths(state_dir: &Path) {
     }
     let _ = AUDIT_PATH.set(log_dir.join("audit.log"));
     let _ = EVENTS_PATH.set(log_dir.join("events.jsonl"));
+}
+
+/// Refuse unsupported private log paths before creating or registering them.
+#[cfg(not(unix))]
+pub fn init_paths(_state_dir: &Path) -> std::io::Result<()> {
+    Err(windows::unsupported())
 }
 
 /// The default event format, but every formatted line passes through the
@@ -285,6 +301,7 @@ pub fn init(verbose: u8, quiet: bool, state_dir: &Path) -> Result<()> {
     prune_logs(&log_dir, LOG_RETENTION_DAYS)?;
 
     // The audit trail matters more than the debug stream: enable it first.
+    #[cfg(unix)]
     init_paths(state_dir);
 
     let stderr_filter = match std::env::var("RUST_LOG") {
@@ -333,18 +350,28 @@ pub fn audit(event: &str, subject: &str, detail: &str) {
     let Some(path) = AUDIT_PATH.get() else {
         return;
     };
-    let _ = append_audit_line(path, event, subject, detail);
+    static REPORTED: AtomicBool = AtomicBool::new(false);
+    report_append_failure(
+        "audit",
+        &REPORTED,
+        append_audit_line(path, event, subject, detail),
+    );
 }
 
-/// The pure worker behind `audit` — testable against a temp file.
+/// Append one redacted audit record with the platform privacy checks.
 pub fn append_audit_line(path: &Path, event: &str, subject: &str, detail: &str) -> Result<()> {
-    let ts = jiff::Zoned::now()
-        .strftime("%Y-%m-%dT%H:%M:%S%z")
-        .to_string();
-    let line = format!("{ts} {event} {} {}\n", one_line(subject), one_line(detail));
-    let mut f = host::open_append(path, 0o600)?;
-    f.write_all(line.as_bytes())?;
+    let mut file = host::open_append(path, 0o600)?;
+    file.write_all(render_audit_line(event, subject, detail).as_bytes())?;
     Ok(())
+}
+
+fn render_audit_line(event: &str, subject: &str, detail: &str) -> String {
+    let now = jiff::Zoned::now();
+    let ts = now.strftime("%Y-%m-%dT%H:%M:%S%z");
+    let event = one_line(event);
+    let subject = one_line(subject);
+    let detail = one_line(detail);
+    format!("{ts} {event} {subject} {detail}\n")
 }
 
 /// Append one structured JSONL event (guest activity, egress decisions).
@@ -352,37 +379,42 @@ pub fn event(kind: &str, subject: &str, fields: &[(&str, &str)]) {
     let Some(path) = EVENTS_PATH.get() else {
         return;
     };
-    let _ = append_event_line(path, kind, subject, fields);
+    static REPORTED: AtomicBool = AtomicBool::new(false);
+    report_append_failure(
+        "events",
+        &REPORTED,
+        append_event_line(path, kind, subject, fields),
+    );
 }
 
-/// The pure worker behind `event` — testable against a temp file.
+// Suppress floods and omit paths, payloads and OS error strings from the warning.
+fn report_append_failure(stream: &'static str, reported: &AtomicBool, result: Result<()>) {
+    if let Err(error) = result
+        && !reported.swap(true, Ordering::Relaxed)
+    {
+        let io_kind = error
+            .downcast_ref::<std::io::Error>()
+            .map(std::io::Error::kind);
+        tracing::warn!(target: "vmcrate::logging", stream, ?io_kind, "Private log append failed");
+    }
+}
+
+#[cfg(unix)]
 const EVENTS_MAX_BYTES: u64 = 8 * 1024 * 1024;
+#[cfg(unix)]
 static EVENTS_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// Append one redacted event as a JSON line at `path`.
 ///
 /// The record includes a timestamp, event kind, subject, and supplied fields.
+#[cfg(unix)]
 pub fn append_event_line(
     path: &Path,
     kind: &str,
     subject: &str,
     fields: &[(&str, &str)],
 ) -> Result<()> {
-    let mut object = serde_json::Map::new();
-    object.insert(
-        "ts".into(),
-        jiff::Zoned::now()
-            .strftime("%Y-%m-%dT%H:%M:%S%z")
-            .to_string()
-            .into(),
-    );
-    object.insert("epoch".into(), jiff::Timestamp::now().as_second().into());
-    object.insert("kind".into(), kind.into());
-    object.insert("subject".into(), crate::secrets::redact(subject).into());
-    for (key, value) in fields {
-        object.insert((*key).into(), crate::secrets::redact(value).into());
-    }
-    let line = serde_json::to_string(&object)?;
+    let payload = render_event_line(kind, subject, fields)?;
     let _guard = EVENTS_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -392,17 +424,72 @@ pub fn append_event_line(
         let _ = fs::rename(path, &rotated);
     }
     let mut file = host::open_append_nofollow(path, 0o600)?;
-    let mut payload = line.into_bytes();
-    payload.push(b'\n');
     file.write_all(&payload)?;
     Ok(())
+}
+
+#[cfg(any(unix, test))]
+fn render_event_line(kind: &str, subject: &str, fields: &[(&str, &str)]) -> Result<Vec<u8>> {
+    let mut object = serde_json::Map::new();
+    object.insert(
+        "ts".into(),
+        jiff::Zoned::now()
+            .strftime("%Y-%m-%dT%H:%M:%S%z")
+            .to_string()
+            .into(),
+    );
+    object.insert("epoch".into(), jiff::Timestamp::now().as_second().into());
+    object.insert("kind".into(), crate::secrets::redact(kind).into());
+    object.insert("subject".into(), crate::secrets::redact(subject).into());
+    for (key, value) in fields {
+        if !matches!(*key, "ts" | "epoch" | "kind" | "subject") {
+            object.insert(
+                crate::secrets::redact(key).into_owned(),
+                crate::secrets::redact(value).into(),
+            );
+        }
+    }
+    let mut payload = serde_json::to_vec(&object)?;
+    payload.push(b'\n');
+    Ok(payload)
+}
+
+/// Refuse unsupported private event logs before inspecting or mutating paths.
+#[cfg(not(unix))]
+pub fn append_event_line(
+    _path: &Path,
+    _kind: &str,
+    _subject: &str,
+    _fields: &[(&str, &str)],
+) -> Result<()> {
+    Err(windows::unsupported().into())
 }
 
 /// Read at most `max_bytes` from the end of a log, dropping a partial first
 /// line. Keeps `events`/`tui` bounded on large streams.
 pub fn read_tail(path: &Path, max_bytes: u64) -> Result<String> {
+    tail_from_file(fs::File::open(path)?, max_bytes)
+}
+
+/// A provider log is a regular file, never a pipe/device or a final symlink.
+pub(crate) fn read_provider_tail(path: &Path, max_bytes: u64) -> Result<String> {
+    #[cfg(unix)]
+    let file = unix::open_provider_log(path)?;
+    #[cfg(not(unix))]
+    let file = {
+        if !fs::symlink_metadata(path)?.is_file() {
+            anyhow::bail!("provider log is not a regular file");
+        }
+        fs::File::open(path)?
+    };
+    if !file.metadata()?.is_file() {
+        anyhow::bail!("provider log is not a regular file");
+    }
+    tail_from_file(file, max_bytes)
+}
+
+fn tail_from_file(mut file: fs::File, max_bytes: u64) -> Result<String> {
     use std::io::{Read, Seek, SeekFrom};
-    let mut file = fs::File::open(path)?;
     let len = file.metadata()?.len();
     let start = len.saturating_sub(max_bytes);
     file.seek(SeekFrom::Start(start))?;
@@ -489,7 +576,93 @@ mod tests {
     }
 
     #[test]
+    fn append_failure_warns_once_without_raw_error() {
+        #[derive(Clone, Default)]
+        struct Capture(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+        impl Write for Capture {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().write(bytes)
+            }
+
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let capture = Capture::default();
+        let writer = capture.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .without_time()
+            .with_ansi(false)
+            .with_writer(move || writer.clone())
+            .finish();
+        let reported = AtomicBool::new(false);
+        tracing::subscriber::with_default(subscriber, || {
+            report_append_failure("events", &reported, Ok(()));
+            assert!(!reported.load(Ordering::Relaxed));
+            for _ in 0..2 {
+                report_append_failure(
+                    "events",
+                    &reported,
+                    Err(std::io::Error::new(
+                        std::io::ErrorKind::PermissionDenied,
+                        "must-not-leak-path",
+                    )
+                    .into()),
+                );
+            }
+        });
+        let output = String::from_utf8(capture.0.lock().unwrap().clone()).unwrap();
+        assert_eq!(output.matches("Private log append failed").count(), 1);
+        assert!(output.contains("events"));
+        assert!(output.contains("PermissionDenied"));
+        assert!(!output.contains("must-not-leak-path"));
+    }
+
+    #[test]
     fn audit_line_is_redacted_and_single_line() {
+        crate::secrets::register("audit-fixture-secret");
+        let line = render_audit_line(
+            "secret_pushed\naudit-fixture-secret",
+            "sandbox-x",
+            "value audit-fixture-secret\nwith newline",
+        );
+        assert!(line.contains("secret_pushed *** sandbox-x value *** with newline"));
+        assert_eq!(line.lines().count(), 1);
+        assert!(line.ends_with('\n'));
+        assert!(!line.contains("audit-fixture-secret"));
+    }
+
+    #[test]
+    fn event_line_is_json_and_redacted() {
+        crate::secrets::register("event-fixture-secret");
+        let line = render_event_line(
+            "egress-event-fixture-secret",
+            "sandbox-event-fixture-secret",
+            &[
+                ("reason-event-fixture-secret", "token event-fixture-secret"),
+                ("kind", "override"),
+                ("epoch", "override"),
+            ],
+        )
+        .unwrap();
+        assert!(line.ends_with(b"\n"));
+        assert_eq!(line.iter().filter(|&&byte| byte == b'\n').count(), 1);
+        let value: serde_json::Value = serde_json::from_slice(&line).unwrap();
+        assert_eq!(value["kind"], "egress-***");
+        assert_eq!(value["subject"], "sandbox-***");
+        assert_eq!(value["reason-***"], "token ***");
+        assert!(value["epoch"].is_i64());
+        assert!(
+            !String::from_utf8(line)
+                .unwrap()
+                .contains("event-fixture-secret")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_audit_write_is_redacted_single_line_and_private() {
         crate::secrets::register("s3cr3t-value");
         let dir = tmp_dir("audit");
         let path = dir.join("audit.log");
@@ -515,8 +688,9 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
-    fn event_line_is_json_and_redacted() {
+    fn unix_event_write_is_json_redacted_and_private() {
         crate::secrets::register("s3cr3t-value");
         let dir = tmp_dir("event");
         let path = dir.join("events.jsonl");
@@ -541,6 +715,53 @@ mod tests {
             0o600,
             "event files must be private"
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn unsupported_private_log_operations_leave_paths_untouched() -> Result<()> {
+        // Only a freshly and exclusively created disposable directory with
+        // small ordinary sentinels. Do not exercise retention/rotation.
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "vmcrate-unsupported-log-{}-{nonce}",
+            std::process::id()
+        ));
+        fs::create_dir(&root)?;
+        let state = root.join("missing-state");
+        let prior_audit = AUDIT_PATH.get().cloned();
+        let prior_events = EVENTS_PATH.get().cloned();
+        assert_eq!(
+            init_paths(&state).unwrap_err().kind(),
+            std::io::ErrorKind::Unsupported
+        );
+        assert!(!state.try_exists()?);
+        assert_eq!(AUDIT_PATH.get(), prior_audit.as_ref());
+        assert_eq!(EVENTS_PATH.get(), prior_events.as_ref());
+
+        let event = root.join("events.jsonl");
+        let retained = event.with_extension("jsonl.1");
+        let missing = root.join("missing.jsonl");
+        fs::write(&event, b"current fixture")?;
+        fs::write(&retained, b"retained fixture")?;
+        for path in [&event, &missing] {
+            let error = append_event_line(path, "fixture", "example", &[]).unwrap_err();
+            assert_eq!(
+                error
+                    .downcast_ref::<std::io::Error>()
+                    .map(std::io::Error::kind),
+                Some(std::io::ErrorKind::Unsupported)
+            );
+        }
+        assert_eq!(fs::read(&event)?, b"current fixture");
+        assert_eq!(fs::read(&retained)?, b"retained fixture");
+        assert!(!missing.try_exists()?);
+        fs::remove_file(event)?;
+        fs::remove_file(retained)?;
+        fs::remove_dir(root)?;
+        Ok(())
     }
 
     #[test]

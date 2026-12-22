@@ -2,189 +2,289 @@
 
 <p align="center"><img src="docs/assets/kraken.png" alt="Маскот vmcrate — кракен" width="160"></p>
 
-**VM-оркестратор общего назначения для разработки, GUI-десктопов и опциональных изолированных сессий ИИ-агентов.** Направления для полноценных VM: Tart на macOS, vetu на Linux и Hyper-V на Windows. Runtime microVM находится в отдельном проекте `vmicro` и используется как закреплённый бинарный файл; этот репозиторий не заявляет live-поддержку microVM. Явно выбирайте каталоги для общего доступа, передавайте секреты отдельно и управляйте проектом из нескольких VM через CLI.
+**vmcrate управляет декларативными VM-проектами для безопасной работы ИИ-агентов.**
+Проект — это один манифест `apiVersion: veltile.dev/v1alpha1`, `kind: Project`,
+в котором перечислены нужные машины. Одна командная поверхность управляет всем:
 
-> [English](README.md) · [Вики для пользователей и операторов](wiki/README.md) · [Пользовательские сценарии и реальные проверки](USER_CASES.md)
+```
+vmcrate project <validate|plan|apply|status|exec|stats|tui|logs|stop|destroy>
+```
 
-[![Rust](https://img.shields.io/badge/Rust-CLI-orange?logo=rust)](https://www.rust-lang.org/) [![Tart](https://img.shields.io/badge/Tart-macOS%20host-blue?logo=apple)](https://tart.run/) [![Гости Tart](https://img.shields.io/badge/Tart%20guests-macOS%20%2B%20Linux-blue)](https://tart.run/) [![vetu](https://img.shields.io/badge/vetu-Linux%20host-yellow?logo=linux)](https://github.com/openai/vetu) [![Гости vetu](https://img.shields.io/badge/vetu%20guests-Linux-yellow)](https://github.com/openai/vetu)
+> [English version](README.md) · [Вики пользователя](wiki/README.md) · [Оглавление документации](docs/README.md)
 
-## Возможности
+[Кандидат 0.2.0-rc.2](docs/releases/0.2.0-rc.2.md) сохраняет интерфейс проектов версии 0.1.1. Прежний императивный
+менеджер VM и его команды (`create`, `start`, `rm`, `compose`, `run`, `init`, …),
+режим GUI-десктопа, хост-маунты, секреты, OAuth, песочницы, Sandboxfile, а также
+драйвер vetu удалены; история релизов живёт в Git. Hyper-V — не драйвер проекта:
+код его адаптера остаётся в дереве, недостижимый из поставляемой поверхности,
+для будущей работы над Windows.
 
-- Создание, запуск, просмотр состояния и удаление VM из терминала, включая GUI-десктопы.
-- GUI-десктопы, headless-разработка и multi-VM проекты — первоклассные режимы; изолированная песочница агента включается опционально.
-- Список host-aware профилей песочниц: `vmcrate sandboxes [--json]` и выбор через `create --sandbox NAME`.
-- Общий доступ только к разрешённым каталогам; `sanitize` передаёт гостю отфильтрованную read-only копию.
-- Хранение секретов отдельно от аргументов команд и доставка в гостя через SSH/SCP.
-- Идемпотентные provision-скрипты и сборка переиспользуемых образов из `Sandboxfile.yaml`.
-- Управление проектами из нескольких VM через compose, зависимости, профили и сеть между гостями.
-- Логи приложения и audit-журнал решений безопасности.
+## Что даёт проект
 
-## Режимы
+- **Декларируйте машины, а не скрипты.** Манифест задаёт каждой машине режим, драйвер,
+  пиннированный образ, ресурсы и политику. `project apply` запускает ровно то, что
+  манифест допустил, в порядке `dependsOn` (машины, не зависящие друг от друга,
+  стартуют в порядке имён) — без неявных подмен и без усыновления чужих VM.
+- **Запрещено по умолчанию.** Машина не может ничего делать с хостом, пока манифест
+  явно это не разрешит. `policy.exec: allow` — единственное, что открывает
+  `project exec`; всё остальное — передача файлов на хост, TTY, гостевая сеть —
+  в этом релизе запрещено или отклоняется.
+- **Типизированные результаты.** Каждая команда завершается одним из
+  документированных ниже кодов выхода и умеет печатать один версионированный
+  JSON-документ вместо текста.
+- **Статичное планирование.** `project plan` показывает, что сделает apply, не обращаясь
+  к провайдеру, не пиша состояние и ничего не скачивая.
 
-vmcrate — VM-first: выбирайте режим под задачу; agent-функции можно не
-использовать.
+## Требования
+
+| Профиль | Хост | Среда исполнения | Гость |
+|---|---|---|---|
+| `macos/arm64 full/tart` | Mac на Apple Silicon | [Tart](https://tart.run) 2.42.x | Linux arm64 |
+| `macos/arm64 micro/micro` | Mac на Apple Silicon | пиннированный бинарник `vmicro` (Apple Virtualization) | Linux arm64 |
+| `linux/arm64 micro/micro` | Linux-хост на arm64 | пиннированный бинарник `vmicro` (Firecracker/KVM) | Linux arm64 |
+
+Всё остальное — хосты Windows, хосты x86-64, `vetu`, Hyper-V (не драйвер проекта),
+любая другая пара
+режим/драйвер — отклоняется типизированным `unsupported` (код выхода 3). Гости —
+только Linux arm64. Поля `mode` и `driver` обязательны явно для каждой машины;
+ничего не подставляется по умолчанию.
+
+Драйвер `micro` использует отдельный пиннированный бинарник `vmicro`: укажите его
+в `VMCRATE_MICRO_BIN`, а при желании — ожидаемый SHA-256 в `VMCRATE_MICRO_SHA256`,
+тогда каждый запуск бинарника проверяется перед исполнением. Подробности — в
+[контракте vmicro](docs/micro/contract.md).
+
+## Установка предварительной версии ARM64
+
+Выберите нужный тег на [странице релизов](https://github.com/veltile/vmcrate/releases).
+Пока у RC.2 нет опубликованных файлов, кандидат доступен только в исходниках.
+Для RC.2 скачайте архив для **хоста**, файл `SHA256SUMS` и уведомления о лицензиях своей платформы:
+
+- macOS на Apple Silicon: `veltile-macos-arm64-0.2.0-rc.2-host-only.tar.xz`
+- Linux ARM64: `veltile-linux-arm64-0.2.0-rc.2-host-only.tar.gz`
+
+Положите архив и суммы в новую папку. Пример для macOS:
+
+```sh
+archive=veltile-macos-arm64-0.2.0-rc.2-host-only.tar.xz
+awk -v name="$archive" '$2 == name { print; found=1 } END { if (!found) exit 1 }' SHA256SUMS > selected.sha256 &&
+  shasum -a 256 -c selected.sha256 &&
+  tar -xf "$archive"
+```
+
+Внутри распакованной папки `bin/vmcrate --version` показывает версию, не запуская
+ВМ. Выбор движка и macOS helper описан в `INSTALL.md` в релизе. Ядро, гостевая
+файловая система, Tart, Firecracker и jailer в архив не входят. В файле
+`ACCEPTANCE.json` на странице конкретного тега перечислены проверенные бинарники,
+гость и хост. Старый тест во вложенном KVM не подтверждает ни RC.2, ни запуск на
+физическом Linux. Результаты по платформам приведены в [матрице поддержки](docs/support-matrix.md).
+
+## Быстрый старт — полная VM на macOS (Tart)
+
+Для существующего проекта сохраните исходный путь манифеста. Передавайте его через `-f` (для `validate` — позиционным аргументом). Перенос файла меняет идентификатор проекта. Имена уже зарегистрированных ВМ Tart сохраняются.
+
+Сохраните как `veltile.yaml`:
+
+```yaml
+apiVersion: veltile.dev/v1alpha1
+kind: Project
+machines:
+  - name: dev
+    mode: full
+    driver: tart
+    image: ghcr.io/cirruslabs/ubuntu
+    imageDigest: sha256:9e9d40768b0ebc54a2f63077bfd248c69c9f9bf0246539aa3d8668f5d0b35723
+    resources:
+      cpu: 2
+      memory_mib: 2048
+    policy:
+      exec: { mode: allow }
+```
+
+Имя репозитория не несёт тега; пин — поле `imageDigest`, и это должен быть дайджест,
+который вы реально допускаете. `project apply` ничего не скачивает: сначала сами
+положите пиннированную ссылку в локальный кеш Tart.
 
 ```bash
-# GUI-десктоп в окне
-vmcrate create desk --os macos --gui
-vmcrate start desk
-# Разовый запуск без окна переопределяет сохранённое предпочтение
-vmcrate start desk --headless
-
-# Headless-разработка
-vmcrate create dev --os linux
-vmcrate start dev
-
-# Проект из нескольких VM
-vmcrate compose -f vmcrate-compose.yaml up
-
-# Runtime microVM: отдельный проект vmicro, используется закреплённый бинарный файл
-
-# Опциональная изолированная сессия агента (host-mediated broker)
-vmcrate run --kit codex --provider NAME --workspace ~/Dev/proj --name agent-1
+tart pull ghcr.io/cirruslabs/ubuntu@sha256:9e9d40768b0ebc54a2f63077bfd248c69c9f9bf0246539aa3d8668f5d0b35723
 ```
 
-`vmcrate sandboxes` показывает backend/guest-профили и их возможности,
-включая GUI. Agent-команды (`run`, `--policy`, `--kit`, `--skill`, `runs`)
-дополнительные и не заменяют обычный lifecycle VM, mounts, секреты,
-provisioning и compose. Подробнее: [режимы работы](docs/architecture/workload-modes.md).
-
-## Поддержка хостов и гостей
-
-Полноценные VM: Tart (macOS), vetu (Linux) и Hyper-V (Windows). Runtime microVM развивается отдельно в проекте `vmicro` и используется как закреплённый бинарный файл.
-
-| Хост | Backend | Гости | GUI | Ограничения и подтверждения |
-|---|---|---|---|---|
-| macOS 13+ на Apple Silicon | [Tart](https://tart.run) 2.x | macOS, Linux | Да | Гость Windows не поддерживается. Live-проверено здесь: smoke-цикл Ubuntu (clone/start/IP/stop/delete). |
-| Linux | [vetu](https://github.com/openai/vetu) | Linux | Нет (только headless) | Через vmcrate нет host-маунтов и Rosetta. Адаптер прошёл только shim-тесты; live-запуска на Linux не было. |
-| Linux с установленным Tart | [Tart](https://tart.run) 2.x | macOS, Linux | Да | Адаптер разрешает выбор; live-запуск Linux/Tart здесь не проверялся (только shim-тесты). |
-| Windows | [Hyper-V](https://learn.microsoft.com/en-us/virtualization/hyper-v-on-windows/) (`hyperv`) | Windows, Linux | Да (`vmconnect`, Enhanced Session) | Адаптер реализован, но прошёл только shim-тесты — live-хоста Windows не было. Профили `hyperv-windows`/`hyperv-linux` остаются зарезервированными до live-хоста Windows и проверки гостя Windows. Host-маунты — односторонние копии при старте (`host_mounts = limited`: без живой синхронизации и обратной синхронизации, источники с буквой диска не поддерживаются); управляемая сеть соседей отклоняется. |
-| Любой хост | AVF (`apple`), QEMU | — | — | Зарезервировано, не реализовано; выбор завершается ошибкой. |
-
-Конфигурация задаёт backend по умолчанию; каждый сервис Compose может переопределить его через `backend: tart`, `backend: vetu` или `backend: hyperv`. План проверяет каждый сервис на совместимость с хостом до изменений. Управляемая сеть соседних VM (`links`, `compose net`, `net pair`) требует Tart для обоих связанных сервисов и общей NAT-сети; межbackend-связи отклоняются до создания VM. vmcrate не настраивает Linux bridge и маршрутизацию для vetu; его сеть по умолчанию локальна хосту. Вложенная виртуализация зависит от хоста и гипервизора.
-
-Сервис Compose может выбрать backend, если adapter поддерживается этим хостом. `apple` — псевдоним зарезервированного `avf`; имя `qwen` не распознаётся.
-
-Адаптер Hyper-V **реализован и прошёл только shim-тесты** — это не live-подтверждение. Live-запуска на Windows-хосте не было. Компиляция под Windows подтверждена (зелёный MSVC cross-check, жёсткий CI-gate), что доказывает только сборку. Отдельный runtime `vmicro` используется как закреплённый бинарный файл; этот репозиторий не заявляет live-поддержку microVM. Полные метки подтверждений: [матрица поддержки](docs/support-matrix.md).
-
-Заметки о релизе и ограничения проверок: [0.1.0](docs/releases/0.1.0.md). Публичное версионирование начинается с 0.1.0; прежние внутренние кандидаты заменены.
-
-## Установка
-
-На macOS установите Tart и системные SSH-утилиты, затем соберите vmcrate:
+Затем запустите проект:
 
 ```bash
-brew install openai/tools/tart
-scripts/install.sh --user
-hash -r
-command -v vmcrate && vmcrate --version      # ожидается vmcrate 0.1.0
-cmp -s target/release/vmcrate "$(command -v vmcrate)" && echo "byte-identical"
-vmcrate init
+vmcrate project validate veltile.yaml
+vmcrate project plan -f veltile.yaml
+vmcrate project apply -f veltile.yaml
+vmcrate project status -f veltile.yaml
+vmcrate project exec -f veltile.yaml dev -- uname -m
+vmcrate project stats -f veltile.yaml dev
+vmcrate project stop -f veltile.yaml
 ```
 
-На Linux установите vetu и настройте доступ к `/dev/kvm` и требуемые capabilities по его инструкции. Установите `ssh` и `scp`; `expect` необязателен (vmcrate использует OpenSSH askpass напрямую, а `expect` — только если он найден). `rsync` нужен для sanitized-маунтов (сейчас они поддерживаются только Tart). На Linux встроенные значения по умолчанию — vetu и Linux-гости; явно задавайте `backend = "vetu"` только при переопределении default. См. [инструкцию vetu](https://github.com/openai/vetu/blob/main/INSTALL.md) и [настройку vmcrate](wiki/configuration-and-troubleshooting.md).
+`stop` сохраняет диск. Для Tart доступны первый `apply` и штатный `stop`.
+Повторный `apply` оставляет работающую Tart VM без изменений только при точном
+совпадении идентификатора процесса. Возобновление остановленной Tart VM и её
+удаление запрещены как в CLI, так и в TUI. Проект не принимает под управление
+и не удаляет ВМ по имени. Чтобы разрешить сеть, добавьте
+`network: { mode: allow }` в профиле Tart: трафик гостя пойдёт через общую NAT-сеть Tart.
 
-## Быстрый старт на macOS/Tart
+## Быстрый старт — microVM (macOS или Linux на arm64)
+
+Микромашина работает из локального бандла образа — каталога с файлами `vmlinux`
+и `rootfs.ext4` — пиннированного по дайджесту. Путь разрешается относительно каталога
+манифеста.
+
+```yaml
+apiVersion: veltile.dev/v1alpha1
+kind: Project
+machines:
+  - name: sandbox
+    mode: micro
+    driver: micro
+    image: images/micro-linux-arm64
+    imageDigest: sha256:04cbad81b6c9f7b5608c8aeecddff57a3a836601169405847dc90f9aa03d6e3f
+    resources:
+      cpu: 1
+      memory_mib: 512
+    policy:
+      exec: { mode: allow }
+```
 
 ```bash
-vmcrate create dev --os macos --mount ~/Dev/myproject:work
-vmcrate start dev
-vmcrate keyinstall dev
-vmcrate exec dev uname -m
-vmcrate ssh dev
-vmcrate stop dev
-vmcrate rm dev -f
+vmcrate project validate veltile.yaml
+vmcrate project apply -f veltile.yaml
+vmcrate project exec -f veltile.yaml sandbox -- /path/to/program
 ```
 
-`exec` трактует каждый аргумент команды буквально и сохраняет его границу на POSIX-оболочках гостя. Чтобы намеренно использовать shell-операторы или подстановки, запустите `vmcrate exec dev sh -c 'команда с shell-синтаксисом'`. См. [контракт управляемого SSH-транспорта](docs/sandbox/ssh-transport.md).
+`imageDigest` в этом примере — иллюстрация; замените его дайджестом того бандла,
+который вы реально запускаете. У vmcrate нет команды, вычисляющей дайджест бандла:
+микробандлы публикуются content-addressed средствами vmicro
+(`vmicro image add` / `vmicro image resolve`, см.
+[контракт vmicro](docs/micro/contract.md)), поэтому берите дайджест у производителя
+бандла или из записи о его публикации. У микромашины нет сетевого устройства;
+`network: { mode: allow }` для неё отклоняется.
 
-Для Linux-гостя на Tart укажите `--os linux`. На Linux-хосте с vetu поддерживаются только Linux-гости. Первая загрузка образа может занимать несколько гигабайт.
+## Команды
 
-На Linux создайте гостя Linux командой `vmcrate create dev`, затем используйте те же `start`, `keyinstall`, `exec`, `stop` и `rm`. Значения по умолчанию для Linux — vetu и Linux; host-маунты на этом backend недоступны.
+| Команда | Действие |
+|---|---|
+| `vmcrate project validate FILE` | Проверить манифест по схеме; без провайдера и без записи состояния. |
+| `vmcrate project plan` | Показать действия, которые выполнил бы локальный apply. Статичен по контракту. |
+| `vmcrate project apply` | Запустить допущенные машины в порядке `dependsOn`; машины, не зависящие друг от друга, стартуют в порядке имён. |
+| `vmcrate project status` | Наблюдаемое состояние машин проекта. |
+| `vmcrate project exec MACHINE -- ARGV…` | Выполнить argv внутри допущенного гостя. Без shell-интерполяции. |
+| `vmcrate project stats MACHINE` | Метрики гостевого агента одной машины. |
+| `vmcrate project tui` | Живая панель состояния и гостевых метрик; `p` открывает тот же план, что CLI, без изменений; `a` показывает действия Apply, `s` готовит штатную остановку, `d` показывает удаление остановленных microVM. Подтверждение Apply/Stop — `y`, удаления — заглавная `Y`. Неоднозначные запуски не восстанавливаются автоматически. Клавиша `e` открывает ввод аргументов в виде массива JSON (например, `["/usr/bin/true"]`), после чего Exec для выбранного запуска требует явного подтверждения. Клавиша `l` открывает те же логи, что и CLI, с ограничением чтения и без изменений. Переключатель метрик (клавиша `m`) показывает ту же гостевую выборку, что `project stats`, для проверенного запуска выбранной машины. |
+| `vmcrate project logs MACHINE` | Ограниченный хвост провайдерского лога одной машины. |
+| `vmcrate project stop` | Остановить машины этого проекта; диски сохраняются. |
+| `vmcrate project destroy` | Показать диски остановленных microVM; с `--confirm` удалить их после проверки владения. Для Tart команда недоступна. |
 
-## Ресурсы VM и значения по умолчанию
+`plan`, `apply`, `status`, `exec`, `stats`, `tui`, `logs`, `stop` и `destroy` принимают
+`-f FILE` (по умолчанию `veltile.yaml`). `exec` принимает `--timeout N` (секунды, 1–300,
+по умолчанию 30) перед `--`. Глобальные флаги: `-v`/`-vv` поднимают уровень логов
+на stderr, `-q` заглушает их. `validate`, `plan`, `status`, `exec` и `stats` принимают
+`-o human` (явный текст) или `-o json`; `apply`, `stop`, `destroy`, `logs` и `tui`
+не принимают `-o`.
 
-Задайте общие defaults в `~/.config/vmcrate/config.toml`. Флаги `vmcrate create` переопределяют их для конкретной VM:
+## Вывод: строки или один JSON-документ
 
-```toml
-default_os = "macos"
-default_cpu = 4
-default_memory_mb = 4096
-default_disk_gb = 60
+Без `-o json` команды печатают для терминала строки с табуляцией: `plan` — строки
+`машина<TAB>действие`, `status` — `машина<TAB>runtime<TAB>фаза`, `validate` — одну
+строку-вердикт или по строке `поле: код (слой)` на нарушение. Исключение — `stats`:
+по умолчанию он печатает тот же JSON-документ `veltile.dev/stats/v1`, что и с `-o json`;
+только `-o human` выводит выборку строками `имя<TAB>значение`.
 
-[image]
-macos = "ghcr.io/cirruslabs/macos-tahoe-base:latest"
-linux = "ghcr.io/cirruslabs/ubuntu:latest"
-```
+С `-o json` на stdout попадает ровно один версионированный документ:
 
-Встроенные значения ресурсов: 4 vCPU, 4096 МиБ памяти и диск 60 ГБ. ОС гостя по умолчанию — macOS на Tart и Linux на vetu. Образ выбирается по ОС гостя. Сервисы Compose наследуют выбранный backend, если не задать свой `backend`. Ресурсы одной VM можно переопределить флагами `--cpu`, `--memory` (МиБ) и `--disk` (ГБ):
+| Документ | Кто печатает |
+|---|---|
+| `veltile.dev/validate/v1` | `validate -o json` |
+| `veltile.dev/plan/v1` | `plan -o json` |
+| `veltile.dev/status/v1` | `status -o json` |
+| `veltile.dev/exec/v1` | `exec -o json` |
+| `veltile.dev/stats/v1` | `stats` (по умолчанию и с `-o json`) |
+| `veltile.dev/error/v1` | любая команда, падающая под `-o json`, и `stats` всегда, когда его вывод не `human` (включая режим по умолчанию) |
 
-```bash
-vmcrate create worker --os linux --cpu 8 --memory 8192 --disk 120
-```
+## Коды выхода
 
-CPU и память применяются при каждом `start`, а размер диска задаётся сразу после клонирования. Tart, Vetu и Hyper-V умеют увеличивать диск клона, но не уменьшать. Если запрошенный размер меньше диска базового образа, vmcrate покажет предупреждение, а гость сохранит исходный размер диска.
+| Код | Значение |
+|---|---|
+| 0 | Успех. Для `status`/`stats`: каждая допущенная машина в подтверждённом устойчивом состоянии. |
+| 1 | Неверная спецификация, неизвестная машина или отказ до первого эффекта. Для `status`/`stats` также: машина не в подтверждённом устойчивом состоянии (в строках вывода видно, какая именно). |
+| 2 | Ошибка использования командной строки. |
+| 3 | Неподдерживается: кортеж (хост, режим, драйвер, цель) — не заявленный профиль. |
+| 4 | Отказано политикой проекта. |
+| 5 | Занято: проектный лок держит другой cooperating-процесс; ничего не произошло. |
+| 6 | Таймаут или неопределённость: эффект мог произойти, исход неизвестен. |
+| 7 | Сбой провайдера, о котором сообщил рантайм. |
+| 200 | Только `exec` без `-o json`: сбой управляющего слоя. |
+| иной | Только `exec`: собственный код выхода гостевой команды. |
 
-Переменные для глобальных значений: `VMCRATE_DEFAULT_CPU`, `VMCRATE_DEFAULT_MEMORY_MB`, `VMCRATE_DEFAULT_DISK_GB` и `VMCRATE_DEFAULT_OS`. В Compose можно задать `cpu`, `memory_mb` и `disk_gb` для каждой VM; если поле не задано, применяется глобальный default. Подробнее — в [руководстве по конфигурации](wiki/configuration-and-troubleshooting.md).
+## Лимиты ресурсов
 
-## Частые задачи
+Допуск требует 1–8 vCPU и 256–8192 МиБ ОЗУ на машину и не более 8 vCPU / 8192 МиБ
+на проект суммарно. Опущенные значения по умолчанию — 1 vCPU и 512 МиБ. Поля
+манифеста `profile`, `ttl` и `disk_gb` этим релизом отклоняются, как и `routes`
+(ни один рантайм их не обслуживает) и любые разрешения `policy.transfer`/`policy.tty`.
 
-```bash
-# Несколько маунтов
-vmcrate mount dev add --path ~/Dev/app:work --path ~/Dev/spec:spec:ro
-
-# Секрет читается из stdin
-printf '%s' "$NPM_TOKEN" | vmcrate secret dev set NPM_TOKEN
-vmcrate secret dev push --key NPM_TOKEN
-
-# Ключи провайдера хранятся на хосте и не передаются через аргументы
-printf '%s' "$OPENAI_API_KEY" | vmcrate provider set openai-dev --kind openai --model MODEL_ID
-vmcrate provider set local-fixture --kind local --port 8765 --model MODEL_ID
-vmcrate provider list
-```
-
-`provider set --kind openai` отклоняет ввод с терминала и читает ограниченный по размеру ключ из pipe или перенаправленного файла. Локальный Responses-вариант не хранит ключ и обращается только к указанному loopback-порту. `provider list` никогда не показывает значения ключей. Подробнее — в [контракте провайдера и запуска](docs/sandbox/run-contract.md).
-
-```bash
-# Повторяемая настройка гостя
-vmcrate provision dev --script scripts/bootstrap.sh
-
-# Проектные VM и собственный образ
-vmcrate compose -f vmcrate-compose.yaml up
-vmcrate build -f Sandboxfile.yaml
-```
-
-Полный список команд — в [справочнике CLI](wiki/cli.md), инструкции по задачам — в [вики](wiki/README.md).
-
-### Мониторинг
-
-`vmcrate events` ищет по структурированному JSONL-потоку (сейчас это решения `kind=egress`) с `--kind`, `--grep`, `--since 15m`, `--limit` и `--json`. `vmcrate tui` открывает живой дашборд: `q` — выход, `r` — обновление, `j`/`k` — навигация, `Enter` — лог выбранной VM, `a` — возврат к событиям. События привязаны к адресату, поэтому `--vm` фильтрует по тексту subject, а не по имени VM.
+Неудавшийся старт бывает двух видов, и выход из них разный; документ о
+восстановлении различает их по выводу status: [docs/recovery.md](docs/recovery.md).
 
 ## Модель безопасности
 
-Маунты добавляются явно и должны находиться в `allowed_mount_roots` (по умолчанию `~/Dev`). Системные пути и хранилище секретов vmcrate запрещены. Файлы, похожие на секреты, запрещаются или вызывают предупреждение согласно `secret_policy`; `sanitize` исключает заданные шаблоны и передаёт копию только для чтения. Значения секретов не передаются в argv и не попадают в audit-лог. Подробнее: [маунты и безопасность](wiki/mounts-and-security.md), [секреты](wiki/secrets-and-oauth.md).
+- Запрещено по умолчанию: машина без явного `policy.exec: { mode: allow }` недоступна
+  для `project exec`; `policy.network` выдаётся только профилю Tart.
+- Проект владеет только созданными им машинами. VM в Tart называются
+  `veltile-p<хеш проекта>-<машина>`, и никакая команда не усыновляет, не останавливает
+  и не удаляет ничего сверх этого — обычная VM, чьё имя совпало с именем машины,
+  никогда не адресуется.
+- Состояние проекта лежит в каталоге состояния vmcrate в области, ключёванной
+  каноническим путём манифеста. Обновление с прежнего релиза не трогает и не
+  усыновляет старые VM, диски и состояние; автоматической конвертации нет.
+- `plan` ничего не пишет и не обращается к провайдеру; `apply` перед первым эффектом
+  заново проверяет весь допуск под проектным локом, поэтому манифест, изменившийся
+  между `plan` и `apply`, проходит допуск заново, а не принимается на веру.
 
-SSH host keys закрепляются отдельно для каждой VM в `"${VMCRATE_STATE_DIR:-$HOME/.vmcrate}"/ssh_known_hosts`; изменившийся ключ отклоняется, а `vmcrate rm` удаляет закрепление. Первое подключение использует OpenSSH `accept-new` и доверяет впервые полученному ключу, поэтому запускайте VM в доверенной сети хоста.
+## Статус проверок
 
-### Доступ к Docker на хосте
+| Профиль | Что подтверждено и чего ещё нет |
+|---|---|
+| \`macos/arm64 full/tart\` | Исторический живой прогон: первый Apply, гостевые Exec/Stats и штатный Stop. Возобновление остановленной ВМ и Destroy сейчас намеренно не допускаются; сквозной прогон финального кандидата не подтверждён. |
+| \`macos/arm64 micro/micro\` | Полный живой цикл Apple VZ через CLI/TUI на точном предыдущем host-only артефакте: гостевые Exec/Stats, сохранение данных после Resume, штатный Stop и удаление тестового диска. Это не подтверждает более позднюю сборку. |
+| \`linux/arm64 micro/micro\` | Два цикла на вложенном Firecracker/KVM с root-контроллером и jailer, проверены метрики TUI и удаление только собственного тестового диска в исправленном стенде direct VZ. Нативный Linux, rootless и x86-64 не проверены. |
+| \`macos/arm64 full/utm\` | Экспериментальный импорт остановленной ВМ и точный статус провайдера. Нет Apply/Start, гостевых Exec/Stats, штатного Stop или Destroy. |
+| Хосты Windows и x86-64 | Не заявлены. CI на Windows не проверяет Hyper-V. |
 
-Linux-VM может получить доступ к выбранному Docker context хоста после явного включения: `vmcrate docker enable NAME`. Доступ по умолчанию выключен; отзовите его командой `vmcrate docker disable NAME`. Context должен указывать на локальный Unix-сокет `docker.sock`; TCP endpoints и не-Linux гости отклоняются. vmcrate пересылает сокет через закреплённое SSH-соединение VM в `/tmp/vmcrate-docker.sock` внутри гостя. Чтобы использовать Docker, задайте в госте `DOCKER_HOST=unix:///tmp/vmcrate-docker.sock`; SSH-сервер гостя должен разрешать пересылку удалённых Unix-сокетов. Такой доступ передаёт процессам гостя полномочия Docker daemon хоста — часто эквивалентные root-доступу к хосту, включая потенциальное чтение файлов хоста. Включайте его только для доверенных VM и нагрузок. Команда `info` показывает состояние доступа. Пересылка запускается вместе с VM и останавливается при `stop` или `rm`.
-
-## Состояние и диагностика
-
-По умолчанию состояние хранится в `~/.vmcrate`; путь меняется через `VMCRATE_STATE_DIR`. `vmcrate doctor --name NAME` выполняет ограниченные по времени проверки backend-статуса и журнала операций одной VM только для чтения, а также advisory-диагностику гипервизора хоста (строки `host_check`: бинарники backend, статус HVF/KVM, компонента Hyper-V). Команда сообщает о незавершённом намерении, не определяя, выполняется ли операция сейчас или была прервана, и не исправляет состояние. Для диагностики также используйте `vmcrate info NAME`, `vmcrate logs NAME`, флаги `-v`/`-vv` и `RUST_LOG`. События безопасности находятся в `"${VMCRATE_STATE_DIR:-$HOME/.vmcrate}"/logs/audit.log`. Подробнее: [контракт doctor](docs/sandbox/recovery-contract.md).
+Точные ревизии и границы проверок: [матрица поддержки](docs/support-matrix.md),
+[E2E-рецепт](docs/e2e.md) и [заметки о релизе](docs/releases/0.1.1.md).
+Маршруты между гостями пока не реализованы.
 
 ## Разработка
 
 ```bash
-cargo test
-VMCRATE_E2E=1 cargo test --test e2e -- --nocapture
-cargo clippy --all-targets -- -D warnings
-cargo fmt --check
+set -o pipefail
+cargo fmt --all -- --check
+cargo clippy --workspace --locked --all-targets --all-features -- -D warnings
+cargo test --workspace --locked --all-targets --no-fail-fast 2>&1 | tee test-log.txt
+python3 -I scripts/check-test-inventory.py tests/inventory.txt < test-log.txt
+cargo check --locked --all-targets --target x86_64-pc-windows-msvc
+python3 -I scripts/check-docs.py
 ```
 
-Обычный набор тестов использует подмены гипервизора и SSH. Сквозной E2E-тест требует реальный Tart и заранее загруженный образ. См. [покрытие тестами](wiki/testing.md) и [пользовательские сценарии](USER_CASES.md).
+Это локальный гейт, который должно проходить каждое изменение; каждая строка объяснена в
+[CONTRIBUTING.md](CONTRIBUTING.md). CI ([.github/workflows/ci.yml](.github/workflows/ci.yml))
+запускает все его строки, кроме Windows-кросс-проверки (она остаётся только локальной), и
+добавляет: clippy и `cargo check` для кросс-целей Linux `aarch64-unknown-linux-musl` и
+`x86_64-unknown-linux-gnu`, тесты генератора SBOM, вторую полную тестовую строку с
+inventory-проверкой на ubuntu, rustdoc с `-D warnings`, `cargo deny check advisories`
+и `typos`.
+
+Тесты используют фиктивные бинарники провайдеров и временные каталоги состояния;
+ни один тест не запускает настоящую VM. SBOM и отчёты о сторонних лицензиях
+собираются офлайн через `scripts/sbom.py` и `scripts/check-licenses.sh` —
+см. [docs/sbom.md](docs/sbom.md).
 
 ## Лицензия
 
-См. [LICENSE](LICENSE), если этот файл присутствует в checkout.
+Распространяется под MIT OR Apache-2.0, как заявлено в `Cargo.toml`; полные
+тексты — в [LICENSE-MIT](LICENSE-MIT) и [LICENSE-APACHE](LICENSE-APACHE).

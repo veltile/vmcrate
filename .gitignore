@@ -3,4 +3,4 @@ mutants.out
 tmp/
 dist/
 .build/
-.zcode/
+/test-log.txt

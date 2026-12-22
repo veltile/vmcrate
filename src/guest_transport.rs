@@ -1,14 +1,14 @@
 //! Bounded guest command transports behind the backend-neutral
-//! [`GuestTransport`] trait (task B2.1, `docs/plan/two-track-backlog.md`):
+//! [`GuestTransport`] trait:
 //!
 //! - `TartAgentStdio` (back-compat alias [`TartGuestTransport`]): the
 //!   original Tart Guest Agent stdio channel. Every exec spawns a bounded
-//!   `tart exec -i <vm>` child; behavior is unchanged and pinned by
-//!   `tests/guest_transport.rs`.
+//!   `tart exec -i <vm> <guest argv…>` child (no `--` separator — the exec
+//!   builders below say why); pinned by `tests/guest_transport.rs`.
 //!
 //! The former serial RPC transport (the vmcrate serial control protocol v1
 //! and its guest-side relay) moved to the separate `vmicro` project together
-//! with the microVM runner (repo split, backlog R0.5/M1.2); this module no
+//! with the microVM runner; this module no
 //! longer carries it — the microVM guest transport is provided by `vmicro`.
 //!
 //! No transport here uses guest networking or inherits host environment
@@ -34,8 +34,20 @@ use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone)]
 pub struct TartAgentStdio {
-    tart_bin: PathBuf,
+    source: TartAgentSource,
     vm_name: String,
+}
+
+#[derive(Clone, Debug)]
+enum TartAgentSource {
+    Standalone(PathBuf),
+    Project(Arc<dyn TartHostCommand>),
+}
+
+/// Host command factory supplied by the managed Tart provider.
+pub(crate) trait TartHostCommand: std::fmt::Debug + Send + Sync {
+    fn command(&self) -> Result<Command>;
+    fn recheck(&self) -> Result<()>;
 }
 
 /// Back-compat alias: the implementation was refactored under the
@@ -164,17 +176,49 @@ pub trait GuestStreamFactory: Send + Sync {
 impl TartAgentStdio {
     pub fn new(tart_bin: impl Into<PathBuf>, vm_name: impl Into<String>) -> Result<Self> {
         let tart_bin = tart_bin.into();
-        let vm_name = vm_name.into();
+        if tart_bin.as_os_str().is_empty() {
+            bail!("Tart binary path is empty");
+        }
+        Self::with_source(TartAgentSource::Standalone(tart_bin), vm_name.into())
+    }
+
+    pub(crate) fn managed(
+        provider: impl TartHostCommand + 'static,
+        vm_name: impl Into<String>,
+    ) -> Result<Self> {
+        Self::with_source(TartAgentSource::Project(Arc::new(provider)), vm_name.into())
+    }
+
+    fn with_source(source: TartAgentSource, vm_name: String) -> Result<Self> {
         if vm_name.is_empty()
             || vm_name.contains('/')
             || vm_name.bytes().any(|b| b.is_ascii_control())
         {
             bail!("invalid Tart VM name for guest transport");
         }
-        if tart_bin.as_os_str().is_empty() {
-            bail!("Tart binary path is empty");
+        Ok(Self { source, vm_name })
+    }
+
+    fn tart_command(&self) -> Result<Command> {
+        match &self.source {
+            TartAgentSource::Project(provider) => provider.command(),
+            TartAgentSource::Standalone(tart_bin) => {
+                let mut command = Command::new(tart_bin);
+                command.env_clear();
+                command.env("PATH", "/usr/bin:/bin:/opt/homebrew/bin");
+                if let Some(home) = std::env::var_os("HOME") {
+                    command.env("HOME", home);
+                }
+                Ok(command)
+            }
         }
-        Ok(Self { tart_bin, vm_name })
+    }
+
+    fn recheck_project_registry(&self) -> Result<()> {
+        match &self.source {
+            TartAgentSource::Project(provider) => provider.recheck(),
+            TartAgentSource::Standalone(_) => Ok(()),
+        }
     }
 
     pub fn exec(
@@ -187,7 +231,7 @@ impl TartAgentStdio {
             bail!("guest command argv must not be empty");
         }
         let mut child = self
-            .command(argv, input.is_some())
+            .command(argv, input.is_some())?
             .spawn()
             .context("cannot start Tart guest command")?;
         let deadline = match Instant::now().checked_add(limits.timeout) {
@@ -209,10 +253,9 @@ impl TartAgentStdio {
             .stderr
             .take()
             .ok_or_else(|| anyhow!("Tart guest stderr pipe missing"))?;
-        // Start the readers before writing stdin: a guest that emits output
-        // while still consuming a large stdin must not fill the pipes and
-        // deadlock the parent. Separate threads also keep stderr from blocking
-        // stdout.
+        // Start the readers before writing stdin: a guest that emits output while
+        // still consuming a large stdin must not fill the pipes and deadlock the
+        // parent. Separate threads also keep stderr from blocking stdout.
         let out_limit = limits.max_stdout_bytes;
         let err_limit = limits.max_stderr_bytes;
         let out_thread = std::thread::spawn(move || read_capped(&mut out, out_limit));
@@ -240,6 +283,7 @@ impl TartAgentStdio {
         let stderr = err_thread
             .join()
             .map_err(|_| anyhow!("stderr reader panicked"))??;
+        self.recheck_project_registry()?;
         Ok(ExecOutput {
             status,
             stdout,
@@ -247,9 +291,8 @@ impl TartAgentStdio {
         })
     }
 
-    /// Run an interactive command attached to the caller's controlling
-    /// terminal. Tart owns PTY allocation and SIGWINCH resize forwarding.
-    /// This path intentionally does not create a background process group.
+    /// Run an interactive command attached to the caller's controlling terminal; Tart owns
+    /// PTY allocation and SIGWINCH resize forwarding; deliberately no background process group.
     #[cfg(unix)]
     pub fn exec_interactive_tty(&self, argv: &[OsString]) -> Result<ExitStatus> {
         if argv.is_empty() {
@@ -260,18 +303,18 @@ impl TartAgentStdio {
         {
             bail!("interactive Tart exec requires a terminal on stdin and stdout");
         }
-        let mut command = Command::new(&self.tart_bin);
+        let mut command = self.tart_command()?;
+        // No `--` separator: Tart 2.42 passes everything after the VM name to
+        // the guest verbatim and a `--` would be executed as the guest program
+        // (verified live on 2026-12-20: exit 125). A guest argument that starts
+        // with `-` is therefore parsed by tart itself — a documented
+        // limitation; wrap such commands in `sh -c '…'`.
         command
             .arg("exec")
             .arg("-i")
             .arg("-t")
             .arg(&self.vm_name)
             .args(argv);
-        command.env_clear();
-        command.env("PATH", "/usr/bin:/bin:/opt/homebrew/bin");
-        if let Some(home) = std::env::var_os("HOME") {
-            command.env("HOME", home);
-        }
         // Only terminal and locale settings cross into Tart's host process.
         for key in ["TERM", "COLORTERM", "LANG", "LC_ALL", "LC_CTYPE"] {
             if let Some(value) = std::env::var_os(key) {
@@ -282,14 +325,15 @@ impl TartAgentStdio {
             .stdin(Stdio::inherit())
             .stdout(Stdio::inherit())
             .stderr(Stdio::inherit());
-        command
+        let status = command
             .status()
-            .context("cannot start interactive Tart guest command")
+            .context("cannot start interactive Tart guest command")?;
+        self.recheck_project_registry()?;
+        Ok(status)
     }
 
-    /// Fail closed: the interactive path probes the caller's terminal with
-    /// `isatty(3)` and Tart is a macOS host tool, so there is no Windows
-    /// counterpart to honor (house pattern of `fsx::windows`).
+    /// Fail closed: the interactive path probes the caller's terminal with `isatty(3)` and Tart is
+    /// a macOS host tool, so there is no Windows counterpart (house pattern of `fsx::windows`).
     #[cfg(not(unix))]
     pub fn exec_interactive_tty(&self, argv: &[OsString]) -> Result<ExitStatus> {
         if argv.is_empty() {
@@ -301,20 +345,17 @@ impl TartAgentStdio {
         )
     }
 
-    fn command(&self, argv: &[OsString], stdin: bool) -> Command {
-        let mut command = Command::new(&self.tart_bin);
+    fn command(&self, argv: &[OsString], stdin: bool) -> Result<Command> {
+        let mut command = self.tart_command()?;
+        // No `--` separator: Tart 2.42 passes everything after the VM name to
+        // the guest verbatim and a `--` would be executed as the guest program
+        // (verified live on 2026-12-20: exit 125). A guest argument that starts
+        // with `-` is therefore parsed by tart itself — a documented
+        // limitation; wrap such commands in `sh -c '…'`.
         command.arg("exec").arg("-i").arg(&self.vm_name).args(argv);
-        command.env_clear();
-        // PATH is needed when Tart itself resolves guest-side helper commands;
-        // HOME is a harmless CLI config lookup path. No other host variables
-        // (especially provider/auth credentials) cross this boundary.
-        command.env("PATH", "/usr/bin:/bin:/opt/homebrew/bin");
-        if let Some(home) = std::env::var_os("HOME") {
-            command.env("HOME", home);
-        }
         command.stdin(if stdin { Stdio::piped() } else { Stdio::null() });
         command.stdout(Stdio::piped()).stderr(Stdio::piped());
-        command
+        Ok(command)
     }
 }
 
@@ -328,7 +369,7 @@ impl GuestStreamFactory for TartAgentStdio {
             bail!("guest stream argv must not be empty");
         }
         let mut child = self
-            .command(argv, true)
+            .command(argv, true)?
             .spawn()
             .context("cannot start Tart guest stream")?;
         let started = Instant::now();
@@ -407,7 +448,59 @@ pub struct GuestExecStream {
 }
 
 #[cfg(all(test, unix))]
-type TestStderrTail = Arc<Mutex<std::collections::VecDeque<u8>>>;
+#[derive(Default)]
+pub(crate) struct TestStderrTail {
+    state: Mutex<TestStderrState>,
+    ready: std::sync::Condvar,
+}
+
+#[cfg(all(test, unix))]
+#[derive(Default)]
+struct TestStderrState {
+    bytes: std::collections::VecDeque<u8>,
+    drained: bool,
+}
+
+#[cfg(all(test, unix))]
+impl TestStderrTail {
+    pub(crate) fn snapshot(&self, deadline: Instant, wait_for_drain: bool) -> Option<Vec<u8>> {
+        let mut state = self.state.lock().ok()?;
+        if wait_for_drain {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            (state, _) = self
+                .ready
+                .wait_timeout_while(state, remaining, |s| !s.drained)
+                .ok()?;
+        }
+        Some(state.bytes.iter().copied().collect())
+    }
+
+    fn drain(&self, mut stderr: impl Read) -> io::Result<()> {
+        let result = self.drain_until_eof(&mut stderr);
+        if let Ok(mut state) = self.state.lock() {
+            state.drained = true;
+            self.ready.notify_all();
+        }
+        result
+    }
+
+    fn drain_until_eof(&self, stderr: &mut impl Read) -> io::Result<()> {
+        let mut buffer = [0u8; 256];
+        loop {
+            let count = stderr.read(&mut buffer)?;
+            if count == 0 {
+                return Ok(());
+            }
+            let mut state = self
+                .state
+                .lock()
+                .map_err(|_| io::Error::other("stderr tail lock poisoned"))?;
+            let discard = (state.bytes.len() + count).saturating_sub(500);
+            state.bytes.drain(..discard);
+            state.bytes.extend(&buffer[..count]);
+        }
+    }
+}
 
 impl GuestExecStream {
     /// Construct a stream around a subprocess in unit tests so the production
@@ -451,9 +544,7 @@ impl GuestExecStream {
     pub(crate) fn from_test_child_with_diagnostics(
         mut child: Child,
         max_total_bytes: usize,
-    ) -> Result<(Self, Arc<Mutex<Child>>, TestStderrTail)> {
-        use std::collections::VecDeque;
-
+    ) -> Result<(Self, Arc<Mutex<Child>>, Arc<TestStderrTail>)> {
         let stdin = child
             .stdin
             .take()
@@ -464,33 +555,15 @@ impl GuestExecStream {
             .ok_or_else(|| anyhow!("test guest child has no piped stdout"))?;
         set_nonblocking(stdout.as_raw_fd())?;
         let child = Arc::new(Mutex::new(child));
-        let stderr_tail = Arc::new(Mutex::new(VecDeque::with_capacity(500)));
+        let stderr_tail = Arc::new(TestStderrTail::default());
         let stderr_thread = child
             .lock()
             .map_err(|_| anyhow!("test guest child lock poisoned"))?
             .stderr
             .take()
-            .map(|mut stderr| {
+            .map(|stderr| {
                 let tail = stderr_tail.clone();
-                std::thread::spawn(move || {
-                    let mut buffer = [0u8; 256];
-                    loop {
-                        let count = stderr.read(&mut buffer)?;
-                        if count == 0 {
-                            break;
-                        }
-                        let mut tail = tail
-                            .lock()
-                            .map_err(|_| io::Error::other("stderr tail lock poisoned"))?;
-                        for byte in &buffer[..count] {
-                            if tail.len() == 500 {
-                                tail.pop_front();
-                            }
-                            tail.push_back(*byte);
-                        }
-                    }
-                    Ok::<(), io::Error>(())
-                })
+                std::thread::spawn(move || tail.drain(stderr))
             });
         let cancellation = CancellationToken::default();
         let stream = Self {
@@ -561,30 +634,28 @@ impl GuestExecStream {
         if left == 0 {
             // Permit an exact-quota stream to reach EOF. If another byte is
             // available, reject it without copying beyond the configured cap.
-            let deadline = self.effective_deadline(deadline)?;
-            let mut excess = [0u8; 1];
-            loop {
-                self.check_live(deadline)?;
-                match self.stdout.read(&mut excess) {
-                    Ok(0) => return Ok(0),
-                    Ok(_) => return Err(GuestStreamError::QuotaExceeded),
-                    Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                        self.wait_stdout_readable(deadline)?
-                    }
-                    Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-                    Err(error) => return Err(GuestStreamError::Io(error)),
-                }
-            }
+            return if self.read_stdout(&mut [0u8; 1], deadline)? == 0 {
+                Ok(0)
+            } else {
+                Err(GuestStreamError::QuotaExceeded)
+            };
         }
         let amount = buffer.len().min(left);
+        let n = self.read_stdout(&mut buffer[..amount], deadline)?;
+        self.total_read += n;
+        Ok(n)
+    }
+
+    fn read_stdout(
+        &mut self,
+        buffer: &mut [u8],
+        deadline: Instant,
+    ) -> std::result::Result<usize, GuestStreamError> {
         let deadline = self.effective_deadline(deadline)?;
         loop {
             self.check_live(deadline)?;
-            match self.stdout.read(&mut buffer[..amount]) {
-                Ok(n) => {
-                    self.total_read += n;
-                    return Ok(n);
-                }
+            match self.stdout.read(buffer) {
+                Ok(n) => return Ok(n),
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
                     self.wait_stdout_readable(deadline)?
                 }
@@ -598,10 +669,9 @@ impl GuestExecStream {
         self.stdin.take();
     }
 
-    /// Wait until stdout has data. The `WouldBlock` arms in `read_some` are
-    /// reachable only while the pipe is non-blocking, which is a Unix-only
-    /// setup (`set_nonblocking`); non-Unix hosts fail closed — streams cannot
-    /// be constructed there in the first place (see `spawn_stream`).
+    /// Wait until stdout has data. The `WouldBlock` arms in `read_some` are reachable only
+    /// while the pipe is non-blocking, which is a Unix-only setup (`set_nonblocking`); non-Unix
+    /// hosts fail closed — streams cannot be constructed there at all (see `spawn_stream`).
     #[cfg(unix)]
     fn wait_stdout_readable(
         &mut self,
@@ -739,10 +809,9 @@ fn read_capped(reader: &mut impl Read, cap: usize) -> Result<Vec<u8>> {
 /// Drain a detached stderr pipe with a hard byte cap and, when configured, a
 /// deadline and cancellation check.
 ///
-/// `spawn_stream` has no consumer for stderr, so this thread is its only
-/// reader. `io::copy(.., io::sink())` would spin forever for a guest that
-/// keeps writing stderr; after `cap` bytes the read end is closed so the
-/// guest sees EPIPE instead of consuming unbounded host CPU.
+/// `spawn_stream` has no consumer for stderr, so this thread is its only reader.
+/// `io::copy(.., io::sink())` would spin forever for a guest that keeps writing stderr; after `cap`
+/// bytes the read end is closed so the guest sees EPIPE instead of consuming unbounded host CPU.
 #[cfg(unix)]
 fn drain_stderr(
     mut stderr: ChildStderr,
@@ -779,18 +848,39 @@ fn drain_stderr(
                     events: libc::POLLIN,
                     revents: 0,
                 };
-                if unsafe { libc::poll(&mut polled, 1, timeout) } < 0 {
-                    let error = io::Error::last_os_error();
-                    if error.kind() != io::ErrorKind::Interrupted {
-                        return Err(error);
-                    }
-                }
+                poll_stderr(&mut polled, timeout)?;
             }
             Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
             Err(error) => return Err(error),
         }
     }
 }
+
+#[cfg(unix)]
+fn poll_stderr(polled: &mut libc::pollfd, timeout: i32) -> io::Result<()> {
+    // SAFETY: `polled` is a live, exclusively borrowed pollfd, and nfds is 1.
+    if unsafe { libc::poll(polled, 1, timeout) } < 0 {
+        let error = io::Error::last_os_error();
+        if error.kind() != io::ErrorKind::Interrupted {
+            return Err(error);
+        }
+    }
+    Ok(())
+}
+
+/// The host stopped waiting for a guest process. Nothing here says what
+/// became of it: the guest process may still be running, so callers report
+/// this as an uncertain outcome and never retry the command.
+#[derive(Debug)]
+pub(crate) struct DeadlineExceeded;
+
+impl std::fmt::Display for DeadlineExceeded {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        out.write_str("Tart guest command deadline exceeded")
+    }
+}
+
+impl std::error::Error for DeadlineExceeded {}
 
 fn wait_until(child: &mut Child, deadline: Instant) -> Result<ExitStatus> {
     loop {
@@ -800,7 +890,7 @@ fn wait_until(child: &mut Child, deadline: Instant) -> Result<ExitStatus> {
         if Instant::now() >= deadline {
             let _ = child.kill();
             let _ = child.wait();
-            bail!("Tart guest command deadline exceeded");
+            return Err(DeadlineExceeded.into());
         }
         std::thread::sleep(Duration::from_millis(10));
     }
@@ -851,9 +941,8 @@ fn write_deadline(
     Ok(())
 }
 
-/// Fail closed: a blocking pipe write can stall past any deadline in the
-/// kernel, so honoring `deadline` honestly requires the Unix non-blocking
-/// descriptor machinery.
+/// Fail closed: a blocking pipe write can stall past any deadline in the kernel, so honoring
+/// `deadline` honestly requires the Unix non-blocking descriptor machinery.
 #[cfg(not(unix))]
 fn write_deadline(
     _writer: &mut ChildStdin,
