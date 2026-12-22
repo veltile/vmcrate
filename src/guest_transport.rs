@@ -34,8 +34,20 @@ use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone)]
 pub struct TartAgentStdio {
-    tart_bin: PathBuf,
+    source: TartAgentSource,
     vm_name: String,
+}
+
+#[derive(Clone, Debug)]
+enum TartAgentSource {
+    Standalone(PathBuf),
+    Project(Arc<dyn TartHostCommand>),
+}
+
+/// Host command factory supplied by the managed Tart provider.
+pub(crate) trait TartHostCommand: std::fmt::Debug + Send + Sync {
+    fn command(&self) -> Result<Command>;
+    fn recheck(&self) -> Result<()>;
 }
 
 /// Back-compat alias: the implementation was refactored under the
@@ -164,17 +176,49 @@ pub trait GuestStreamFactory: Send + Sync {
 impl TartAgentStdio {
     pub fn new(tart_bin: impl Into<PathBuf>, vm_name: impl Into<String>) -> Result<Self> {
         let tart_bin = tart_bin.into();
-        let vm_name = vm_name.into();
+        if tart_bin.as_os_str().is_empty() {
+            bail!("Tart binary path is empty");
+        }
+        Self::with_source(TartAgentSource::Standalone(tart_bin), vm_name.into())
+    }
+
+    pub(crate) fn managed(
+        provider: impl TartHostCommand + 'static,
+        vm_name: impl Into<String>,
+    ) -> Result<Self> {
+        Self::with_source(TartAgentSource::Project(Arc::new(provider)), vm_name.into())
+    }
+
+    fn with_source(source: TartAgentSource, vm_name: String) -> Result<Self> {
         if vm_name.is_empty()
             || vm_name.contains('/')
             || vm_name.bytes().any(|b| b.is_ascii_control())
         {
             bail!("invalid Tart VM name for guest transport");
         }
-        if tart_bin.as_os_str().is_empty() {
-            bail!("Tart binary path is empty");
+        Ok(Self { source, vm_name })
+    }
+
+    fn tart_command(&self) -> Result<Command> {
+        match &self.source {
+            TartAgentSource::Project(provider) => provider.command(),
+            TartAgentSource::Standalone(tart_bin) => {
+                let mut command = Command::new(tart_bin);
+                command.env_clear();
+                command.env("PATH", "/usr/bin:/bin:/opt/homebrew/bin");
+                if let Some(home) = std::env::var_os("HOME") {
+                    command.env("HOME", home);
+                }
+                Ok(command)
+            }
         }
-        Ok(Self { tart_bin, vm_name })
+    }
+
+    fn recheck_project_registry(&self) -> Result<()> {
+        match &self.source {
+            TartAgentSource::Project(provider) => provider.recheck(),
+            TartAgentSource::Standalone(_) => Ok(()),
+        }
     }
 
     pub fn exec(
@@ -187,7 +231,7 @@ impl TartAgentStdio {
             bail!("guest command argv must not be empty");
         }
         let mut child = self
-            .command(argv, input.is_some())
+            .command(argv, input.is_some())?
             .spawn()
             .context("cannot start Tart guest command")?;
         let deadline = match Instant::now().checked_add(limits.timeout) {
@@ -239,6 +283,7 @@ impl TartAgentStdio {
         let stderr = err_thread
             .join()
             .map_err(|_| anyhow!("stderr reader panicked"))??;
+        self.recheck_project_registry()?;
         Ok(ExecOutput {
             status,
             stdout,
@@ -258,7 +303,7 @@ impl TartAgentStdio {
         {
             bail!("interactive Tart exec requires a terminal on stdin and stdout");
         }
-        let mut command = Command::new(&self.tart_bin);
+        let mut command = self.tart_command()?;
         // No `--` separator: Tart 2.42 passes everything after the VM name to
         // the guest verbatim and a `--` would be executed as the guest program
         // (verified live on 2026-12-20: exit 125). A guest argument that starts
@@ -270,11 +315,6 @@ impl TartAgentStdio {
             .arg("-t")
             .arg(&self.vm_name)
             .args(argv);
-        command.env_clear();
-        command.env("PATH", "/usr/bin:/bin:/opt/homebrew/bin");
-        if let Some(home) = std::env::var_os("HOME") {
-            command.env("HOME", home);
-        }
         // Only terminal and locale settings cross into Tart's host process.
         for key in ["TERM", "COLORTERM", "LANG", "LC_ALL", "LC_CTYPE"] {
             if let Some(value) = std::env::var_os(key) {
@@ -285,9 +325,11 @@ impl TartAgentStdio {
             .stdin(Stdio::inherit())
             .stdout(Stdio::inherit())
             .stderr(Stdio::inherit());
-        command
+        let status = command
             .status()
-            .context("cannot start interactive Tart guest command")
+            .context("cannot start interactive Tart guest command")?;
+        self.recheck_project_registry()?;
+        Ok(status)
     }
 
     /// Fail closed: the interactive path probes the caller's terminal with `isatty(3)` and Tart is
@@ -303,25 +345,17 @@ impl TartAgentStdio {
         )
     }
 
-    fn command(&self, argv: &[OsString], stdin: bool) -> Command {
-        let mut command = Command::new(&self.tart_bin);
+    fn command(&self, argv: &[OsString], stdin: bool) -> Result<Command> {
+        let mut command = self.tart_command()?;
         // No `--` separator: Tart 2.42 passes everything after the VM name to
         // the guest verbatim and a `--` would be executed as the guest program
         // (verified live on 2026-12-20: exit 125). A guest argument that starts
         // with `-` is therefore parsed by tart itself — a documented
         // limitation; wrap such commands in `sh -c '…'`.
         command.arg("exec").arg("-i").arg(&self.vm_name).args(argv);
-        command.env_clear();
-        // PATH is needed when Tart itself resolves guest-side helper commands;
-        // HOME is a harmless CLI config lookup path. No other host variables
-        // (especially provider/auth credentials) cross this boundary.
-        command.env("PATH", "/usr/bin:/bin:/opt/homebrew/bin");
-        if let Some(home) = std::env::var_os("HOME") {
-            command.env("HOME", home);
-        }
         command.stdin(if stdin { Stdio::piped() } else { Stdio::null() });
         command.stdout(Stdio::piped()).stderr(Stdio::piped());
-        command
+        Ok(command)
     }
 }
 
@@ -335,7 +369,7 @@ impl GuestStreamFactory for TartAgentStdio {
             bail!("guest stream argv must not be empty");
         }
         let mut child = self
-            .command(argv, true)
+            .command(argv, true)?
             .spawn()
             .context("cannot start Tart guest stream")?;
         let started = Instant::now();

@@ -102,6 +102,7 @@ fn run_with_closed_stdout(env: &Env, args: &[&str], vars: &[(&str, &str)]) -> Ou
         .env("VMCRATE_BACKEND", "tart")
         .env("VMCRATE_LOCALE", "en")
         .env("VMCRATE_TART_BIN", &env.shim)
+        .env("TART_HOME", env.tmp.join("fake").canonicalize().unwrap())
         .env("VMCRATE_FAKE_DIR", env.tmp.join("fake"));
     for (key, value) in vars {
         cmd.env(key, value);

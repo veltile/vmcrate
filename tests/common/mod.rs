@@ -46,12 +46,18 @@ listed() { [ -f "$names" ] && grep -Fxq -- "$1" "$names"; }
 cached() { [ -f "$FAKE/images" ] && grep -Fxq -- "$1" "$FAKE/images"; }
 state_of() { if [ -f "$FAKE/state.$1" ]; then cat "$FAKE/state.$1"; else echo stopped; fi; }
 cmd="${1:-}"; shift 2>/dev/null
+printf '%s|%s|%s|%s|%s\n' "$cmd" "${TART_HOME:-}" "${VELTILE_TEST_UNTRUSTED:-}" "${TART_NO_AUTO_PRUNE:-}" "${TART_CLONE_PRUNE_LIMIT:-}" >> "$FAKE/tart-env.log"
 case "$cmd" in
-  --version|-v) echo "tart ${FAKE_TART_VERSION:-2.42.0}"; exit 0 ;;
+  --version|-v)
+    version=2.42.0
+    if [ -f "$FAKE/reported-version" ]; then version=$(cat "$FAKE/reported-version"); fi
+    echo "tart $version"
+    exit 0
+    ;;
   list)
     if [ "${1:-}" = "--quiet" ]; then [ -f "$names" ] && cat "$names"; exit 0; fi
     if [ "$*" != "--format json" ]; then echo "fake tart: only --format json and --quiet are listed" >&2; exit 2; fi
-    if [ -n "${FAKE_TART_LIST_DELAY_SECONDS:-}" ]; then sleep "$FAKE_TART_LIST_DELAY_SECONDS"; fi
+    if [ -f "$FAKE/list-delay-seconds" ]; then sleep "$(cat "$FAKE/list-delay-seconds")"; fi
     rows=""
     if [ -f "$FAKE/images" ]; then
       while IFS= read -r image; do
@@ -392,6 +398,7 @@ pub fn setup(tag: &str) -> Env {
     fs::set_permissions(tmp.join("state"), fs::Permissions::from_mode(0o700)).unwrap();
     let fake = tmp.join("fake");
     fs::create_dir_all(fake.join("tart run")).unwrap();
+    fs::set_permissions(&fake, fs::Permissions::from_mode(0o700)).unwrap();
     let shim = fake.join("tart");
     fs::write(&shim, SHIM).unwrap();
     fs::write(fake.join("tart run/runner"), RUNNER).unwrap();
@@ -450,6 +457,7 @@ impl Env {
             .env("VMCRATE_BACKEND", "tart")
             .env("VMCRATE_LOCALE", "en")
             .env("VMCRATE_TART_BIN", &self.shim)
+            .env("TART_HOME", self.tmp.join("fake").canonicalize().unwrap())
             .env("VMCRATE_FAKE_DIR", self.tmp.join("fake"));
         cmd
     }

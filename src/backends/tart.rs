@@ -2,6 +2,14 @@
 //! detection. This is the implementation behind `crate::api` — domain code
 //! never imports this module directly.
 
+mod registry;
+#[cfg(all(test, target_os = "macos", target_arch = "aarch64"))]
+pub(crate) use registry::FixtureRegistry;
+
+#[cfg(unix)]
+pub(crate) use registry::TartCommandConfig;
+pub(crate) use registry::{ManagedTart, TartRegistryBinding};
+
 use super::roster_table::{parse_list_state, parse_list_state_checked};
 use super::{Backend, BackendKind, RunMode};
 #[cfg(unix)]
@@ -14,7 +22,7 @@ use anyhow::{Context, Result, bail};
 #[cfg(unix)]
 use std::fs;
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -518,17 +526,26 @@ pub(crate) fn pinned_image_reference(image: &str, digest: &str) -> Result<String
     Ok(format!("{repository}@{digest}"))
 }
 
-/// The resolved Tart executable and its version, or a refusal naming the
-/// verified release. Nothing is cloned or started before this check.
-pub(crate) fn verified_tart(cfg: &Config) -> Result<(PathBuf, String)> {
+/// Resolve the binary and one canonical, owner-checked Tart registry.
+pub(crate) fn managed_tart(cfg: &Config) -> Result<ManagedTart> {
     let path = which(&cfg.tart_bin)
-        .map(|path| path.canonicalize().unwrap_or(path))
-        .with_context(|| format!("Tart not found at '{}'", cfg.tart_bin))?;
+        .with_context(|| format!("Tart not found at '{}'", cfg.tart_bin))?
+        .canonicalize()
+        .context("cannot resolve the Tart binary")?;
+    ManagedTart::resolve(path)
+}
+
+/// Verify the scoped provider version before the product uses it.
+pub(crate) fn verify_tart_version(provider: &ManagedTart) -> Result<()> {
     let out = super::run_bounded(
-        Command::new(&path).arg("--version"),
+        provider.command()?.arg("--version"),
         super::QUERY_TIMEOUT,
         "tart --version",
     )?;
+    provider.recheck()?;
+    if !out.status.success() {
+        bail!("Tart version probe failed ({})", out.status);
+    }
     let version = String::from_utf8_lossy(&out.stdout).trim().to_owned();
     let release = version
         .strip_prefix("tart ")
@@ -542,7 +559,7 @@ pub(crate) fn verified_tart(cfg: &Config) -> Result<(PathBuf, String)> {
             "Tart {version} is not a verified release of this candidate (verified: {VERIFIED_TART_RELEASE}.x)"
         );
     }
-    Ok((path, version))
+    Ok(())
 }
 
 /// One row of `tart list --format json`. The text listing is not parsed:
@@ -561,8 +578,8 @@ fn parse_list(json: &[u8]) -> Result<Vec<ListedRow>> {
     serde_json::from_slice(json).context("tart list --format json returned an unreadable answer")
 }
 
-fn list_rows(cfg: &Config, deadline: Option<Instant>) -> Result<Vec<ListedRow>> {
-    let mut command = Command::new(&cfg.tart_bin);
+fn list_rows(provider: &ManagedTart, deadline: Option<Instant>) -> Result<Vec<ListedRow>> {
+    let mut command = provider.command()?;
     command.args(["list", "--format", "json"]);
     let out = match deadline {
         Some(deadline) => {
@@ -570,6 +587,7 @@ fn list_rows(cfg: &Config, deadline: Option<Instant>) -> Result<Vec<ListedRow>> 
         }
         None => super::run_bounded(&mut command, super::QUERY_TIMEOUT, "tart list"),
     }?;
+    provider.recheck()?;
     if !out.status.success() {
         bail!("tart list failed ({})", out.status);
     }
@@ -579,31 +597,31 @@ fn list_rows(cfg: &Config, deadline: Option<Instant>) -> Result<Vec<ListedRow>> 
 /// Whether the pinned image is already in the local Tart cache. This
 /// candidate never downloads: an absent image is an explicit `tart pull`
 /// away, done by the operator, never a side effect of `apply`.
-pub(crate) fn pinned_image_cached(cfg: &Config, reference: &str) -> Result<bool> {
-    Ok(list_rows(cfg, None)?
+pub(crate) fn pinned_image_cached(provider: &ManagedTart, reference: &str) -> Result<bool> {
+    Ok(list_rows(provider, None)?
         .iter()
         .any(|row| row.source == "OCI" && row.name == reference))
 }
 
 /// Whether a VM with this exact name exists in the local Tart registry.
-pub(crate) fn project_vm_exists(cfg: &Config, vm_name: &str) -> Result<bool> {
-    Ok(list_rows(cfg, None)?
+pub(crate) fn project_vm_exists(provider: &ManagedTart, vm_name: &str) -> Result<bool> {
+    Ok(list_rows(provider, None)?
         .iter()
         .any(|row| row.source == "local" && row.name == vm_name))
 }
 
 /// The provider's own view of one local VM's power state.
-pub(crate) fn project_vm_state(cfg: &Config, vm_name: &str) -> Result<Option<String>> {
-    project_vm_state_until(cfg, vm_name, None)
+pub(crate) fn project_vm_state(provider: &ManagedTart, vm_name: &str) -> Result<Option<String>> {
+    project_vm_state_until(provider, vm_name, None)
 }
 
 /// Observe the registry using the caller's absolute deadline when provided.
 pub(crate) fn project_vm_state_until(
-    cfg: &Config,
+    provider: &ManagedTart,
     vm_name: &str,
     deadline: Option<Instant>,
 ) -> Result<Option<String>> {
-    Ok(list_rows(cfg, deadline)?
+    Ok(list_rows(provider, deadline)?
         .into_iter()
         .find(|row| row.source == "local" && row.name == vm_name)
         .map(|row| row.state))
@@ -612,22 +630,23 @@ pub(crate) fn project_vm_state_until(
 /// Clone the pinned reference into a fresh project VM. Refuses to touch an
 /// existing name: Tart's `--overwrite` is never used.
 pub(crate) fn clone_project_vm(
-    cfg: &Config,
+    provider: &ManagedTart,
     reference: &str,
     vm_name: &str,
     cpu: u32,
     memory_mib: u32,
 ) -> Result<()> {
-    if project_vm_exists(cfg, vm_name)? {
+    if project_vm_exists(provider, vm_name)? {
         bail!("Tart VM '{vm_name}' already exists; refusing to overwrite it");
     }
     let out = super::run_bounded(
-        Command::new(&cfg.tart_bin).args(["clone", reference, vm_name]),
+        provider.command()?.args(["clone", reference, vm_name]),
         // A cached clone is an APFS copy-on-write and returns in seconds; the
         // bound only catches a clone that silently started downloading.
         Duration::from_secs(120),
         "tart clone",
     )?;
+    provider.recheck()?;
     if !out.status.success() {
         bail!(
             "tart clone {reference} {vm_name} failed ({}): {}",
@@ -635,7 +654,22 @@ pub(crate) fn clone_project_vm(
             String::from_utf8_lossy(&out.stderr).trim()
         );
     }
-    TartBackend.set_resources(cfg, vm_name, &cpu.to_string(), &memory_mib.to_string())?;
+    let out = super::run_bounded(
+        provider.command()?.args([
+            "set",
+            vm_name,
+            "--cpu",
+            &cpu.to_string(),
+            "--memory",
+            &memory_mib.to_string(),
+        ]),
+        super::MUTATE_TIMEOUT,
+        "tart set",
+    )?;
+    provider.recheck()?;
+    if !out.status.success() {
+        bail!("tart set {vm_name} failed ({})", out.status);
+    }
     Ok(())
 }
 
@@ -643,7 +677,11 @@ pub(crate) fn clone_project_vm(
 /// Returns the child's kernel identity, read before anything else can reuse
 /// the PID. Unix-only: process groups and 0600 logs are the guarantees.
 #[cfg(unix)]
-fn spawn_detached(mut command: Command, log_file: &Path) -> Result<ProcessIdentity> {
+fn spawn_detached(
+    provider: &ManagedTart,
+    mut command: Command,
+    log_file: &Path,
+) -> Result<ProcessIdentity> {
     use std::os::unix::fs::OpenOptionsExt;
     use std::os::unix::process::CommandExt;
     let log = fs::OpenOptions::new()
@@ -653,6 +691,7 @@ fn spawn_detached(mut command: Command, log_file: &Path) -> Result<ProcessIdenti
         .open(log_file)
         .with_context(|| format!("cannot open the log file {}", log_file.display()))?;
     let stderr = log.try_clone().context("failed to clone the log handle")?;
+    provider.recheck()?;
     let child = command
         .stdin(Stdio::null())
         .stdout(Stdio::from(log))
@@ -670,6 +709,7 @@ fn spawn_detached(mut command: Command, log_file: &Path) -> Result<ProcessIdenti
 /// kernel confirms it.
 #[cfg(unix)]
 pub(crate) fn launch_isolated(
+    provider: &ManagedTart,
     exe: &Path,
     holder_config: &Path,
     runtime_path: &Path,
@@ -683,13 +723,20 @@ pub(crate) fn launch_isolated(
         .arg(HOLDER_SUBCOMMAND)
         .arg("--config")
         .arg(holder_config);
-    let holder = spawn_detached(command, log_file)
+    provider.recheck()?;
+    command.env_clear();
+    let holder = spawn_detached(provider, command, log_file)
         .kind_with(Failure::Provider, || "isolated launch".to_owned())?;
     // The holder publishes within milliseconds of a successful launch; the
     // bound covers a slow first start of the Virtualization framework.
     let deadline = Instant::now() + Duration::from_secs(15);
     loop {
-        if let Some(identity) = crate::isolated_network::read_published_identity(runtime_path)
+        provider
+            .recheck()
+            .kind_with(Failure::Uncertain, || "isolated launch".to_owned())?;
+        if let Some(identity) =
+            crate::isolated_network::read_published_identity(runtime_path, provider.binding())
+                .kind_with(Failure::Uncertain, || "isolated launch".to_owned())?
             && process_identity(identity.pid) == Some(identity)
         {
             return Ok(identity);
@@ -721,6 +768,7 @@ pub(crate) fn launch_isolated(
 /// seam fails closed instead of dropping either guarantee.
 #[cfg(not(unix))]
 pub(crate) fn launch_isolated(
+    _provider: &ManagedTart,
     _exe: &Path,
     _holder_config: &Path,
     _runtime_path: &Path,
@@ -736,14 +784,14 @@ pub(crate) fn launch_isolated(
 /// only for a machine whose manifest explicitly allows network access.
 #[cfg(unix)]
 pub(crate) fn launch_shared_network(
-    cfg: &Config,
+    provider: &ManagedTart,
     vm_name: &str,
     log_file: &Path,
 ) -> Result<ProcessIdentity> {
     if !cfg!(target_os = "macos") {
         bail!("Tart runs on macOS hosts only");
     }
-    let mut command = Command::new(&cfg.tart_bin);
+    let mut command = provider.command()?;
     command
         .args([
             "run",
@@ -753,13 +801,18 @@ pub(crate) fn launch_shared_network(
             "--no-usb-accessories",
         ])
         .arg(vm_name);
-    spawn_detached(command, log_file).kind_with(Failure::Provider, || "Tart launch".to_owned())
+    let identity = spawn_detached(provider, command, log_file)
+        .kind_with(Failure::Provider, || "Tart launch".to_owned())?;
+    provider
+        .recheck()
+        .kind_with(Failure::Uncertain, || "Tart launch".to_owned())?;
+    Ok(identity)
 }
 
 /// Non-Unix counterpart: no process-group detachment, no Tart — fail closed.
 #[cfg(not(unix))]
 pub(crate) fn launch_shared_network(
-    _cfg: &Config,
+    _provider: &ManagedTart,
     _vm_name: &str,
     _log_file: &Path,
 ) -> Result<ProcessIdentity> {

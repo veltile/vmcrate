@@ -8,7 +8,7 @@
 
 use super::*;
 use crate::application::exit::{Failure, FailureContext as _, fail};
-use crate::backends::tart::{self, ProcessIdentity};
+use crate::backends::tart::{self, ManagedTart, ProcessIdentity, TartRegistryBinding};
 use crate::guest_transport::TartGuestTransport;
 #[cfg(unix)]
 use crate::isolated_network::{HolderConfig, read_published_identity};
@@ -18,6 +18,8 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 const RECORD_FILE: &str = "instance.conf";
+const REGISTRY_FIELD: &str = "TART_REGISTRY";
+const CLONE_STATE: &str = "TART_CLONE";
 /// Runtime artifacts of the Unix-only launch machinery (holder config,
 /// published child identity); the names move with that seam.
 #[cfg(unix)]
@@ -114,10 +116,21 @@ fn read_record(scope: &ProjectScope, name: &str) -> Result<Option<BTreeMap<Strin
             return Err(error).with_context(|| format!("cannot read the record of '{name}'"));
         }
     }
-    let text = crate::state::read_vm_metadata(&path)
-        .context("'{name}': Tart record is unreadable")?
-        .unwrap_or_default();
-    Ok(Some(crate::state::parse_conf(&text)))
+    let text = crate::state::read_vm_metadata(&path)?
+        .with_context(|| format!("'{name}': Tart record changed while opening it"))?;
+    let fields = crate::state::parse_conf(&text);
+    for key in [REGISTRY_FIELD, CLONE_STATE] {
+        if text
+            .lines()
+            .filter_map(|line| line.split_once('='))
+            .filter(|(field, _)| field.trim() == key)
+            .count()
+            > 1
+        {
+            bail!("{name}: Tart record repeats a registry binding field");
+        }
+    }
+    Ok(Some(fields))
 }
 
 /// The record plus the identity it last published, already checked against
@@ -128,6 +141,7 @@ struct Held {
     fields: BTreeMap<String, String>,
     identity: Option<ProcessIdentity>,
     vm_name: String,
+    registry: Option<TartRegistryBinding>,
 }
 
 /// The runtime identity a record points at is published by the Unix-only
@@ -159,12 +173,21 @@ fn held(scope: &ProjectScope, name: &str, run: &MachineRun) -> Result<Option<Hel
         .filter(|value| tart::matches_recorded_name(&scope.owner, name, value))
         .cloned()
         .with_context(|| format!("'{name}': Tart record does not name this project's VM"))?;
-    let identity = read_published_identity(&slot(scope, name).join(RUNTIME_FILE))
-        .filter(|identity| identity.pid >= 2);
+    let registry = fields
+        .get(REGISTRY_FIELD)
+        .map(|value| serde_json::from_str(value).context("Tart registry binding is malformed"))
+        .transpose()?;
+    let identity = match (&registry, fields.get(CLONE_STATE).map(String::as_str)) {
+        (Some(registry), Some("confirmed")) => {
+            read_published_identity(&slot(scope, name).join(RUNTIME_FILE), registry)?
+        }
+        _ => None,
+    };
     Ok(Some(Held {
         fields,
         identity,
         vm_name,
+        registry,
     }))
 }
 
@@ -173,8 +196,43 @@ fn alive(held: &Held) -> Option<ProcessIdentity> {
         .filter(|identity| tart::identity_alive(*identity))
 }
 
-fn cfg_tart(scope: &ProjectScope) -> Result<PathBuf> {
-    tart::verified_tart(&scope.ctx.cfg).map(|(path, _)| path)
+fn bound_provider<'a>(scope: &'a ProjectScope, name: &str, held: &Held) -> Result<&'a ManagedTart> {
+    let expected = held.registry.as_ref().with_context(|| {
+        format!(
+            "{name}: Tart record predates the registry binding; retained read-only, no adoption"
+        )
+    })?;
+    if held.fields.get(CLONE_STATE).map(String::as_str) != Some("confirmed") {
+        bail!("{name}: Tart clone outcome is not confirmed; preserve its record and do not adopt");
+    }
+    let provider = scope.managed_tart()?;
+    provider.require_binding(expected)?;
+    Ok(provider)
+}
+
+/// Existing Tart records must match before any provider probe can run.
+pub(super) fn preflight_recorded_bindings(
+    scope: &ProjectScope,
+    current: &ProjectState,
+) -> Result<()> {
+    for (name, run) in current.machines.iter().filter(|(_, run)| is_tart(run)) {
+        let record = held(scope, name, run).kind_with(Failure::Uncertain, || {
+            format!("{name}: apply could not observe the recorded machine")
+        })?;
+        if let Some(record) = record {
+            bound_provider(scope, name, &record).kind_with(Failure::Uncertain, || {
+                format!("{name}: apply could not confirm the recorded Tart registry")
+            })?;
+        } else {
+            return fail(
+                Failure::Uncertain,
+                format!(
+                    "{name}: recorded Tart machine has no registry binding; preserve its state and do not adopt"
+                ),
+            );
+        }
+    }
+    Ok(())
 }
 
 /// Observe one Tart machine: `running` while the recorded `tart run` process
@@ -219,12 +277,13 @@ fn observe_target(
     let Some(held) = held(scope, name, run)? else {
         return Ok((None, None));
     };
+    let provider = bound_provider(scope, name, &held)?;
     // A live recorded process is the VM: the kernel is the authority and no
     // provider call is spent on it.
     if let Some(identity) = alive(&held) {
         return Ok((Some("running"), Some(identity)));
     }
-    let listed = tart::project_vm_state_until(&scope.ctx.cfg, &held.vm_name, deadline)?;
+    let listed = tart::project_vm_state_until(provider, &held.vm_name, deadline)?;
     match listed.as_deref() {
         Some("running") => bail!(
             "{name}: Tart lists '{}' as running but the recorded process is gone; refusing to guess — inspect `tart list`",
@@ -247,6 +306,7 @@ fn observe_target(
 pub(super) struct ApplyProof {
     vm_name: String,
     identity: ProcessIdentity,
+    registry: TartRegistryBinding,
 }
 
 #[cfg(not(unix))]
@@ -281,6 +341,7 @@ pub(super) fn apply_proof(
         )));
     }
     let held = held(scope, name, run)?.with_context(|| format!("{name}: no owned Tart record"))?;
+    let registry = bound_provider(scope, name, &held)?.binding().clone();
     let field = |key: &str| held.fields.get(key).map(String::as_str);
     let identity = held.identity.filter(|identity| {
         identity.start_seconds > 0
@@ -310,11 +371,13 @@ pub(super) fn apply_proof(
     Ok(ApplyProof {
         vm_name: held.vm_name,
         identity,
+        registry,
     })
 }
 
-fn transport(scope: &ProjectScope, vm_name: &str) -> Result<TartGuestTransport> {
-    TartGuestTransport::new(cfg_tart(scope)?, vm_name)
+fn transport(provider: &ManagedTart, vm_name: &str) -> Result<TartGuestTransport> {
+    tart::verify_tart_version(provider)?;
+    TartGuestTransport::managed(provider.clone(), vm_name)
 }
 
 /// Admission for a fresh create, before any effect: the derived name must be
@@ -326,8 +389,9 @@ pub(super) fn admit_create(
     spec: &DesiredMachine,
 ) -> Result<String> {
     let vm_name = tart::project_vm_name(&scope.owner, name)?;
-    cfg_tart(scope)?;
-    if tart::project_vm_exists(&scope.ctx.cfg, &vm_name)? {
+    let provider = scope.managed_tart()?;
+    tart::verify_tart_version(provider)?;
+    if tart::project_vm_exists(provider, &vm_name)? {
         return fail(
             Failure::Invalid,
             format!(
@@ -335,7 +399,7 @@ pub(super) fn admit_create(
             ),
         );
     }
-    if !tart::pinned_image_cached(&scope.ctx.cfg, &spec.image)? {
+    if !tart::pinned_image_cached(provider, &spec.image)? {
         return fail(
             Failure::Invalid,
             format!(
@@ -347,25 +411,38 @@ pub(super) fn admit_create(
     Ok(vm_name)
 }
 
-/// Clone the pinned image into the project VM and write the record that
-/// proves ownership. The slot exists before the provider is called, so a
-/// completed clone always has somewhere to record its ownership; a clone
-/// that fails may leave an empty slot, which every later command treats
-/// like the uncreated machine it is. A failure after the clone leaves a VM
-/// without a record, which later runs refuse to adopt; the message says how
-/// to recover.
+/// Persist the parents of the slot and journal as well as their own contents.
+/// The configured state's parent is the anchor; state, p, project, and full
+/// can all have been created during this Apply.
+fn sync_create_ancestry(scope: &ProjectScope) -> Result<()> {
+    let full = scope.ctx.state.dir.join("full").canonicalize()?;
+    for dir in full.ancestors().take(5) {
+        fs::File::open(dir)
+            .and_then(|directory| directory.sync_all())
+            .with_context(|| {
+                format!(
+                    "cannot make the Tart create intent durable in {}",
+                    dir.display()
+                )
+            })?;
+    }
+    Ok(())
+}
+
+/// Persist the bound create intent, then clone the pinned image into the
+/// project VM and confirm completion. An ambiguous failure leaves a pending
+/// record; it is not permission to adopt an existing Tart name.
 pub(super) fn create(scope: &ProjectScope, name: &str, run: &MachineRun) -> Result<()> {
     let vm_name = admit_create(scope, name, &run.desired)?;
     prepare_slot(scope, name)?;
-    tart::clone_project_vm(
-        &scope.ctx.cfg,
-        &run.desired.image,
-        &vm_name,
-        run.desired.cpu,
-        run.desired.memory,
-    )
-    .kind_with(Failure::Provider, || format!("{name}: tart clone"))?;
-    let fields = BTreeMap::from([
+    let provider = scope.managed_tart()?;
+    provider.recheck()?;
+    let mut fields = BTreeMap::from([
+        (
+            REGISTRY_FIELD.to_owned(),
+            serde_json::to_string(provider.binding())?,
+        ),
+        (CLONE_STATE.to_owned(), "pending".to_owned()),
         ("BACKEND".to_owned(), "tart".to_owned()),
         ("TART_NAME".to_owned(), vm_name.clone()),
         ("OWNER_RUN_ID".to_owned(), scope.owner.clone()),
@@ -379,9 +456,22 @@ pub(super) fn create(scope: &ProjectScope, name: &str, run: &MachineRun) -> Resu
         ),
         ("GENERATION".to_owned(), run.generation.clone()),
     ]);
+    // Durable identity before clone; not ownership of a VM until the
+    // provider returns and the exact persisted intent can be confirmed.
+    write_record(scope, name, &fields)?;
+    sync_create_ancestry(scope)?;
+    tart::clone_project_vm(
+        provider,
+        &run.desired.image,
+        &vm_name,
+        run.desired.cpu,
+        run.desired.memory,
+    )
+    .kind_with(Failure::Provider, || format!("{name}: tart clone"))?;
+    fields.insert(CLONE_STATE.to_owned(), "confirmed".to_owned());
     write_record(scope, name, &fields).with_context(|| {
         format!(
-            "{name}: the VM was cloned but its record could not be written; delete '{vm_name}' with tart before retrying"
+            "{name}: clone returned but its ownership could not be recorded; preserve '{vm_name}' and the pending intent for inspection"
         )
     })
 }
@@ -405,28 +495,28 @@ pub(super) fn launch(_scope: &ProjectScope, _name: &str, _run: &MachineRun) -> R
 pub(super) fn launch(scope: &ProjectScope, name: &str, run: &MachineRun) -> Result<()> {
     let held = held(scope, name, run)?
         .with_context(|| format!("{name}: no Tart record; the machine was never created"))?;
+    let provider = bound_provider(scope, name, &held)?;
     let dir = slot(scope, name);
     let runtime_path = dir.join(RUNTIME_FILE);
     // A previous publication belongs to a previous attempt: never reuse it.
     let _ = fs::remove_file(&runtime_path);
-    let tart_bin = cfg_tart(scope)?;
+    tart::verify_tart_version(provider)?;
     let holder_log = scope.ctx.state.log_file(name);
     let identity = if run.desired.network {
-        tart::launch_shared_network(&scope.ctx.cfg, &held.vm_name, &holder_log)?
+        tart::launch_shared_network(provider, &held.vm_name, &holder_log)?
     } else {
         let tart_log = dir.join(TART_LOG);
         let _ = fs::remove_file(&tart_log);
         let config = HolderConfig {
-            tart_bin: tart_bin.clone(),
+            provider: provider.holder_config(),
             vm_name: held.vm_name.clone(),
             log_path: tart_log.clone(),
-            home: Some(crate::platform::home_dir()),
             runtime_path: runtime_path.clone(),
         };
         let config_path = dir.join(HOLDER_FILE);
         crate::fsx::write_bytes_atomic(&config_path, &serde_json::to_vec(&config)?, 0o600)?;
         let exe = std::env::current_exe().context("cannot locate the vmcrate executable")?;
-        match tart::launch_isolated(&exe, &config_path, &runtime_path, &holder_log) {
+        match tart::launch_isolated(provider, &exe, &config_path, &runtime_path, &holder_log) {
             Ok(identity) => identity,
             Err(error) => {
                 // The provider's own refusal is in its log: report the
@@ -448,9 +538,9 @@ pub(super) fn launch(scope: &ProjectScope, name: &str, run: &MachineRun) -> Resu
             format!("{name}: the Tart process exited immediately after launch; inspect its log"),
         );
     }
-    let published = read_published_identity(&runtime_path);
+    let published = read_published_identity(&runtime_path, provider.binding())?;
     if run.desired.network {
-        crate::isolated_network::publish_identity(&runtime_path, &identity)?;
+        crate::isolated_network::publish_identity(&runtime_path, &identity, provider.binding())?;
     } else if published != Some(identity) {
         return fail(
             Failure::Uncertain,
@@ -479,7 +569,8 @@ pub(super) fn launch(scope: &ProjectScope, name: &str, run: &MachineRun) -> Resu
 pub(super) fn wait_ready(scope: &ProjectScope, name: &str, run: &MachineRun) -> Result<()> {
     let held = held(scope, name, run)?
         .with_context(|| format!("{name}: no Tart record while waiting for readiness"))?;
-    let transport = transport(scope, &held.vm_name)?;
+    let provider = bound_provider(scope, name, &held)?;
+    let transport = transport(provider, &held.vm_name)?;
     let deadline = Instant::now()
         + if run.desired.network {
             READY_SHARED
@@ -515,10 +606,10 @@ pub(super) fn wait_ready(scope: &ProjectScope, name: &str, run: &MachineRun) -> 
     }
 }
 
-fn listed_stopped(scope: &ProjectScope, vm_name: &str) -> Result<bool> {
+fn listed_stopped(provider: &ManagedTart, vm_name: &str) -> Result<bool> {
     let deadline = Instant::now() + SETTLE;
     loop {
-        if tart::project_vm_state(&scope.ctx.cfg, vm_name)?.as_deref() == Some("stopped") {
+        if tart::project_vm_state(provider, vm_name)?.as_deref() == Some("stopped") {
             return Ok(true);
         }
         if Instant::now() >= deadline {
@@ -543,14 +634,18 @@ pub(super) fn stop(
         if expected_identity.is_some() {
             return Err(stale_stop_preview());
         }
-        return Ok(());
+        return fail(
+            Failure::Uncertain,
+            format!("{name}: the admitted Tart record disappeared; stop cannot be confirmed"),
+        );
     };
+    let provider = bound_provider(scope, name, &held)?;
     let observed_identity = alive(&held);
     if expected_identity.is_some() && observed_identity != expected_identity {
         return Err(stale_stop_preview());
     }
     let Some(identity) = observed_identity else {
-        return if listed_stopped(scope, &held.vm_name)? {
+        return if listed_stopped(provider, &held.vm_name)? {
             Ok(())
         } else {
             fail(
@@ -563,9 +658,10 @@ pub(super) fn stop(
         };
     };
     if force {
+        provider.recheck()?;
         tart::power_cut(identity).kind_with(Failure::Uncertain, || format!("{name}: power cut"))?;
     } else {
-        let transport = transport(scope, &held.vm_name)?;
+        let transport = transport(provider, &held.vm_name)?;
         tart::request_poweroff(&transport).kind_with(Failure::Provider, || {
             format!("{name}: the guest agent did not accept the power-off request (use --force for a power cut)")
         })?;
@@ -580,7 +676,7 @@ pub(super) fn stop(
             ),
         );
     }
-    if !listed_stopped(scope, &held.vm_name)? {
+    if !listed_stopped(provider, &held.vm_name)? {
         return fail(
             Failure::Uncertain,
             format!(
@@ -603,13 +699,14 @@ pub(super) fn exec(
 ) -> Result<ExecResult> {
     let held =
         held(scope, name, run)?.with_context(|| format!("{name}: no Tart record for exec"))?;
+    let provider = bound_provider(scope, name, &held)?;
     let Some(identity) = alive(&held) else {
         return fail(
             Failure::Invalid,
             format!("{name}: the machine is not running (no live Tart process)"),
         );
     };
-    let transport = transport(scope, &held.vm_name)?;
+    let transport = transport(provider, &held.vm_name)?;
     let argv: Vec<OsString> = argv.into_iter().map(OsString::from).collect();
     let output = match tart::exec_guest(&transport, &argv, timeout) {
         Ok(output) => output,
@@ -654,10 +751,11 @@ pub(super) fn stats(
 ) -> Result<crate::metrics::GuestStats> {
     let held =
         held(scope, name, run)?.with_context(|| format!("{name}: no Tart record for stats"))?;
+    let provider = bound_provider(scope, name, &held)?;
     if alive(&held).is_none() {
         bail!("{name}: the machine is not running (no live Tart process)");
     }
-    tart::guest_stats(&transport(scope, &held.vm_name)?, name)
+    tart::guest_stats(&transport(provider, &held.vm_name)?, name)
 }
 
 /// The combined outcome of the machine's two log sources (the `tart run`

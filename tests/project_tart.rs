@@ -294,6 +294,223 @@ fn assert_calls_stay_within_the_project(project: &Project) {
     }
 }
 
+fn create_test_registry(project: &Project, label: &str) -> PathBuf {
+    let path = project.env.tmp.join(label);
+    fs::create_dir(&path).unwrap();
+    path.canonicalize().unwrap()
+}
+
+#[test]
+fn every_managed_tart_command_uses_the_same_explicit_registry_without_host_secrets() {
+    let p = Project::new("pt-reg-env", &machine("web", ""));
+    let registry = create_test_registry(&p, "registry-a");
+    let vars = [
+        ("TART_HOME", registry.to_str().unwrap()),
+        ("VELTILE_TEST_UNTRUSTED", "must-not-cross"),
+    ];
+    assert_success(&p.run(&["apply"], &vars), "apply");
+    assert_success(&p.run(&["stats", "web"], &vars), "guest stats");
+    assert_success(&p.run(&["stop"], &vars), "graceful stop");
+    let observed = fs::read_to_string(p.env.tmp.join("fake/tart-env.log")).unwrap();
+    let mut verbs = std::collections::BTreeSet::new();
+    for line in observed.lines() {
+        let (verb, environment) = line.split_once('|').unwrap();
+        assert_eq!(
+            environment,
+            format!("{}||1|0", registry.display()),
+            "{verb}"
+        );
+        verbs.insert(verb);
+    }
+    for command in ["--version", "list", "clone", "set", "run", "exec"] {
+        assert!(
+            verbs.contains(command),
+            "{command} absent from scoped shell calls"
+        );
+    }
+    let record: Value = serde_json::from_str(&p.record("web")["TART_REGISTRY"]).unwrap();
+    let runtime = json_file(&p.slot("web").join("runtime.json"));
+    let holder = json_file(&p.slot("web").join("holder.conf"));
+    assert_eq!(record["path"], registry.to_str().unwrap());
+    assert_eq!(runtime["registry"], record);
+    assert_eq!(holder["provider"]["registry"], record);
+}
+
+#[test]
+fn tart_registry_switch_and_same_path_replacement_never_reach_provider() {
+    let p = Project::new(
+        "pt-reg-change",
+        &machine("web", "    policy: {exec: {mode: allow}}\n"),
+    );
+    let original = create_test_registry(&p, "registry-a");
+    let other = create_test_registry(&p, "registry-b");
+    let original_vars = [("TART_HOME", original.to_str().unwrap())];
+    assert_success(&p.run(&["apply"], &original_vars), "apply");
+    let state = fs::read(p.home.join("project.json")).unwrap();
+    let calls = p.calls();
+    let replacement = original.with_file_name("registry-a-held");
+    for attempted in [&other, &original] {
+        if attempted == &original {
+            fs::rename(&original, &replacement).unwrap();
+            fs::create_dir(&original).unwrap();
+        }
+        let vars = [("TART_HOME", attempted.to_str().unwrap())];
+        for args in [
+            &["apply"][..],
+            &["stop"][..],
+            &["exec", "web", "--", "/usr/bin/true"][..],
+        ] {
+            common::assert_fail(&p.run(args, &vars), "registry mismatch must refuse");
+        }
+        let status = p.run(&["status", "-o", "json"], &vars);
+        assert_ne!(code(&status), Some(0));
+        assert_eq!(p.calls(), calls, "mismatch reached the provider");
+        assert_eq!(fs::read(p.home.join("project.json")).unwrap(), state);
+    }
+    fs::remove_dir(&original).unwrap();
+    fs::rename(&replacement, &original).unwrap();
+    assert_success(&p.run(&["stop"], &original_vars), "clean fixture stop");
+}
+
+#[test]
+fn tart_registry_mismatch_refuses_before_probing_another_driver() {
+    let p = Project::applied("pt-reg-mixed", &["web"], &machine("web", ""));
+    let bundle = p.env.tmp.join("image");
+    fs::create_dir(&bundle).unwrap();
+    fs::write(bundle.join("vmlinux"), b"fixture kernel").unwrap();
+    fs::write(bundle.join("rootfs.ext4"), b"fixture disk").unwrap();
+    let digest = common::canonical_bundle_digest(&bundle);
+    let micro = format!(
+        "  - name: work\n    mode: micro\n    driver: micro\n    image: ./image\n    imageDigest: {digest}\n"
+    );
+    let base = fs::read_to_string(&p.file).unwrap();
+    let state = fs::read(p.home.join("project.json")).unwrap();
+    let calls = p.calls();
+    let other = create_test_registry(&p, "registry-other");
+    let vars = [
+        ("TART_HOME", other.to_str().unwrap()),
+        ("VMCRATE_MICRO_BIN", p.env.micro_shim.to_str().unwrap()),
+    ];
+
+    for manifest in [
+        format!("{base}{micro}"),
+        format!("apiVersion: veltile.dev/v1alpha1\nkind: Project\nmachines:\n{micro}"),
+    ] {
+        fs::write(&p.file, manifest).unwrap();
+        let out = p.run(&["apply"], &vars);
+        assert_eq!(code(&out), Some(6), "{}", out_str(&out));
+        assert!(
+            stderr(&out).contains("recorded Tart registry"),
+            "{}",
+            out_str(&out)
+        );
+        assert_eq!(p.calls(), calls);
+        assert!(p.env.micro_calls_log().is_empty());
+        assert_eq!(fs::read(p.home.join("project.json")).unwrap(), state);
+    }
+
+    fs::write(&p.file, base).unwrap();
+    assert_success(&p.run(&["stop"], &[]), "clean fixture stop");
+}
+
+#[test]
+fn tart_never_clones_when_its_create_record_cannot_be_prepared() {
+    use std::os::unix::fs::DirBuilderExt as _;
+    let p = Project::new("pt-reg-record", &machine("web", ""));
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&p.home)
+        .unwrap();
+    let blocked = p.home.join("full");
+    fs::write(&blocked, b"existing boundary").unwrap();
+
+    common::assert_fail(&p.run(&["apply"], &[]), "missing durable create intent");
+    assert_eq!(fs::read(blocked).unwrap(), b"existing boundary");
+    for verb in ["clone ", "set ", "run "] {
+        assert_eq!(p.has_calls_starting_with(verb), 0, "{verb}");
+    }
+}
+
+#[test]
+fn tart_registry_refuses_empty_relative_symlink_or_writable_overrides() {
+    use std::os::unix::fs::{PermissionsExt as _, symlink};
+    let p = Project::new("pt-reg-bad", &machine("web", ""));
+    let target = create_test_registry(&p, "registry-a");
+    let link = target.with_file_name("registry-link");
+    symlink(&target, &link).unwrap();
+    let writable = create_test_registry(&p, "registry-writable");
+    fs::set_permissions(&writable, fs::Permissions::from_mode(0o777)).unwrap();
+    for invalid in [
+        "",
+        "relative-dir",
+        link.to_str().unwrap(),
+        writable.to_str().unwrap(),
+    ] {
+        let out = p.run(&["apply"], &[("TART_HOME", invalid)]);
+        common::assert_fail(&out, "invalid registry override");
+        assert!(
+            p.calls().is_empty(),
+            "invalid registry reached the provider"
+        );
+        assert!(!p.home.exists(), "invalid registry created project state");
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn managed_tart_registry_acl_must_not_grant_mutation() {
+    let p = Project::new("pt-registry-acl", &machine("web", ""));
+    let registry = p.env.tmp.join("acl-registry");
+    fs::create_dir(&registry).unwrap();
+    let vars = [("TART_HOME", registry.to_str().unwrap())];
+    let chmod = |mode: &str, rights: &str, path: &Path| {
+        let status = Command::new("/bin/chmod")
+            .args([mode, rights])
+            .arg(path)
+            .status()
+            .expect("configure isolated fake registry ACL fixture");
+        assert!(status.success());
+    };
+
+    chmod("+a", "everyone allow add_file", &registry);
+    assert_eq!(code(&p.run(&["apply"], &vars)), Some(3));
+    assert!(p.calls().is_empty());
+
+    chmod("-a", "everyone allow add_file", &registry);
+    chmod("+a", "everyone deny delete", &registry);
+    chmod("+a", "everyone allow list,search", &registry);
+    assert_success(
+        &p.run(&["apply"], &vars),
+        "read and deny ACLs remain usable",
+    );
+    assert_success(&p.run(&["stop"], &vars), "stop the fixture");
+}
+
+#[test]
+fn old_unbound_and_malformed_tart_records_are_not_adopted() {
+    let p = Project::applied("pt-reg-old", &["web"], &machine("web", ""));
+    let record_path = p.slot("web").join("instance.conf");
+    let original = fs::read_to_string(&record_path).unwrap();
+    let unbound = original
+        .lines()
+        .filter(|line| !line.starts_with("TART_REGISTRY="))
+        .collect::<Vec<_>>()
+        .join("\n")
+        + "\n";
+    let malformed = format!("{unbound}TART_REGISTRY={{bad-json}}\n");
+    let duplicated = format!("{original}TART_REGISTRY={{}}\n");
+    let calls = p.calls();
+    for record in [unbound, malformed, duplicated] {
+        fs::write(&record_path, record).unwrap();
+        common::assert_fail(&p.run(&["apply"], &[]), "unbound or malformed Apply");
+        common::assert_fail(&p.run(&["stop"], &[]), "unbound or malformed Stop");
+        assert_eq!(p.calls(), calls);
+    }
+    fs::write(&record_path, original).unwrap();
+    assert_success(&p.run(&["stop"], &[]), "clean fixture stop");
+}
+
 /// The whole lifecycle of one isolated machine, with every refusal and every
 /// provider call along the way.
 #[test]
@@ -660,7 +877,8 @@ fn apply_refuses_before_any_effect_when_the_prerequisites_are_not_met() {
 
     // Another Tart release: unsupported before the lock, before any listing.
     let p = Project::new("pt-release", &machine("web", ""));
-    let out = p.run(&["apply"], &[("FAKE_TART_VERSION", "2.43.0")]);
+    fs::write(p.env.tmp.join("fake/reported-version"), "2.43.0").unwrap();
+    let out = p.run(&["apply"], &[]);
     assert_eq!(code(&out), Some(3), "{}", out_str(&out));
     assert!(
         stderr(&out).contains("tart 2.43.0 is not a verified release"),
@@ -705,10 +923,8 @@ fn status_limits_slow_tart_registry_to_the_shared_deadline() {
     assert_success(&p.run(&["stop"], &[]), "stop the fixture");
     let calls_before = p.calls().len();
     let started = Instant::now();
-    let out = p.run(
-        &["status", "-o", "json"],
-        &[("FAKE_TART_LIST_DELAY_SECONDS", "12")],
-    );
+    fs::write(p.env.tmp.join("fake/list-delay-seconds"), "12").unwrap();
+    let out = p.run(&["status", "-o", "json"], &[]);
     assert!(
         started.elapsed() < Duration::from_secs(8),
         "Tart status exceeded its report budget"

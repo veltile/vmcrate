@@ -136,6 +136,7 @@ pub(in crate::commands) struct ProjectScope {
     manifest: PathBuf,
     owner: String,
     observation: std::sync::Arc<dyn crate::application::project::ProjectRuntimeObservation>,
+    tart: std::sync::OnceLock<Result<tart_backend::ManagedTart, String>>,
 }
 
 fn reject_utm_manifest_mutation(scope: &ProjectScope, current: &ProjectState) -> Result<()> {
@@ -357,7 +358,17 @@ impl ProjectScope {
             manifest,
             owner,
             observation,
+            tart: std::sync::OnceLock::new(),
         })
+    }
+
+    fn managed_tart(&self) -> Result<&tart_backend::ManagedTart> {
+        let provider = self.tart.get_or_init(|| {
+            tart_backend::managed_tart(&self.ctx.cfg).map_err(|error| format!("{error:#}"))
+        });
+        provider
+            .as_ref()
+            .map_err(|message| anyhow::anyhow!("{message}"))
     }
 
     fn read(&self) -> Result<ProjectState> {
@@ -805,7 +816,24 @@ fn unverified_tart_resume(name: &str) -> anyhow::Error {
 /// Verify every runtime the project needs, before the first effect. Each
 /// profile checks only what its own driver requires; a mixed project checks
 /// both, and neither is contacted when no machine uses it.
-fn verify_runtimes(scope: &ProjectScope, desired: &BTreeMap<String, DesiredMachine>) -> Result<()> {
+fn verify_runtimes(
+    scope: &ProjectScope,
+    desired: &BTreeMap<String, DesiredMachine>,
+    current: &ProjectState,
+) -> Result<()> {
+    // Fence existing custody before any provider probe, even when the edited
+    // manifest no longer asks for Tart. Also resolve a fresh Tart target before
+    // probing another provider in a mixed project.
+    tart::preflight_recorded_bindings(scope, current)?;
+    let tart_provider = desired
+        .values()
+        .any(tart::is_tart_backend)
+        .then(|| {
+            scope
+                .managed_tart()
+                .kind_with(Failure::Unsupported, || "Tart registry".to_owned())
+        })
+        .transpose()?;
     if desired.values().any(|machine| machine.backend != "tart") {
         // The host is already a claimed profile (checked in `decide_machine`);
         // the pinned vmicro binary must advertise the project contract.
@@ -817,8 +845,8 @@ fn verify_runtimes(scope: &ProjectScope, desired: &BTreeMap<String, DesiredMachi
             verify_firecracker_guest_digests(desired)?;
         }
     }
-    if desired.values().any(|machine| machine.backend == "tart") {
-        tart_backend::verified_tart(&scope.ctx.cfg)
+    if let Some(provider) = tart_provider {
+        tart_backend::verify_tart_version(provider)
             .kind_with(Failure::Unsupported, || "Tart".to_owned())?;
     }
     Ok(())
@@ -1371,14 +1399,16 @@ fn apply(scope: &ProjectScope) -> Result<i32> {
     let snapshot = manifest_snapshot(scope)?;
     // A changed driver cannot bypass custody or reach another provider's
     // preflight while a UTM record exists. Plan rechecks under the lock.
-    reject_utm_apply(&scope.read()?)?;
+    let before = scope.read()?;
+    reject_utm_apply(&before)?;
     let root = scope.manifest.parent().context("manifest has no parent")?;
     let desired = desired_of(&snapshot.document, root)?;
     preflight_purge_markers(scope, &desired)?;
-    verify_runtimes(scope, &desired)?;
+    verify_runtimes(scope, &desired, &before)?;
     verify_images(&desired)?;
     let _guard = scope.lock()?;
     let mut current = scope.read()?;
+    tart::preflight_recorded_bindings(scope, &current)?;
     let order = order_of(&snapshot.document)?;
     let actions = plan(scope, &current, &desired, &order)?;
     apply_actions(scope, &mut current, &desired, actions)
@@ -1401,6 +1431,7 @@ pub(crate) struct ProjectApplyPreview {
     registry_fingerprint: Option<[u8; 32]>,
     actions: Vec<(String, Action)>,
     tart_proofs: TartApplyProofs,
+    tart_registry: Option<Box<tart_backend::TartRegistryBinding>>,
 }
 
 impl ProjectApplyPreview {
@@ -1514,10 +1545,19 @@ pub(crate) fn project_apply_preview(parent: &Ctx, file: &Path) -> Result<Project
     let desired = desired_of(&snapshot.document, root)?;
     let order = order_of(&snapshot.document)?;
     preflight_purge_markers(&scope, &desired)?;
-    verify_runtimes(&scope, &desired)?;
+    verify_runtimes(&scope, &desired, &current)?;
     verify_images(&desired)?;
     let actions = plan(&scope, &current, &desired, &order)?;
     let (rows, tart_proofs) = fence_apply_actions(&scope, &current, &desired, &actions)?;
+    let tart_registry = desired
+        .values()
+        .any(tart::is_tart_backend)
+        .then(|| {
+            scope
+                .managed_tart()
+                .map(|provider| Box::new(provider.binding().clone()))
+        })
+        .transpose()?;
     Ok(ProjectApplyPreview {
         scope: ProjectScopeKey(scope.manifest),
         rows,
@@ -1527,6 +1567,7 @@ pub(crate) fn project_apply_preview(parent: &Ctx, file: &Path) -> Result<Project
         registry_fingerprint,
         actions,
         tart_proofs,
+        tart_registry,
     })
 }
 
@@ -1548,6 +1589,9 @@ impl ProjectApplyPreview {
                 "stale apply confirmation: project scope, manifest, or registry changed; preview again"
                     .to_owned(),
             ));
+        }
+        if let Some(expected) = &self.tart_registry {
+            scope.managed_tart()?.require_binding(expected)?;
         }
         Ok(())
     }
@@ -1574,7 +1618,7 @@ pub(crate) fn project_apply_confirm(
         let desired = desired_of(&snapshot.document, root)?;
         let order = order_of(&snapshot.document)?;
         preflight_purge_markers(&scope, &desired)?;
-        verify_runtimes(&scope, &desired)?;
+        verify_runtimes(&scope, &desired, &current)?;
         verify_images(&desired)?;
         let actions = plan(&scope, &current, &desired, &order)?;
         let (new_rows, new_tart_proofs) =
@@ -1681,6 +1725,7 @@ mod fenced_apply_tests {
             registry_fingerprint,
             actions,
             tart_proofs,
+            tart_registry: None,
         }
     }
 
@@ -1775,7 +1820,15 @@ mod fenced_apply_tests {
     }
 
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-    fn tart_fixture(phase: Phase) -> (crate::testutil::TempDir, Ctx, PathBuf, PathBuf) {
+    fn tart_fixture(
+        phase: Phase,
+    ) -> (
+        crate::testutil::TempDir,
+        tart_backend::FixtureRegistry,
+        Ctx,
+        PathBuf,
+        PathBuf,
+    ) {
         use std::os::unix::fs::PermissionsExt as _;
 
         let (scratch, mut ctx, manifest) = fixture();
@@ -1785,6 +1838,10 @@ mod fenced_apply_tests {
         )
         .unwrap();
         let shim = scratch.join("tart");
+        let registry = scratch.join("registry");
+        fs::create_dir(&registry).unwrap();
+        let fixture_registry =
+            tart_backend::FixtureRegistry::use_path(registry.canonicalize().unwrap());
         ctx.cfg.tart_bin = shim.to_str().unwrap().to_owned();
         let scope = ProjectScope::open(&ctx, &manifest).unwrap();
         let vm_name = tart_backend::project_vm_name(&scope.owner, "dev").unwrap();
@@ -1822,24 +1879,24 @@ mod fenced_apply_tests {
         }
         let slot = scope.ctx.state.dir.join("full/dev");
         fs::create_dir_all(&slot).unwrap();
+        fs::set_permissions(&slot, fs::Permissions::from_mode(0o700)).unwrap();
+        let binding = scope.managed_tart().unwrap().binding();
         let record = slot.join("instance.conf");
         fs::write(&record, format!(
-            "BACKEND=tart\nOWNER_RUN_ID={}\nGENERATION={generation}\nATTEMPT_ID={attempt}\nTART_NAME={vm_name}\nIMAGE={}\nIMAGE_DIGEST={}\nCPU={}\nMEMORY_MB={}\nNETWORK={}\nPID={}\nPROC_START={}\n",
+            "BACKEND=tart\nOWNER_RUN_ID={}\nGENERATION={generation}\nATTEMPT_ID={attempt}\nTART_NAME={vm_name}\nIMAGE={}\nIMAGE_DIGEST={}\nCPU={}\nMEMORY_MB={}\nNETWORK={}\nPID={}\nPROC_START={}\nTART_CLONE=confirmed\nTART_REGISTRY={}\n",
             scope.owner, spec.image, spec.digest, spec.cpu, spec.memory,
-            if spec.network { "allow" } else { "deny" }, identity.pid, identity.start_seconds
+            if spec.network { "allow" } else { "deny" }, identity.pid, identity.start_seconds,
+            serde_json::to_string(binding).unwrap()
         )).unwrap();
-        fs::write(
-            slot.join("runtime.json"),
-            serde_json::to_vec(&identity).unwrap(),
-        )
-        .unwrap();
-        (scratch, ctx, manifest, record)
+        crate::isolated_network::publish_identity(&slot.join("runtime.json"), &identity, binding)
+            .unwrap();
+        (scratch, fixture_registry, ctx, manifest, record)
     }
 
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     #[test]
     fn tart_unchanged_confirms_without_rewriting_the_registry() {
-        let (_fixture, ctx, manifest, record) = tart_fixture(Phase::Ready);
+        let (_fixture, _registry, ctx, manifest, record) = tart_fixture(Phase::Ready);
         let registry = record.parent().unwrap().join("../../project.json");
         let before = fs::read(&registry).unwrap();
         let preview = project_apply_preview(&ctx, &manifest).unwrap();
@@ -1859,7 +1916,7 @@ mod fenced_apply_tests {
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     #[test]
     fn tart_parked_name_is_not_sufficient_for_dashboard_resume() {
-        let (_fixture, ctx, manifest, record) = tart_fixture(Phase::Stopped);
+        let (_fixture, _registry, ctx, manifest, record) = tart_fixture(Phase::Stopped);
         let registry = record.parent().unwrap().join("../../project.json");
         let before = fs::read(&registry).unwrap();
         let error = project_apply_preview(&ctx, &manifest).err().unwrap();
@@ -1871,7 +1928,7 @@ mod fenced_apply_tests {
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     #[test]
     fn tart_unchanged_confirmation_refuses_a_changed_attempt_record() {
-        let (_fixture, ctx, manifest, record) = tart_fixture(Phase::Ready);
+        let (_fixture, _registry, ctx, manifest, record) = tart_fixture(Phase::Ready);
         let preview = project_apply_preview(&ctx, &manifest).unwrap();
         let registry = record.parent().unwrap().join("../../project.json");
         let before = fs::read(&registry).unwrap();
@@ -1890,6 +1947,42 @@ mod fenced_apply_tests {
                 .contains("Tart run proof does not match")
         );
         assert_eq!(fs::read(registry).unwrap(), before);
+    }
+
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    #[test]
+    fn tart_confirmation_refuses_a_replaced_provider_directory() {
+        let (scratch, _registry, ctx, manifest, record) = tart_fixture(Phase::Ready);
+        let preview = project_apply_preview(&ctx, &manifest).unwrap();
+        let registry = record.parent().unwrap().join("../../project.json");
+        let before = fs::read(&registry).unwrap();
+        fs::rename(scratch.join("registry"), scratch.join("registry-held")).unwrap();
+        fs::create_dir(scratch.join("registry")).unwrap();
+        let outcome = project_apply_confirm(&ctx, preview);
+        assert!(outcome.rows.is_empty());
+        assert!(
+            outcome
+                .result
+                .unwrap_err()
+                .to_string()
+                .contains("does not match the recorded project binding")
+        );
+        assert_eq!(fs::read(registry).unwrap(), before);
+    }
+
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    #[test]
+    fn tart_stop_does_not_confirm_a_record_lost_after_admission() {
+        let (_fixture, _registry, ctx, manifest, record) = tart_fixture(Phase::Ready);
+        let scope = ProjectScope::open(&ctx, &manifest).unwrap();
+        let mut current = scope.read().unwrap();
+        let targets = stop_targets(&scope, &current, false).unwrap();
+        assert!(targets[0].stop_runtime);
+        assert!(targets[0].tart_identity.is_none());
+        fs::remove_file(&record).unwrap();
+        let error = stop_one(&scope, &mut current, &targets[0], false).unwrap_err();
+        assert_eq!(exit::exit_code(&error), Failure::Uncertain.code());
+        assert_eq!(scope.read().unwrap().machines["dev"].phase, Phase::Stopping);
     }
 
     #[test]

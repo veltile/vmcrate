@@ -5,6 +5,8 @@
 //! Tart. A future broker must use a separate explicit host service channel.
 
 #[cfg(unix)]
+use crate::backends::tart::{ManagedTart, ProcessIdentity, TartCommandConfig, TartRegistryBinding};
+#[cfg(unix)]
 use anyhow::{Context, Result, bail};
 #[cfg(unix)]
 use std::fs::{self, OpenOptions};
@@ -19,9 +21,9 @@ use std::os::unix::process::CommandExt;
 #[cfg(unix)]
 use std::path::PathBuf;
 #[cfg(unix)]
-use std::process::{Child, ExitStatus};
+use std::process::Stdio;
 #[cfg(unix)]
-use std::process::{Command, Stdio};
+use std::process::{Child, ExitStatus};
 #[cfg(unix)]
 use std::thread;
 #[cfg(unix)]
@@ -32,13 +34,12 @@ use std::time::Duration;
 #[cfg(unix)]
 #[derive(Debug, Clone)]
 pub struct IsolatedNetworkConfig {
-    pub tart_bin: PathBuf,
+    pub provider: ManagedTart,
     pub vm_name: String,
     pub log_path: PathBuf,
     /// Arguments are extra non-network run options. Network, mounts, and VM
     /// identity are controlled by this module and cannot be overridden.
     pub run_args: Vec<String>,
-    pub home: Option<PathBuf>,
 }
 
 #[cfg(unix)]
@@ -59,17 +60,12 @@ impl IsolatedVm {
         let (host_fd, peer_fd) =
             datagram_pair().context("isolated launch stage: create Unix datagram socketpair")?;
         let actual_fd = peer_fd.as_raw_fd();
-        let mut command = Command::new(&config.tart_bin);
+        let mut command = config.provider.command()?;
         command
             .arg("run")
             .args(["--no-graphics", "--no-audio", "--no-clipboard"]);
         command.arg(format!("--net-fd={actual_fd}"));
         command.args(&config.run_args).arg(&config.vm_name);
-        command.env_clear();
-        command.env("PATH", "/usr/bin:/bin:/opt/homebrew/bin");
-        if let Some(home) = &config.home {
-            command.env("HOME", home);
-        }
         let log = OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -93,6 +89,7 @@ impl IsolatedVm {
         unsafe {
             command.pre_exec(move || clear_cloexec(actual_fd));
         }
+        config.provider.recheck()?;
         let mut child = command
             .spawn()
             .context("isolated launch stage: spawn Tart with selected datagram FD")?;
@@ -155,7 +152,7 @@ impl IsolatedVm {
     /// The PID of the owned Tart child and the kernel start time that makes
     /// it unforgeable against PID reuse. `None` once the child has exited or
     /// the kernel cannot report its start time.
-    pub fn held_identity(&self) -> Option<crate::backends::tart::ProcessIdentity> {
+    pub fn held_identity(&self) -> Option<ProcessIdentity> {
         crate::backends::tart::process_identity(self.child.id())
     }
 
@@ -199,12 +196,11 @@ impl IsolatedVm {
 #[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct HolderConfig {
-    pub tart_bin: PathBuf,
+    pub provider: TartCommandConfig,
     pub vm_name: String,
     pub log_path: PathBuf,
-    pub home: Option<PathBuf>,
-    /// Where the holder publishes `{pid, start_seconds}` of the Tart child
-    /// as soon as it is running (0600, atomic).
+    /// Where the holder atomically publishes the child process and registry
+    /// identities as soon as it is running (0600).
     pub runtime_path: PathBuf,
 }
 
@@ -212,12 +208,12 @@ pub struct HolderConfig {
 /// status code; a launch failure is an error and publishes nothing.
 #[cfg(unix)]
 pub fn serve_holder(config: HolderConfig) -> Result<i32> {
+    let provider = ManagedTart::from_record(config.provider)?;
     let mut vm = IsolatedVm::launch(IsolatedNetworkConfig {
-        tart_bin: config.tart_bin.clone(),
-        vm_name: config.vm_name.clone(),
-        log_path: config.log_path.clone(),
+        provider: provider.clone(),
+        vm_name: config.vm_name,
+        log_path: config.log_path,
         run_args: Vec::new(),
-        home: config.home.clone(),
     })?;
     let Some(identity) = vm.held_identity() else {
         // The child was reaped between launch and publication: report, never
@@ -225,7 +221,15 @@ pub fn serve_holder(config: HolderConfig) -> Result<i32> {
         let status = vm.stop()?;
         bail!("Tart child exited before its identity could be published ({status})");
     };
-    publish_identity(&config.runtime_path, &identity)?;
+    let publication = provider
+        .recheck()
+        .and_then(|()| publish_identity(&config.runtime_path, &identity, provider.binding()));
+    if publication.is_err() {
+        // Do not let Drop kill a live VM just because registry identity or
+        // durable publication became uncertain. Keep the wire fail-closed
+        // until this exact child exits; the caller sees no receipt.
+        eprintln!("Tart launch registry or receipt could not be confirmed");
+    }
     let status = vm
         .wait_exit_until(std::time::Instant::now() + Duration::from_secs(86_400 * 366))?
         .context("Tart child outlived the holder observation window")?;
@@ -240,7 +244,8 @@ pub fn serve_holder(config: HolderConfig) -> Result<i32> {
 #[cfg(unix)]
 pub(crate) fn publish_identity(
     path: &std::path::Path,
-    identity: &crate::backends::tart::ProcessIdentity,
+    identity: &ProcessIdentity,
+    registry: &TartRegistryBinding,
 ) -> Result<()> {
     let parent = path.parent().context("runtime path has no parent")?;
     let meta = fs::symlink_metadata(parent)
@@ -248,16 +253,41 @@ pub(crate) fn publish_identity(
     if !meta.is_dir() || meta.file_type().is_symlink() || meta.permissions().mode() & 0o077 != 0 {
         bail!("runtime directory must be a real directory with mode 0700");
     }
-    crate::fsx::write_atomic(path, &serde_json::to_string(identity)?, 0o600)
+    let publication = PublishedTartIdentity {
+        pid: identity.pid,
+        start_seconds: identity.start_seconds,
+        registry: registry.clone(),
+    };
+    crate::fsx::write_atomic(path, &serde_json::to_string(&publication)?, 0o600)
 }
 
-/// Read a published identity; a missing or unreadable file is `None`.
+#[cfg(unix)]
+#[derive(serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+struct PublishedTartIdentity {
+    pid: u32,
+    start_seconds: u64,
+    registry: TartRegistryBinding,
+}
+
+/// An absent publication is not the same as a malformed or foreign one.
 #[cfg(unix)]
 pub(crate) fn read_published_identity(
     path: &std::path::Path,
-) -> Option<crate::backends::tart::ProcessIdentity> {
-    let bytes = fs::read(path).ok()?;
-    serde_json::from_slice(&bytes).ok()
+    expected: &TartRegistryBinding,
+) -> Result<Option<ProcessIdentity>> {
+    let Some(text) = crate::state::read_vm_metadata(path)? else {
+        return Ok(None);
+    };
+    let publication: PublishedTartIdentity = serde_json::from_str(&text)
+        .context("Tart runtime publication is malformed or lacks a registry binding")?;
+    if &publication.registry != expected || publication.pid < 2 || publication.start_seconds == 0 {
+        bail!("Tart runtime publication does not match the registry binding");
+    }
+    Ok(Some(ProcessIdentity {
+        pid: publication.pid,
+        start_seconds: publication.start_seconds,
+    }))
 }
 
 #[cfg(unix)]
@@ -379,9 +409,6 @@ fn validate_config(config: &IsolatedNetworkConfig) -> Result<()> {
         || config.vm_name.bytes().any(|b| b.is_ascii_control())
     {
         bail!("invalid Tart VM name for isolated launch");
-    }
-    if config.tart_bin.as_os_str().is_empty() {
-        bail!("Tart binary path is empty");
     }
     if config.log_path.as_os_str().is_empty() {
         bail!("isolated Tart log path is empty");
