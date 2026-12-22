@@ -12,7 +12,7 @@ vmcrate project <validate|plan|apply|status|exec|stats|tui|logs|stop|destroy>
 
 > [English version](README.md) · [Вики пользователя](wiki/README.md) · [Оглавление документации](docs/README.md)
 
-Предрелиз 0.2.0-rc.1 сохраняет интерфейс проектов версии 0.1.1. Прежний императивный
+[Кандидат 0.2.0-rc.2](docs/releases/0.2.0-rc.2.md) сохраняет интерфейс проектов версии 0.1.1. Прежний императивный
 менеджер VM и его команды (`create`, `start`, `rm`, `compose`, `run`, `init`, …),
 режим GUI-десктопа, хост-маунты, секреты, OAuth, песочницы, Sandboxfile, а также
 драйвер vetu удалены; история релизов живёт в Git. Hyper-V — не драйвер проекта:
@@ -56,16 +56,17 @@ vmcrate project <validate|plan|apply|status|exec|stats|tui|logs|stop|destroy>
 
 ## Установка предварительной версии ARM64
 
-На [странице Veltile 0.2.0-rc.1](https://github.com/veltile/vmcrate/releases/tag/v0.2.0-rc.1) скачайте архив для **хоста**,
-файл `SHA256SUMS` и уведомления о лицензиях для своей платформы:
+Выберите нужный тег на [странице релизов](https://github.com/veltile/vmcrate/releases).
+Пока у RC.2 нет опубликованных файлов, кандидат доступен только в исходниках.
+Для RC.2 скачайте архив для **хоста**, файл `SHA256SUMS` и уведомления о лицензиях своей платформы:
 
-- macOS на Apple Silicon: `veltile-macos-arm64-0.2.0-rc.1-host-only.tar.xz`
-- Linux ARM64: `veltile-linux-arm64-0.2.0-rc.1-host-only.tar.gz`
+- macOS на Apple Silicon: `veltile-macos-arm64-0.2.0-rc.2-host-only.tar.xz`
+- Linux ARM64: `veltile-linux-arm64-0.2.0-rc.2-host-only.tar.gz`
 
 Положите архив и суммы в новую папку. Пример для macOS:
 
 ```sh
-archive=veltile-macos-arm64-0.2.0-rc.1-host-only.tar.xz
+archive=veltile-macos-arm64-0.2.0-rc.2-host-only.tar.xz
 awk -v name="$archive" '$2 == name { print; found=1 } END { if (!found) exit 1 }' SHA256SUMS > selected.sha256 &&
   shasum -a 256 -c selected.sha256 &&
   tar -xf "$archive"
@@ -73,9 +74,10 @@ awk -v name="$archive" '$2 == name { print; found=1 } END { if (!found) exit 1 }
 
 Внутри распакованной папки `bin/vmcrate --version` показывает версию, не запуская
 ВМ. Выбор движка и macOS helper описан в `INSTALL.md` в релизе. Ядро, гостевая
-файловая система, Tart, Firecracker и jailer в архив не входят. Живой тест Linux
-прошёл во вложенном KVM с привилегиями, а не на физическом хосте. Результаты по
-платформам приведены в [матрице поддержки](docs/support-matrix.md).
+файловая система, Tart, Firecracker и jailer в архив не входят. В файле
+`ACCEPTANCE.json` на странице конкретного тега перечислены проверенные бинарники,
+гость и хост. Старый тест во вложенном KVM не подтверждает ни RC.2, ни запуск на
+физическом Linux. Результаты по платформам приведены в [матрице поддержки](docs/support-matrix.md).
 
 ## Быстрый старт — полная VM на macOS (Tart)
 

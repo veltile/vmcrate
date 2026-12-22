@@ -33,6 +33,7 @@ Current documentation for the release — one product surface:
 ## History and decisions
 
 - [0.1.1 release notes](releases/0.1.1.md) — the stable release.
+- [0.2.0-rc.2 candidate notes](releases/0.2.0-rc.2.md) — managed Firecracker history, host-only archives and acceptance criteria.
 - [0.2.0-rc.1 migration notes](releases/0.2.0-rc.1.md) — published ARM64 prerelease, source migrations and acceptance scope.
 - [adr/](adr/) — architecture decision records. Some record decisions that later
   releases superseded; each file's status header is authoritative.

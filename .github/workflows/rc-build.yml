@@ -18,7 +18,11 @@ on:
     branches: [main]
     paths:
       - '.github/workflows/rc-build.yml'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
       - 'release/vmicro.sha'
+      - 'scripts/package-host-only.py'
+      - 'scripts/test-package-host-only.py'
       - 'scripts/rc-build.sh'
       - 'scripts/resolve-rc-pin.py'
       - 'scripts/test-rc-pin.py'
@@ -49,6 +53,8 @@ jobs:
           sparse-checkout: |
             scripts/resolve-rc-pin.py
             scripts/test-rc-pin.py
+            scripts/package-host-only.py
+            scripts/test-package-host-only.py
           sparse-checkout-cone-mode: false
       - uses: actions/checkout@v5
         with:
@@ -58,6 +64,8 @@ jobs:
           persist-credentials: false
       - name: Test pair selection
         run: python3 -I release-tools/scripts/test-rc-pin.py
+      - name: Test deterministic host-only packaging
+        run: python3 -I release-tools/scripts/test-package-host-only.py
       - name: Resolve the exact engine revision
         id: pair
         shell: bash

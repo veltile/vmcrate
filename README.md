@@ -12,7 +12,7 @@ vmcrate project <validate|plan|apply|status|exec|stats|tui|logs|stop|destroy>
 
 > [Русская версия](README.ru.md) · [User wiki](wiki/README.md) · [Documentation index](docs/README.md)
 
-The 0.2.0-rc.1 prerelease keeps the 0.1.1 project interface. The earlier imperative
+[Candidate 0.2.0-rc.2](docs/releases/0.2.0-rc.2.md) keeps the 0.1.1 project interface. The earlier imperative
 VM manager and its commands (`create`, `start`, `rm`, `compose`, `run`, `init`, …),
 GUI desktop mode, host mounts, secrets, OAuth, sandboxes, Sandboxfile, and the vetu
 driver were removed; release history lives in Git. Hyper-V is not a project driver:
@@ -52,17 +52,18 @@ is verified before it runs. See the [vmicro contract](docs/micro/contract.md).
 
 ## Install the ARM64 prerelease
 
-Download the archive for your **host** from [Veltile 0.2.0-rc.1](https://github.com/veltile/vmcrate/releases/tag/v0.2.0-rc.1)
-along with `SHA256SUMS` and the platform's notices:
+Choose the matching tag on the [GitHub releases page](https://github.com/veltile/vmcrate/releases).
+If there is no published RC.2 with assets, the candidate is source-only.
+For RC.2 download the archive for your **host**, `SHA256SUMS`, and the platform's notices:
 
-- macOS on Apple Silicon: `veltile-macos-arm64-0.2.0-rc.1-host-only.tar.xz`
-- Linux ARM64: `veltile-linux-arm64-0.2.0-rc.1-host-only.tar.gz`
+- macOS on Apple Silicon: `veltile-macos-arm64-0.2.0-rc.2-host-only.tar.xz`
+- Linux ARM64: `veltile-linux-arm64-0.2.0-rc.2-host-only.tar.gz`
 
 In a fresh directory, verify the checksum for the archive you downloaded before
 extracting it. For example, on macOS:
 
 ```sh
-archive=veltile-macos-arm64-0.2.0-rc.1-host-only.tar.xz
+archive=veltile-macos-arm64-0.2.0-rc.2-host-only.tar.xz
 awk -v name="$archive" '$2 == name { print; found=1 } END { if (!found) exit 1 }' SHA256SUMS > selected.sha256 &&
   shasum -a 256 -c selected.sha256 &&
   tar -xf "$archive"
@@ -71,7 +72,8 @@ awk -v name="$archive" '$2 == name { print; found=1 } END { if (!found) exit 1 }
 Inside the extracted directory, `bin/vmcrate --version` is a non-launch check.
 Follow the release's `INSTALL.md` to select the engine and the macOS helper.
 The package does not include a kernel, guest filesystem, Tart, Firecracker or
-jailer. Live Linux acceptance used privileged nested KVM, not a native host.
+jailer. Consult the tag's `ACCEPTANCE.json` for the exact binaries, guest and host
+tested. Earlier nested-KVM results are not bare-metal or RC.2 acceptance.
 The [support matrix](docs/support-matrix.md) separates verified scenarios from previews.
 
 ## Quickstart — full VM on macOS (Tart)
