@@ -9,12 +9,34 @@ use common::{Env, assert_fail, assert_success, canonical_bundle_digest, setup};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
-use std::path::PathBuf;
+use std::io::Write as _;
+use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _, PermissionsExt as _};
+use std::path::{Path, PathBuf};
 
 const GENERATION: &str = "11111111111111111111111111111111";
 const ATTEMPT: &str = "22222222222222222222222222222222";
 const DISK: &str = "33333333333333333333333333333333";
+
+// Mimic the permissions of a real project store, independent of the runner's umask.
+fn private_dir(path: &Path) {
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(path)
+        .unwrap();
+}
+
+fn private_file(path: &Path, content: String) {
+    fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(path)
+        .unwrap()
+        .write_all(content.as_bytes())
+        .unwrap();
+}
 
 struct Fixture {
     env: Env,
@@ -80,17 +102,16 @@ impl Fixture {
     }
 
     fn write_state(&self, phase: &str) {
-        fs::create_dir_all(self.state.join("micro/worker")).unwrap();
-        fs::write(
-            self.state.join("micro/worker/instance.conf"),
+        private_dir(&self.state.join("micro/worker"));
+        private_file(
+            &self.state.join("micro/worker/instance.conf"),
             format!(
                 "BACKEND=micro\nOWNER_RUN_ID={}\nIMAGE_DIGEST={}\n",
                 self.owner, self.digest
             ),
-        )
-        .unwrap();
-        fs::write(
-            self.state.join("project.json"),
+        );
+        private_file(
+            &self.state.join("project.json"),
             json!({
                 "owner":self.owner, "machines":{"worker":{
                     "desired":{"image":self.image.canonicalize().unwrap(),"digest":self.digest,
@@ -99,8 +120,7 @@ impl Fixture {
                 }}
             })
             .to_string(),
-        )
-        .unwrap();
+        );
     }
 
     fn phase(&self) -> Value {
@@ -111,19 +131,18 @@ impl Fixture {
 
     fn receipt(&self, mode: &str) {
         let dir = self.state.join("micro/receipts/worker");
-        fs::create_dir_all(&dir).unwrap();
-        fs::write(
-            dir.join("resume.json"),
-            json!({"attempt_id":ATTEMPT}).to_string(),
-        )
-        .unwrap();
-        fs::write(
-            dir.join(format!("{ATTEMPT}.json")),
+        private_dir(&dir);
+        private_file(
+            &dir.join(format!("{ATTEMPT}.json")),
             json!({
                 "name":"worker","owner_run_id":self.owner,"generation":GENERATION,"attempt_id":ATTEMPT,
                 "disk_id":DISK,"flush":"confirmed","stopped_unix":1,"schema":1,"firecracker_stop_mode":mode
             }).to_string(),
-        ).unwrap();
+        );
+        private_file(
+            &dir.join("resume.json"),
+            json!({"attempt_id":ATTEMPT}).to_string(),
+        );
     }
 
     fn running(&self) {
@@ -168,6 +187,27 @@ fn no_effect_for_missing_mismatched_or_replaced_image_pin() {
 }
 
 #[test]
+fn insecure_project_root_is_rejected_before_dispatch() {
+    let f = Fixture::new();
+    f.write_state("ready");
+    f.running();
+    fs::set_permissions(&f.state, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let out = f.cli("stop", &[], &f.digest);
+    assert_fail(
+        &out,
+        "an insecure state directory cannot authorize shutdown",
+    );
+    let diagnostic = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        diagnostic.contains("must have private mode 0700"),
+        "{diagnostic}"
+    );
+    assert_eq!(f.phase(), "ready");
+    assert!(f.effects().is_empty());
+}
+
+#[test]
 fn uncertain_stop_is_dispatched_once_and_never_forced() {
     let f = Fixture::new();
     f.write_state("ready");
@@ -178,11 +218,14 @@ fn uncertain_stop_is_dispatched_once_and_never_forced() {
     );
     assert!(f.effects().is_empty());
     assert_eq!(f.phase(), "ready");
-    assert_fail(
-        &f.cli("stop", &[], &f.digest),
-        "first stop did not complete",
+    let out = f.cli("stop", &[], &f.digest);
+    assert_fail(&out, "first stop did not complete");
+    assert_eq!(
+        f.phase(),
+        "stopping",
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
     );
-    assert_eq!(f.phase(), "stopping");
     assert_fail(
         &f.cli("stop", &[], &f.digest),
         "repeat with no terminal evidence",

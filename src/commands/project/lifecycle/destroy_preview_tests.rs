@@ -82,7 +82,7 @@ struct Populated {
 }
 
 fn populated_fixture() -> Populated {
-    use std::os::unix::fs::PermissionsExt as _;
+    use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
     let (fixture, mut parent, manifest) = vacancy_fixture();
     let provider = fixture.join("provider");
     fs::write(
@@ -109,9 +109,14 @@ exit 2
     let mut disk = micro.clone();
     for name in ["worker", "worker-two"] {
         let instance = micro.join(name);
-        fs::create_dir_all(&instance).unwrap();
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&instance)
+            .unwrap();
         let generation = "b".repeat(32);
         let disk_id = "d".repeat(32);
+        let attempt_id = "c".repeat(32);
         let digest = format!("sha256:{}", "a".repeat(64));
         fs::write(
             instance.join("instance.conf"),
@@ -133,6 +138,18 @@ exit 2
             instance.join("overlay.img")
         };
         fs::write(&disk, b"disk").unwrap();
+        // A stopped ledger entry alone is not authority to purge a Linux disk.
+        #[cfg(target_os = "linux")]
+        seed_guest_stop_receipt(
+            &micro,
+            api::ProjectStopBinding {
+                name,
+                owner: &scope.owner,
+                generation: &generation,
+                attempt: &attempt_id,
+                disk: &disk_id,
+            },
+        );
         state.machines.insert(
             name.into(),
             MachineRun {
@@ -146,7 +163,7 @@ exit 2
                     backend: "micro".into(),
                 },
                 generation,
-                attempt_id: "c".repeat(32),
+                attempt_id,
                 disk_id: Some(disk_id),
                 operation: Some("create".into()),
                 resume_from_attempt: None,
@@ -165,6 +182,55 @@ exit 2
         disk,
         purges: micro.join("purges"),
     }
+}
+
+#[cfg(target_os = "linux")]
+fn seed_guest_stop_receipt(root: &Path, binding: api::ProjectStopBinding<'_>) {
+    use crate::fsx::write_atomic;
+    use serde_json::json;
+    let api::ProjectStopBinding {
+        name,
+        owner,
+        generation,
+        attempt,
+        disk,
+    } = binding;
+    let dir = root.join("receipts").join(name);
+    let pointer = json!({"attempt_id": attempt});
+    let receipt = json!({
+        "schema": 1, "name": name, "owner_run_id": owner, "generation": generation,
+        "attempt_id": attempt, "disk_id": disk, "stopped_unix": 1, "flush": "confirmed",
+        "firecracker_stop_mode": "guest_shutdown_accepted_and_terminal_observed"
+    });
+    write_atomic(
+        &dir.join(format!("{attempt}.json")),
+        &receipt.to_string(),
+        0o600,
+    )
+    .unwrap();
+    write_atomic(&dir.join("resume.json"), &pointer.to_string(), 0o600).unwrap();
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn missing_second_shutdown_receipt_fences_both_targets_before_mutation() {
+    let fixture = populated_fixture();
+    let state_root = &fixture.scope.ctx.state.dir;
+    let registry = state_root.join("project.json");
+    let before = fs::read(&registry).unwrap();
+    fs::remove_file(state_root.join("micro/receipts/worker-two/resume.json")).unwrap();
+
+    let error = project_destroy_preview(&fixture.parent, &fixture.manifest)
+        .err()
+        .expect("stopped ledger state must not stand in for shutdown evidence");
+    assert!(
+        error
+            .to_string()
+            .contains("worker-two: exact Firecracker guest shutdown remains unconfirmed"),
+        "{error:#}"
+    );
+    assert!(!fixture.purges.exists());
+    assert_eq!(fs::read(registry).unwrap(), before);
 }
 
 #[test]

@@ -108,6 +108,14 @@ mod pty {
         time::{Duration, Instant},
     };
 
+    // This candidate admits micro/micro only on ARM64 macOS and Linux.
+    // Unsupported hosts still exercise the actual dashboard and fail-closed paths.
+    const MICRO_SUPPORTED: bool = cfg!(all(
+        target_arch = "aarch64",
+        any(target_os = "macos", target_os = "linux")
+    ));
+    const MICRO_REFUSAL: &str = "unsupported target mode=micro/driver=micro";
+
     struct Terminal {
         master: File,
         slave: File,
@@ -304,14 +312,25 @@ esac
         terminal.until("No machines applied");
         terminal.send(b"p");
         terminal.until("Project plan | Read-only preview");
-        terminal.until("demo: create");
+        terminal.until(if MICRO_SUPPORTED {
+            "demo: create"
+        } else {
+            MICRO_REFUSAL
+        });
         let before_back = terminal.output.len();
         terminal.send(b"\x1b");
         terminal.until_after("No machines applied", before_back);
         terminal.send(b"a");
         terminal.until("Apply project machines");
-        terminal.until_after("demo: create", before_back);
-        terminal.until("y confirm");
+        if MICRO_SUPPORTED {
+            terminal.until_after("demo: create", before_back);
+            terminal.until("y confirm");
+        } else {
+            terminal.until_after("Cannot preview apply:", before_back);
+            terminal.until_after(MICRO_REFUSAL, before_back);
+            // A confirmation keystroke cannot turn a rejected preview into an Apply.
+            terminal.send(b"y");
+        }
         let before_cancel = terminal.output.len();
         terminal.send(b"\x1b");
         terminal.until_after("No machines applied", before_cancel);
@@ -320,6 +339,11 @@ esac
         assert!(exit.success(), "{output}");
         assert!(!fixture.0.join("state").exists());
         assert!(!fixture.0.join("unexpected-provider-call").exists());
+        if !MICRO_SUPPORTED {
+            assert!(!output.contains("demo: create"), "{output}");
+            assert!(!output.contains("y confirm"), "{output}");
+            assert!(!output.contains("Apply completed"), "{output}");
+        }
     }
 
     #[test]
@@ -571,18 +595,27 @@ machines:
                 .lines()
                 .any(|line| line.starts_with("exec "))
         );
+        let after_cancel = terminal.output.len();
         terminal.send(b"\x1b");
-        thread::sleep(Duration::from_millis(150));
+        terminal.until_after("vmcrate Projects | Project dashboard", after_cancel);
+        let next_review = terminal.output.len();
         terminal.send(b"e");
+        terminal.until_after("Type a JSON array", next_review);
         terminal.send(br#"["printf","%s","a b; $HOME"]"#);
         terminal.send(b"\r");
-        thread::sleep(Duration::from_millis(100));
+        terminal.until_after("Enter: run on this guest", next_review);
         terminal.send(b"\r");
-        terminal.until("Guest exited with code 17");
-        terminal.until("guest-exec-stdout");
-        terminal.until("guest-exec-stderr");
+        if MICRO_SUPPORTED {
+            terminal.until_after("Guest exited with code 17", next_review);
+            terminal.until_after("guest-exec-stdout", next_review);
+            terminal.until_after("guest-exec-stderr", next_review);
+        } else {
+            terminal.until_after("Exec did not return a guest exit:", next_review);
+            terminal.until_after(MICRO_REFUSAL, next_review);
+        }
+        let after_result = terminal.output.len();
         terminal.send(b"\x1b");
-        thread::sleep(Duration::from_millis(150));
+        terminal.until_after("vmcrate Projects | Project dashboard", after_result);
         let offset = terminal.output.len();
         terminal.send(b"e");
         terminal.until_after("Type a JSON array", offset);
@@ -604,8 +637,13 @@ machines:
                 .lines()
                 .filter(|line| line.starts_with("exec "))
                 .count(),
-            1
+            usize::from(MICRO_SUPPORTED)
         );
+        if !MICRO_SUPPORTED {
+            assert!(!output.contains("Guest exited with code"), "{output}");
+            assert!(!output.contains("guest-exec-stdout"), "{output}");
+            assert!(!output.contains("guest-exec-stderr"), "{output}");
+        }
         assert_eq!(fs::read_to_string(state).unwrap(), registry.to_string());
     }
 
