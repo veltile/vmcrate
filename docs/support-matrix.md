@@ -17,6 +17,11 @@ guest (retained disk, guest commands and statistics, checked stops).
 It does not certify native Linux, x86-64 KVM, Hyper-V, a full live TUI flow,
 UTM lifecycle, a production guest image or guest-to-guest proxy routes.
 
+
+For source builds, the [engine pin](../release/vmicro.sha) may be newer than
+the published pair. The acceptance report above applies only to the listed
+commits and images, not to a later engine or a rebuilt guest image.
+
 ## Implemented profiles and earlier evidence
 
 CLI and TUI share project operations. In the dashboard, `e` accepts a JSON argument

@@ -21,6 +21,11 @@ no pin can only be rebuilt by specifying both exact revisions manually.
 This CI produces a host pair, not the published host-only archive and not
 hardware acceptance evidence.
 
+The host pair does not include the Linux guest executable `vmagent`. To use
+the guest-side vsock argument fix, build `vmagent` from the [pinned engine
+revision](../release/vmicro.sha) into the guest image and verify its new
+`imageDigest`. Replacing host binaries does not update an existing guest.
+
 ## Build
 
 All five arguments are required. `--vmcrate` takes this vmcrate checkout,
