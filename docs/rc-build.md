@@ -7,6 +7,20 @@ new output directory per build. It never overwrites an existing output
 directory, never strips anything, and refuses to build anything that is not
 exactly the requested clean commit.
 
+## Pinned source pair in CI
+
+Tagged builds read the engine revision from `release/vmicro.sha` in the exact
+vmcrate commit. A pull request changing the pairing or the build workflow
+exercises the same build before integration. The pin is a full lowercase Git
+commit ID; it must be fetchable from `veltile/vmicro` before the paired build
+runs. There is no repository variable or default-branch fallback.
+
+A manual workflow run accepts two full commit IDs. If the selected vmcrate
+commit already records an engine pin they must agree; older snapshots with
+no pin can only be rebuilt by specifying both exact revisions manually.
+This CI produces a host pair, not the published host-only archive and not
+hardware acceptance evidence.
+
 ## Build
 
 All five arguments are required. `--vmcrate` takes this vmcrate checkout,
