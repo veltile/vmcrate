@@ -57,6 +57,54 @@ fn project_admission_refuses_helpers_without_identity_disk_and_intent_capabiliti
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 #[test]
+fn unconfirmed_provider_capabilities_refuse_before_creating_state() {
+    let env = setup("cap-refusal");
+    let bundle = env.tmp.join("image");
+    fs::create_dir(&bundle).unwrap();
+    fs::write(bundle.join("vmlinux"), b"kernel").unwrap();
+    fs::write(bundle.join("rootfs.ext4"), b"disk").unwrap();
+    let digest = canonical_bundle_digest(&bundle);
+    let manifest = env.tmp.join("veltile.yaml");
+    fs::write(
+        &manifest,
+        format!(
+            "apiVersion: veltile.dev/v1alpha1\nkind: Project\nmachines:\n  - name: worker\n    mode: micro\n    driver: micro\n    image: ./image\n    imageDigest: {digest}\n"
+        ),
+    )
+    .unwrap();
+
+    let sentinel = "fixture-provider-private-detail";
+    let out = env.run(
+        &["project", "apply", "-f", manifest.to_str().unwrap()],
+        &[
+            ("VMCRATE_MICRO_BIN", env.micro_shim.to_str().unwrap()),
+            ("FAKE_MICRO_DELEGATED_SPAWN", "false"),
+            ("FAKE_MICRO_CAPABILITIES_STDERR", sentinel),
+        ],
+    );
+    assert_eq!(out.status.code(), Some(3), "{}", common::out_str(&out));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("could not confirm generation-bound delegation"),
+        "{stderr}"
+    );
+    assert!(
+        !stderr.contains(sentinel),
+        "raw provider stderr was exposed"
+    );
+    assert!(
+        out.stdout.is_empty(),
+        "refusal must not report applied machines"
+    );
+    assert_eq!(
+        env.micro_calls_log().lines().collect::<Vec<_>>(),
+        ["capabilities"],
+    );
+    assert_eq!(fs::read_dir(env.state_dir()).unwrap().count(), 0);
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
 fn exec_allow_requires_status_agent_exec2_capability() {
     use std::os::unix::fs::PermissionsExt;
 

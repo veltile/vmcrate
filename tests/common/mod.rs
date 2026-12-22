@@ -170,6 +170,7 @@ done
 case "$cmd" in
   --version|-V) echo "vmicro 0.1.0-fake sha256-fake0123"; exit 0 ;;
   capabilities)
+    [ -z "${FAKE_MICRO_CAPABILITIES_STDERR:-}" ] || printf '%s\n' "$FAKE_MICRO_CAPABILITIES_STDERR" >&2
     printf '{"schema_version":1,"delegated_spawn":%s,"project_flush":%s,"helpers":{"process_identity":%s,"disk_id":%s,"intent":%s}}\n' "${FAKE_MICRO_DELEGATED_SPAWN:-true}" "${FAKE_MICRO_PROJECT_FLUSH:-true}" "${FAKE_MICRO_HELPER_PROCESS_IDENTITY:-true}" "${FAKE_MICRO_HELPER_DISK_ID:-true}" "${FAKE_MICRO_HELPER_INTENT:-true}"
     exit 0 ;;
   image)

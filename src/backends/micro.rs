@@ -929,8 +929,10 @@ fn require_bound_spawn(cfg: &Config, project: bool) -> Result<()> {
         QUERY_TIMEOUT,
         "vmicro capabilities",
     )?;
+    // A failed probe or a non-affirmative flag does not distinguish a
+    // missing capability from one we could not observe.
     if !output.status.success() {
-        bail!("vmicro/provider does not advertise generation-bound delegation");
+        bail!("could not confirm generation-bound delegation from vmicro/provider");
     }
     let capability: serde_json::Value = serde_json::from_slice(&output.stdout)?;
     if capability
@@ -942,7 +944,7 @@ fn require_bound_spawn(cfg: &Config, project: bool) -> Result<()> {
             .and_then(serde_json::Value::as_bool)
             != Some(true)
     {
-        bail!("vmicro/provider does not advertise generation-bound delegation");
+        bail!("could not confirm generation-bound delegation from vmicro/provider");
     }
     if project
         && capability
@@ -950,7 +952,7 @@ fn require_bound_spawn(cfg: &Config, project: bool) -> Result<()> {
             .and_then(serde_json::Value::as_bool)
             != Some(true)
     {
-        bail!("configured vmicro does not advertise the native project disk-flush contract");
+        bail!("could not confirm the native project disk-flush contract from configured vmicro");
     }
     if project
         && cfg!(target_os = "linux")
@@ -959,7 +961,7 @@ fn require_bound_spawn(cfg: &Config, project: bool) -> Result<()> {
             .and_then(serde_json::Value::as_bool)
             != Some(true)
     {
-        bail!("configured vmicro does not advertise managed Firecracker guest shutdown");
+        bail!("could not confirm managed Firecracker guest shutdown from configured vmicro");
     }
     if project {
         let helpers = capability
@@ -972,7 +974,7 @@ fn require_bound_spawn(cfg: &Config, project: bool) -> Result<()> {
                 != Some(true)
             {
                 bail!(
-                    "configured vmicro helper lacks required '{field}' capability; install the ownership-bound vmicro helper before using projects"
+                    "could not confirm required '{field}' capability from the configured vmicro helper"
                 );
             }
         }
