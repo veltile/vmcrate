@@ -31,7 +31,11 @@ use std::time::Duration;
 
 #[cfg(unix)]
 #[derive(Debug, Clone)]
-pub struct IsolatedNetworkConfig {
+// The strict-lint ping-pong pair: clippy's `redundant_pub_crate` rejects this
+// `pub(crate)` (the parent chain is not exported) while the `pub` it suggests
+// trips rustc's `unreachable_pub`; the item is allowed, one per site.
+#[allow(clippy::redundant_pub_crate)]
+pub(crate) struct IsolatedNetworkConfig {
     pub tart_bin: PathBuf,
     pub vm_name: String,
     pub log_path: PathBuf,
@@ -42,7 +46,7 @@ pub struct IsolatedNetworkConfig {
 }
 
 #[cfg(unix)]
-pub struct IsolatedVm {
+struct IsolatedVm {
     child: Child,
     drainer: Option<JoinHandle<()>>,
 }
@@ -54,7 +58,7 @@ impl IsolatedVm {
     /// hosts fail closed instead of launching an unisolated VM (house
     /// pattern of `fsx::windows` / `backends::BackendKind::select`).
     #[cfg(unix)]
-    pub fn launch(config: IsolatedNetworkConfig) -> Result<Self> {
+    pub(crate) fn launch(config: IsolatedNetworkConfig) -> Result<Self> {
         validate_config(&config)?;
         let (host_fd, peer_fd) =
             datagram_pair().context("isolated launch stage: create Unix datagram socketpair")?;
@@ -128,7 +132,7 @@ impl IsolatedVm {
 
     /// Stop only the Tart child owned by this handle. It does not issue
     /// `tart stop <name>`, which could affect a later VM generation.
-    pub fn stop(&mut self) -> Result<ExitStatus> {
+    pub(crate) fn stop(&mut self) -> Result<ExitStatus> {
         if let Some(status) = self
             .child
             .try_wait()
@@ -151,7 +155,7 @@ impl IsolatedVm {
     /// The PID of the owned Tart child and the kernel start time that makes
     /// it unforgeable against PID reuse. `None` once the child has exited or
     /// the kernel cannot report its start time.
-    pub fn held_identity(&self) -> Option<crate::backends::tart::ProcessIdentity> {
+    pub(crate) fn held_identity(&self) -> Option<crate::backends::tart::ProcessIdentity> {
         crate::backends::tart::process_identity(self.child.id())
     }
 
@@ -160,7 +164,10 @@ impl IsolatedVm {
     /// by the caller, and this handle only observes the result. `Ok(None)`
     /// means the deadline elapsed with the child still running — the outcome
     /// is then unknown and nothing here releases or kills anything.
-    pub fn wait_exit_until(&mut self, deadline: std::time::Instant) -> Result<Option<ExitStatus>> {
+    pub(crate) fn wait_exit_until(
+        &mut self,
+        deadline: std::time::Instant,
+    ) -> Result<Option<ExitStatus>> {
         loop {
             if let Some(status) = self
                 .child
@@ -194,7 +201,8 @@ impl IsolatedVm {
 #[cfg(unix)]
 #[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
-pub struct HolderConfig {
+#[allow(clippy::redundant_pub_crate)]
+pub(crate) struct HolderConfig {
     pub tart_bin: PathBuf,
     pub vm_name: String,
     pub log_path: PathBuf,
@@ -209,7 +217,8 @@ pub struct HolderConfig {
 /// status code; a launch failure is an error and publishes nothing, and the
 /// publication is retracted once the child is gone.
 #[cfg(unix)]
-pub fn serve_holder(config: HolderConfig) -> Result<i32> {
+#[allow(clippy::redundant_pub_crate)]
+pub(crate) fn serve_holder(config: HolderConfig) -> Result<i32> {
     let mut vm = IsolatedVm::launch(IsolatedNetworkConfig {
         tart_bin: config.tart_bin.clone(),
         vm_name: config.vm_name.clone(),
@@ -240,6 +249,7 @@ pub fn serve_holder(config: HolderConfig) -> Result<i32> {
 /// Write the held identity so a later CLI process can verify it against the
 /// kernel's own record instead of trusting this file.
 #[cfg(unix)]
+#[allow(clippy::redundant_pub_crate)]
 pub(crate) fn publish_identity(
     path: &std::path::Path,
     identity: &crate::backends::tart::ProcessIdentity,
@@ -273,6 +283,7 @@ fn retract_published_identity(
 
 /// Read a published identity; a missing or unreadable file is `None`.
 #[cfg(unix)]
+#[allow(clippy::redundant_pub_crate)]
 pub(crate) fn read_published_identity(
     path: &std::path::Path,
 ) -> Option<crate::backends::tart::ProcessIdentity> {
