@@ -91,6 +91,9 @@ fn same_app(expected: AppIdentity) -> Result<()> {
     same_app_before(expected, Instant::now() + Duration::from_secs(2))
 }
 
+// The strict-lint ping-pong pair: clippy's `redundant_pub_crate` rejects this
+// `pub(crate)` (the parent chain is not exported) while the `pub` it suggests
+// trips rustc's `unreachable_pub`; the item is allowed, one per site.
 #[allow(clippy::redundant_pub_crate)]
 pub(crate) fn preflight_app() -> Result<ImportAdmission> {
     let app = preflight_app_before(Instant::now() + Duration::from_secs(7))?;
