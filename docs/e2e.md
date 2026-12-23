@@ -49,6 +49,11 @@ live-run label in the [support matrix](support-matrix.md).
    (`tart pull <repository@sha256:…>`). `apply` never downloads.
 4. A scratch directory with a disposable manifest (one machine is enough; the examples
    below use `dev`, `mode: full`, `driver: tart` — substitute the profile you verify).
+   The shipped bundle's `veltile.yaml` is an `exec: deny` template: a run that starts
+   from it adapts exactly the image path and `policy.exec.mode` (the 2026-12-23 macOS
+   lab recorded that two-field delta in
+   `~/Dev/Infra/bewray/release-inputs/zcode-rc-20261219/r7-lab-macos/steps/S09-manifest-delta.txt`);
+   the example below already carries `exec: { mode: allow }`.
 
 ```bash
 export VMCRATE_STATE_DIR="$PWD/.e2e-state"   # separate state root for this run
