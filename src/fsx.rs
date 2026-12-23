@@ -35,13 +35,18 @@ static TEMP_COUNTER: AtomicU64 = AtomicU64::new(1);
 ///
 /// vmcrate state files may contain secrets (SSH passwords, mount lists),
 /// so callers use 0o600.
-pub fn write_atomic(path: &Path, content: &str, mode: u32) -> Result<()> {
+// The strict-lint ping-pong pair: clippy's `redundant_pub_crate` rejects this
+// `pub(crate)` (the parent chain is not exported) while the `pub` it suggests
+// trips rustc's `unreachable_pub`; the item is allowed, one per site.
+#[allow(clippy::redundant_pub_crate)]
+pub(crate) fn write_atomic(path: &Path, content: &str, mode: u32) -> Result<()> {
     write_bytes_atomic(path, content.as_bytes(), mode)
 }
 
 /// Locate an executable: an explicit path wins, otherwise PATH is scanned.
 /// Shared by every backend through the HAL.
-pub fn which(bin: &str) -> Option<PathBuf> {
+#[allow(clippy::redundant_pub_crate)]
+pub(crate) fn which(bin: &str) -> Option<PathBuf> {
     if bin.contains('/') {
         let p = PathBuf::from(bin);
         return p.exists().then_some(p);
@@ -51,7 +56,7 @@ pub fn which(bin: &str) -> Option<PathBuf> {
 }
 
 /// PATH scan with an explicit directory list (pure — easy to test).
-pub fn which_in_paths<I>(bin: &str, dirs: I) -> Option<PathBuf>
+fn which_in_paths<I>(bin: &str, dirs: I) -> Option<PathBuf>
 where
     I: IntoIterator<Item = PathBuf>,
 {
@@ -69,7 +74,8 @@ where
 /// The temp file is opened with `O_NOFOLLOW` and `create_new`, fsynced before
 /// the rename, and the parent directory is fsynced afterwards so a successful
 /// credential/token write survives power loss.
-pub fn write_bytes_atomic(path: &Path, content: &[u8], mode: u32) -> Result<()> {
+#[allow(clippy::redundant_pub_crate)]
+pub(crate) fn write_bytes_atomic(path: &Path, content: &[u8], mode: u32) -> Result<()> {
     let tmp = temp_path(path);
     write_bytes_atomic_with_temp(path, content, mode, &tmp)
 }
