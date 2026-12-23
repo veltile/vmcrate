@@ -29,6 +29,9 @@ fn reader_closed() -> bool {
 
 /// Write bytes to stdout. `Ok(())` once the reader is gone; any other write
 /// failure is a typed `uncertain` failure.
+// The strict-lint ping-pong pair: clippy's `redundant_pub_crate` rejects this
+// `pub(crate)` (the parent chain is not exported) while the `pub` it suggests
+// trips rustc's `unreachable_pub`; the item is allowed, one per site.
 #[allow(clippy::redundant_pub_crate)]
 pub(crate) fn bytes(bytes: &[u8]) -> anyhow::Result<()> {
     if reader_closed() {

@@ -29,6 +29,9 @@
 use std::fmt;
 
 /// Management-plane failure of `project exec` in pass-through mode.
+// The strict-lint ping-pong pair: clippy's `redundant_pub_crate` rejects this
+// `pub(crate)` (the parent chain is not exported) while the `pub` it suggests
+// trips rustc's `unreachable_pub`; the item is allowed, one per site.
 #[allow(clippy::redundant_pub_crate)]
 pub(crate) const EXIT_MANAGEMENT: i32 = 200;
 

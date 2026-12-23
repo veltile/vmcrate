@@ -15,6 +15,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 use std::{fs, io::Read};
 
+// The strict-lint ping-pong pair: clippy's `redundant_pub_crate` rejects this
+// `pub(crate)` (the parent chain is not exported) while the `pub` it suggests
+// trips rustc's `unreachable_pub`; the item is allowed, one per site.
 #[allow(clippy::redundant_pub_crate)]
 pub(crate) mod hyperv;
 #[allow(clippy::redundant_pub_crate)]
