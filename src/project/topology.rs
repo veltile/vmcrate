@@ -64,6 +64,10 @@ pub(super) fn has_dependency_cycle(machines: &[MachineRaw]) -> bool {
 /// so the result is deterministic for every document. The document is
 /// already cycle-checked by [`super::validate::validate`]; a cycle here is a bug, so this
 /// returns `None` rather than looping.
+// The strict-lint ping-pong pair: clippy's `redundant_pub_crate` rejects this
+// `pub(crate)` (the parent chain is not exported) while the `pub` it suggests
+// trips rustc's `unreachable_pub`; the item is allowed, one per site.
+#[allow(clippy::redundant_pub_crate)]
 pub(crate) fn start_order(machines: &[MachineSpec]) -> Option<Vec<usize>> {
     let mut by_name: Vec<usize> = (0..machines.len()).collect();
     by_name.sort_by(|left, right| machines[*left].name.cmp(&machines[*right].name));

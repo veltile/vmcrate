@@ -18,18 +18,30 @@ mod tests;
 
 use std::path::Path;
 
-pub(super) use schema::API_VERSION;
-pub(super) use schema::LoadError;
-pub(super) use schema::MachineSpec;
-use schema::PolicyLayer;
-pub(super) use schema::ProjectDocument;
-pub(super) use schema::TargetSpec;
-use schema::Violation;
-pub(super) use topology::start_order;
+// The strict-lint ping-pong pair: clippy's `redundant_pub_crate` rejects this
+// `pub(crate)` (the parent chain is not exported) while the `pub` it suggests
+// trips rustc's `unreachable_pub`; the item is allowed, one per site.
+#[allow(clippy::redundant_pub_crate)]
+pub(crate) use schema::API_VERSION;
+#[allow(clippy::redundant_pub_crate)]
+pub(crate) use schema::LoadError;
+#[allow(clippy::redundant_pub_crate)]
+pub(crate) use schema::MachineSpec;
+#[allow(clippy::redundant_pub_crate)]
+pub(crate) use schema::PolicyLayer;
+#[allow(clippy::redundant_pub_crate)]
+pub(crate) use schema::ProjectDocument;
+#[allow(clippy::redundant_pub_crate)]
+pub(crate) use schema::TargetSpec;
+#[allow(clippy::redundant_pub_crate)]
+pub(crate) use schema::Violation;
+#[allow(clippy::redundant_pub_crate)]
+pub(crate) use topology::start_order;
 
 /// Load, normalize, and validate a project document. Read-only by
 /// contract: this touches one file and nothing else.
-pub(super) fn load(path: &Path) -> Result<ProjectDocument, LoadError> {
+#[allow(clippy::redundant_pub_crate)]
+pub(crate) fn load(path: &Path) -> Result<ProjectDocument, LoadError> {
     let text = std::fs::read_to_string(path).map_err(LoadError::Io)?;
     load_str(&text)
 }
@@ -38,7 +50,8 @@ pub(super) fn load(path: &Path) -> Result<ProjectDocument, LoadError> {
 /// (`load` without the file read). A command reads the manifest once and
 /// derives every machine, the start order and the fingerprint from that
 /// one snapshot through this seam.
-pub(super) fn load_str(text: &str) -> Result<ProjectDocument, LoadError> {
+#[allow(clippy::redundant_pub_crate)]
+pub(crate) fn load_str(text: &str) -> Result<ProjectDocument, LoadError> {
     let mut docs = yaml_rust2::YamlLoader::load_from_str(text)
         .map_err(|error| LoadError::Parse(error.to_string()))?;
     if docs.is_empty() {
