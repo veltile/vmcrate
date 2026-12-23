@@ -198,6 +198,11 @@ pub struct ProcessProbe {
 /// macOS: BSD `ps`; Linux: procps `ps`; Windows: `Get-CimInstance
 /// Win32_Process` (WMI) — there is no procps and no `/proc` on Windows.
 /// Other hosts fail closed.
+///
+/// # Errors
+///
+/// Returns an error when the host OS has no process-probing seam
+/// (`HostOs::Other`).
 pub fn cmdline_list_probe(host: HostOs) -> Result<ProcessProbe> {
     match host {
         HostOs::Windows => Ok(ProcessProbe {
@@ -226,6 +231,11 @@ pub fn cmdline_list_probe(host: HostOs) -> Result<ProcessProbe> {
 /// Liveness listing without the WMI round-trip: an image name + pid per
 /// process. Unix keeps ps (pid + command); Windows uses `tasklist` in
 /// headerless CSV form (`"image","pid",…`). Other hosts fail closed.
+///
+/// # Errors
+///
+/// Returns an error when the host OS has no process-probing seam
+/// (`HostOs::Other`).
 pub fn process_list_probe(host: HostOs) -> Result<ProcessProbe> {
     match host {
         HostOs::Windows => Ok(ProcessProbe {
@@ -246,6 +256,11 @@ pub fn process_list_probe(host: HostOs) -> Result<ProcessProbe> {
 /// Full command line of one pid without `/proc`: `ps -p PID` on Unix, a WQL
 /// `ProcessId = N` filter on Windows (`N` is a u32, so the query text can
 /// never carry anything but digits). Other hosts fail closed.
+///
+/// # Errors
+///
+/// Returns an error when the host OS has no process-probing seam
+/// (`HostOs::Other`).
 pub fn cmdline_probe_of_pid(host: HostOs, pid: u32) -> Result<ProcessProbe> {
     match host {
         HostOs::Windows => {
@@ -363,6 +378,11 @@ pub fn guest_secrets_dir() -> &'static str {
 }
 
 /// Validate a guest OS value coming from the CLI or config.
+///
+/// # Errors
+///
+/// Returns an error when the value is not a known guest OS, or is `windows`,
+/// which is not supported yet.
 pub fn validate_guest_os(value: &str) -> Result<GuestOs> {
     match GuestOs::parse(value) {
         Some(GuestOs::Windows) => {

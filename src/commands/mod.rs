@@ -21,6 +21,11 @@ pub fn exit_code(error: &anyhow::Error) -> i32 {
 
 /// Dispatch a project action. Every subcommand of the single product surface
 /// is already parsed and validated by clap before this runs.
+///
+/// # Errors
+///
+/// Returns an error when a subcommand fails outside the JSON/exec reporting
+/// paths, or when the JSON error document cannot be emitted.
 pub fn dispatch(ctx: &Ctx, action: ProjectAction) -> Result<i32> {
     project::dispatch(ctx, action)
 }

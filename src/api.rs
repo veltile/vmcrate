@@ -83,6 +83,12 @@ fn vm_backend(cfg: &Config, name: &str) -> Result<&'static dyn Backend> {
 
 /// Resolve a VM's backend kind from metadata; names that are not valid VM
 /// names (for example OCI image references) use the process default.
+///
+/// # Errors
+///
+/// Returns an error when the VM metadata file cannot be read, the recorded
+/// backend was removed with the microVM runtime, or the recorded `BACKEND`
+/// value is unknown.
 pub fn vm_backend_kind(cfg: &Config, name: &str) -> Result<BackendKind> {
     let value = if crate::security::check_vm_name(name).is_ok() {
         let path = cfg.state_dir.join(format!("{name}.conf"));
@@ -331,6 +337,11 @@ pub fn require_backend(cfg: &Config) -> Result<()> {
 
 /// Checked status query with a caller-owned deadline, used by the SSH
 /// transport and stop lifecycle.
+///
+/// # Errors
+///
+/// Returns an error when the backend cannot be resolved or the bounded
+/// status query fails.
 pub fn vm_state_checked_timeout(
     cfg: &Config,
     name: &str,
@@ -345,6 +356,11 @@ pub(crate) fn is_backend_query_timeout(error: &anyhow::Error) -> bool {
 
 /// Bounded budget for read-only backend status queries used by preflight and
 /// recovery commands.
+///
+/// # Errors
+///
+/// Returns an error when `VMCRATE_BACKEND_QUERY_TIMEOUT_SECONDS` is set to a
+/// value that is not an integer from 1 to 86400 or cannot be read.
 pub fn backend_query_timeout() -> Result<std::time::Duration> {
     const DEFAULT_SECONDS: u64 = 30;
     const MAX_SECONDS: u64 = 86_400;
@@ -382,6 +398,11 @@ pub(crate) fn clone_with_digest(
 }
 
 /// Persistent CPU/memory settings of a VM.
+///
+/// # Errors
+///
+/// Returns an error when the backend cannot be resolved or the provider
+/// refuses the update.
 pub fn set_resources(cfg: &Config, name: &str, cpu: &str, memory: &str) -> Result<()> {
     vm_backend(cfg, name)?.set_resources(cfg, name, cpu, memory)
 }
@@ -411,6 +432,11 @@ pub(crate) fn purge_project_run(
 
 /// Start the VM detached (own process group, output into the log file).
 /// Returns the pid.
+///
+/// # Errors
+///
+/// Returns an error when the backend cannot be resolved or the detached
+/// spawn fails (for example the log file cannot be opened).
 pub fn run_detached(cfg: &Config, args: &[String], log_file: &Path) -> Result<u32> {
     let name = args.last().map(String::as_str).unwrap_or_default();
     vm_backend(cfg, name)?.run_detached(cfg, args, log_file)
@@ -418,6 +444,12 @@ pub fn run_detached(cfg: &Config, args: &[String], log_file: &Path) -> Result<u3
 
 /// Pure assembly of the backend's run arguments (security checks happen
 /// before this); the last argument is the VM name.
+///
+/// # Errors
+///
+/// Returns an error when the backend binary is missing, the guest OS is
+/// invalid or unsupported for the selected backend, or a requested feature
+/// cannot be honored.
 pub fn build_run_args(
     cfg: &Config,
     gui: bool,
@@ -436,6 +468,11 @@ pub fn build_run_args(
 /// Reject settings the selected backend cannot honor. The project apply path
 /// calls this before mutating state; `build_run_args` repeats it as a
 /// final guard at the backend boundary.
+///
+/// # Errors
+///
+/// Returns an error when the backend binary is missing or the selected
+/// backend cannot honor the requested graphics, mounts, or Rosetta.
 pub fn validate_features(
     cfg: &Config,
     gui: bool,
@@ -475,6 +512,11 @@ pub fn validate_features(
 /// tart runs macOS and Linux guests; hyperv runs Windows and Linux guests;
 /// micro VMs run Linux guests only (the vmicro guest artifacts are Linux
 /// init/relay images).
+///
+/// # Errors
+///
+/// Returns an error when the backend cannot be resolved or does not support
+/// the requested guest OS.
 pub fn guest_supported(cfg: &Config, guest: crate::platform::GuestOs) -> Result<()> {
     use crate::platform::GuestOs;
     let kind = backend(cfg)?.kind();
@@ -507,6 +549,11 @@ pub fn guest_supported(cfg: &Config, guest: crate::platform::GuestOs) -> Result<
 }
 
 /// Guest OS capability check for an explicitly selected backend.
+///
+/// # Errors
+///
+/// Returns the same error as [`guest_supported`] for the explicitly selected
+/// backend kind.
 pub fn guest_supported_for_backend(
     cfg: &Config,
     kind: BackendKind,

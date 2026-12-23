@@ -163,6 +163,12 @@ impl State {
     /// The 0700 guarantee is the foundation for every private file vmcrate
     /// stores below this directory, so non-Unix hosts fail closed instead of
     /// silently creating a world-readable state tree (`fsx::windows` pattern).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the directories cannot be created, or when the
+    /// existing state root is not a current-user-owned real directory with
+    /// mode 0700.
     #[cfg(unix)]
     pub fn ensure(&self) -> Result<()> {
         use std::os::unix::fs::DirBuilderExt;
@@ -236,6 +242,11 @@ impl State {
     }
 
     /// Read and parse `\<name\>.conf`; fails with the canonical not-found error.
+    ///
+    /// # Errors
+    ///
+    /// Returns the canonical not-found error when the VM has no conf file,
+    /// and an I/O error when the file cannot be read.
     pub fn read_conf(&self, name: &str) -> Result<BTreeMap<String, String>> {
         let f = self.conf_file(name);
         if !f.is_file() {
@@ -248,6 +259,12 @@ impl State {
     /// state. Missing files are distinct from empty files. The state root
     /// must already exist. For an atomic check-and-mutate against cooperating
     /// CLI processes, validate it under an exclusive operation admission guard.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the name list is empty or carries an invalid VM
+    /// name, or when the state root cannot be inspected (missing, symlinked,
+    /// or not a directory).
     #[cfg(unix)]
     pub fn vm_metadata_revision(&self, names: &[String]) -> Result<VmMetadataRevision> {
         use sha2::{Digest, Sha256};
@@ -305,6 +322,11 @@ impl State {
     }
 
     /// `conf_value()` analogue: an empty value in the file means "use the default".
+    ///
+    /// # Errors
+    ///
+    /// Returns the [`State::read_conf`] errors, or an error when an `SSH_USER`
+    /// value fails the ssh-user policy.
     pub fn conf_value(&self, name: &str, key: &str, default: &str) -> Result<String> {
         let conf = self.read_conf(name)?;
         let v = conf.get(key).map(String::as_str).unwrap_or("");
@@ -321,6 +343,10 @@ impl State {
     }
 
     /// Rewrite `\<name\>.conf` atomically (0600) from the given key/value map.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the atomic 0600 write fails.
     pub fn write_conf(&self, name: &str, kv: &BTreeMap<String, String>) -> Result<()> {
         let mut s = String::new();
         for (k, v) in kv {
@@ -334,6 +360,10 @@ impl State {
     }
 
     /// Read-modify-write of a single key in `\<name\>.conf`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the [`State::read_conf`] and [`State::write_conf`] errors.
     pub fn set_conf_key(&self, name: &str, key: &str, value: &str) -> Result<()> {
         let mut conf = self.read_conf(name)?;
         conf.insert(key.to_string(), value.to_string());

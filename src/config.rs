@@ -145,6 +145,11 @@ impl RawConfig {
 
 /// Config loading: the `VMCRATE_*` environment over defaults. Nothing is read
 /// from the filesystem — there is no configuration file.
+///
+/// # Errors
+///
+/// Returns an error when `BACKEND` names a removed backend or is not one of
+/// tart, hyperv, micro, or when `LOCALE` is not en or ru.
 pub fn load() -> Result<Config> {
     let getenv = |k: &str| env::var(k).ok().filter(|v| !v.is_empty());
     load_with(&getenv, &crate::platform::home_dir())

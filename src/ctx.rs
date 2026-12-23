@@ -17,6 +17,11 @@ impl Ctx {
     /// state directories. The whole released surface is read-only
     /// admission + observation: state is created only by the provider
     /// adapters under an exclusive operation lock.
+    ///
+    /// # Errors
+    ///
+    /// Returns the [`crate::config::load`] errors (a removed backend name, an
+    /// unknown `BACKEND`, or an invalid `LOCALE`).
     pub fn from_env_read_only() -> Result<Self> {
         let cfg = crate::config::load()?;
         let state = State::new(cfg.state_dir.clone());
@@ -27,6 +32,11 @@ impl Ctx {
     /// keeps using the process-wide backend selection. A per-VM conf naming
     /// a backend removed with the microVM runtime (R0.4c) fails closed with
     /// the specific removal message.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the VM conf cannot be read, names a backend
+    /// removed with the microVM runtime, or records an unknown `BACKEND`.
     pub fn config_for_vm(&self, name: &str) -> Result<Config> {
         let mut cfg = self.cfg.clone();
         if self.state.conf_file(name).exists() {
