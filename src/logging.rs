@@ -1,6 +1,8 @@
-//! Operator-plane logging: `tracing` events go to stderr (level chosen by the
-//! `-v`/`-q` flags or `RUST_LOG`) and to a daily-rotated file under the state
-//! dir, plus a plain-text audit trail for security-relevant decisions.
+//! Operator-plane logging: `tracing` events go to stderr and to a
+//! daily-rotated file under the state dir.
+//!
+//! The stderr level is chosen by the `-v`/`-q` flags or `RUST_LOG`, and a
+//! plain-text audit trail records security-relevant decisions.
 //!
 //! User-facing output stays in `ui` (the `[vmcrate] …` lines); this module is
 //! diagnostics only. By default stderr shows warnings and errors, so scripted
@@ -247,6 +249,7 @@ static AUDIT_PATH: OnceLock<PathBuf> = OnceLock::new();
 static EVENTS_PATH: OnceLock<PathBuf> = OnceLock::new();
 
 /// Install the event/audit paths without installing a tracing subscriber.
+///
 /// The hidden runtime worker deliberately skips CLI logging initialization,
 /// but its guest and egress events must still reach the shared log.
 #[cfg(unix)]

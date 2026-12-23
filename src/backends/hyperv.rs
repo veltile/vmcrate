@@ -24,13 +24,13 @@
 //! - require — `Get-WindowsOptionalFeature -Online -FeatureName Microsoft-Hyper-V-All` (fallback `Microsoft-Hyper-V`) must be `Enabled`, then `Get-Command Get-VM` must exist — exit 21 = feature off, exit 22 = management tools missing
 //! - version — `'PowerShell ' + $PSVersionTable.PSVersion.ToString()` — the driving PowerShell version — Hyper-V itself has no CLI version
 //! - clone — `New-VHD -ParentPath … -Path … -Differencing` (else `Copy-Item -LiteralPath` when the module is absent), then `New-VM -Name … -MemoryStartupBytes … -VHDPath …` — differencing disk keeps the parent read-only; full copy is the fallback
-//! - set_resources — `Set-VM -Name … -ProcessorCount … -MemoryStartupBytes … -StaticMemory` — persisted in the VM config, mirrored into the registry marker
-//! - set_disk_size — `Resize-VHD -LiteralPath … -SizeBytes …` behind a `Get-Command Resize-VHD` probe — exit 44 = Resize-VHD missing → fail closed (grow only — shrinking errors upstream)
-//! - run_detached — `Start-VM -Name …` (detached PowerShell, output into the log file); GUI additionally spawns `vmconnect.exe localhost \<name\>` detached — the \<name\> here is the Hyper-V VM name — headless = Start-VM alone; GUI = Start-VM + the Enhanced Session viewer
-//! - state_checked* — `try { (Get-VM -Name …).State } catch { 'NotFound' }` — `Running` → running, `NotFound` → absent, known off-ish states → stopped, anything else → error
-//! - ip — `(Get-VMNetworkAdapter -VMName … — … IPAddresses
-//! - stop` / `stop_checked — `Stop-VM -Name … -Force` — forced power-off inside the caller's deadline
-//! - delete` / `delete_checked_timeout — `Remove-VM -Name … -Force`, then the per-VM state dir (differencing disk + marker) is removed — Remove-VM leaves the VHD behind on purpose — our dir carries it
+//! - `set_resources` — `Set-VM -Name … -ProcessorCount … -MemoryStartupBytes … -StaticMemory` — persisted in the VM config, mirrored into the registry marker
+//! - `set_disk_size` — `Resize-VHD -LiteralPath … -SizeBytes …` behind a `Get-Command Resize-VHD` probe — exit 44 = Resize-VHD missing → fail closed (grow only — shrinking errors upstream)
+//! - `run_detached` — `Start-VM -Name …` (detached PowerShell, output into the log file); GUI additionally spawns `vmconnect.exe localhost \<name\>` detached — the \<name\> here is the Hyper-V VM name — headless = Start-VM alone; GUI = Start-VM + the Enhanced Session viewer
+//! - `state_checked*` — `try { (Get-VM -Name …).State } catch { 'NotFound' }` — `Running` → running, `NotFound` → absent, known off-ish states → stopped, anything else → error
+//! - `ip` — `(Get-VMNetworkAdapter -VMName …).IPAddresses`
+//! - `stop` / `stop_checked` — `Stop-VM -Name … -Force` — forced power-off inside the caller's deadline
+//! - `delete` / `delete_checked_timeout` — `Remove-VM -Name … -Force`, then the per-VM state dir (differencing disk + marker) is removed — Remove-VM leaves the VHD behind on purpose — our dir carries it
 //! - list` / `exists — the per-VM registry below (Get-VM state rides on `state_checked`) — vmcrate-managed VMs only — foreign host VMs never leak into `list`
 //! - push mounts (A2.3) — `Enable-VMIntegrationService -VMName … -Name 'Guest Service Interface'`, then per file `Copy-VMFile -VMName … -FileSource Host -Source … -Destination … -CreateFullPath -Force` (chunked scripts, in-script retry until an internal deadline so a booting guest is waited out) — `host_mounts = limited`: one-way push-copy snapshot at start — no virtiofs, no live sync, `ro` is not enforceable on the guest copy, guest→host sync-back is not implemented (the adapter exposes no pull path and never will silently)
 //!

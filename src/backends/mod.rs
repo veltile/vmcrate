@@ -36,7 +36,7 @@ pub enum BackendKind {
     /// `vmconnect`); off-Windows the adapter itself fails closed per
     /// operation.
     HyperV,
-    /// MicroVM runtime via the pinned external `vmicro` binary (ADR-0001
+    /// `MicroVM` runtime via the pinned external `vmicro` binary (ADR-0001
     /// external-pinned-binary house pattern; M1.3). The adapter
     /// (`micro.rs`) shells out per operation over the documented CLI /
     /// exit-code contract (`docs/micro/contract.md`). vmicro itself is

@@ -162,7 +162,7 @@ impl State {
     ///
     /// The 0700 guarantee is the foundation for every private file vmcrate
     /// stores below this directory, so non-Unix hosts fail closed instead of
-    /// silently creating a world-readable state tree (fsx::windows pattern).
+    /// silently creating a world-readable state tree (`fsx::windows` pattern).
     #[cfg(unix)]
     pub fn ensure(&self) -> Result<()> {
         use std::os::unix::fs::DirBuilderExt;
@@ -304,7 +304,7 @@ impl State {
         )
     }
 
-    /// conf_value() analogue: an empty value in the file means "use the default".
+    /// `conf_value()` analogue: an empty value in the file means "use the default".
     pub fn conf_value(&self, name: &str, key: &str, default: &str) -> Result<String> {
         let conf = self.read_conf(name)?;
         let v = conf.get(key).map(String::as_str).unwrap_or("");

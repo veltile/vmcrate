@@ -29,9 +29,11 @@ pub enum AdmissionMode {
 }
 
 /// Another cooperating vmcrate process held a required lock for the whole
-/// acquisition budget. The operation had no effect; it is safe to retry once
-/// that process finishes. Typed so the exit-code contract can name it
-/// instead of matching the message.
+/// acquisition budget.
+///
+/// The operation had no effect; it is safe to retry once that process
+/// finishes. Typed so the exit-code contract can name it instead of matching
+/// the message.
 #[derive(Debug)]
 pub struct Busy {
     pub description: String,
