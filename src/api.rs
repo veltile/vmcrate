@@ -330,10 +330,16 @@ pub(crate) fn vm_project_guest_stats(
     crate::metrics::GuestStats::parse(&out.stdout, name)
 }
 
-/// The backend binary must exist (in PATH or by explicit path). Kept as a
-/// test helper: the adapter `require` fail-closed behaviour is live (the
-/// guest-stats path calls `Backend::require`), but no production caller goes
-/// through this wrapper anymore.
+/// The backend binary must exist (in PATH or by explicit path).
+///
+/// Kept as a test helper: the adapter `require` fail-closed behaviour is
+/// live (the guest-stats path calls `Backend::require`), but no production
+/// caller goes through this wrapper anymore.
+///
+/// # Errors
+///
+/// Returns an error when the backend cannot be resolved or refuses the
+/// configuration.
 #[cfg(test)]
 pub fn require_backend(cfg: &Config) -> Result<()> {
     backend(cfg)?.require(cfg)
@@ -679,7 +685,7 @@ mod tests {
             .to_string();
         assert!(err.contains("runs Windows and Linux guests only"), "{err}");
         // GUI rides the vmconnect viewer now
-        let mut hyperv = cfg.clone();
+        let mut hyperv = cfg;
         hyperv.backend = BackendKind::HyperV;
         assert!(validate_features(&hyperv, true, "no", &[]).is_ok());
         // mounts admitted (A2.3 push-copy): headless and GUI, plain and

@@ -151,7 +151,7 @@ mod tests {
             title: Some("Project logs".into()),
             active: Some((
                 ProbeBudget {
-                    deadline: Instant::now() - Duration::from_secs(1),
+                    deadline: Instant::now().checked_sub(Duration::from_secs(1)).unwrap(),
                 },
                 receive,
             )),

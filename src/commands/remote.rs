@@ -270,7 +270,7 @@ mod tests {
     fn deadline_remaining_is_none_once_spent_and_refuses_overflow() {
         let deadline = Deadline::after(60).unwrap();
         assert!(deadline.remaining().is_some());
-        let spent = Deadline(Instant::now() - Duration::from_secs(1));
+        let spent = Deadline(Instant::now().checked_sub(Duration::from_secs(1)).unwrap());
         assert!(spent.remaining().is_none());
         assert!(Deadline::after(u64::MAX).is_err());
     }

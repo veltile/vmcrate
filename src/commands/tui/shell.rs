@@ -1317,6 +1317,7 @@ mod tests {
 
     #[test]
     fn monochrome_project_table_snapshots_fit_each_viewport() {
+        use std::fmt::Write as _;
         let now = Instant::now();
         let mut view = View::new("fixture.yaml".into());
         let ticket = view.start().unwrap();
@@ -1354,7 +1355,6 @@ mod tests {
                 assert!(row < height);
                 assert!(text.chars().count() < width);
                 assert!(!text.chars().any(char::is_control));
-                use std::fmt::Write as _;
                 writeln!(actual, "{row:02} {text}").unwrap();
             }
             assert_eq!(actual, snapshot, "snapshot {width}x{height}");

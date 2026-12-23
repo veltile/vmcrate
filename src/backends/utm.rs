@@ -393,7 +393,7 @@ mod tests {
             other.package = package.into();
             assert!(evaluate(&other).is_err());
         }
-        let mut other = r.clone();
+        let mut other = r;
         other.uuid = "00000000-0000-0000-0000-000000000000".into();
         assert!(evaluate(&other).is_err());
     }
