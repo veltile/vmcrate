@@ -23,12 +23,13 @@ use super::exit::{Failure, FailureContext as _};
 static READER_CLOSED: AtomicBool = AtomicBool::new(false);
 
 /// Whether the reader went away and further writes are dropped.
-pub(crate) fn reader_closed() -> bool {
+fn reader_closed() -> bool {
     READER_CLOSED.load(Ordering::Relaxed)
 }
 
 /// Write bytes to stdout. `Ok(())` once the reader is gone; any other write
 /// failure is a typed `uncertain` failure.
+#[allow(clippy::redundant_pub_crate)]
 pub(crate) fn bytes(bytes: &[u8]) -> anyhow::Result<()> {
     if reader_closed() {
         return Ok(());
@@ -49,11 +50,13 @@ pub(crate) fn bytes(bytes: &[u8]) -> anyhow::Result<()> {
 }
 
 /// Write text to stdout (no trailing newline is added).
+#[allow(clippy::redundant_pub_crate)]
 pub(crate) fn text(text: impl AsRef<str>) -> anyhow::Result<()> {
     bytes(text.as_ref().as_bytes())
 }
 
 /// Write one line to stdout.
+#[allow(clippy::redundant_pub_crate)]
 pub(crate) fn line(text: impl AsRef<str>) -> anyhow::Result<()> {
     let mut line = String::with_capacity(text.as_ref().len() + 1);
     line.push_str(text.as_ref());
@@ -63,6 +66,7 @@ pub(crate) fn line(text: impl AsRef<str>) -> anyhow::Result<()> {
 
 /// Report the outcome of a mutating command on stderr, but only once the
 /// stdout reader is gone: a closed pipe must never hide what happened.
+#[allow(clippy::redundant_pub_crate)]
 pub(crate) fn rescue(text: impl AsRef<str>) {
     if reader_closed() {
         eprintln!("{}", text.as_ref());

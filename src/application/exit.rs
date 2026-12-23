@@ -29,9 +29,11 @@
 use std::fmt;
 
 /// Management-plane failure of `project exec` in pass-through mode.
+#[allow(clippy::redundant_pub_crate)]
 pub(crate) const EXIT_MANAGEMENT: i32 = 200;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[allow(clippy::redundant_pub_crate)]
 pub(crate) enum Failure {
     /// Invalid spec or a request refused before any effect.
     Invalid,
@@ -88,6 +90,7 @@ impl Failure {
 
 /// A failure that carries its kind next to the human message.
 #[derive(Debug)]
+#[allow(clippy::redundant_pub_crate)]
 pub(crate) struct CommandError {
     pub failure: Failure,
     pub message: String,
@@ -102,6 +105,7 @@ impl fmt::Display for CommandError {
 impl std::error::Error for CommandError {}
 
 /// A typed failure as an error value, for `Option` and `Err` positions.
+#[allow(clippy::redundant_pub_crate)]
 pub(crate) fn error(failure: Failure, message: impl Into<String>) -> anyhow::Error {
     CommandError {
         failure,
@@ -111,6 +115,7 @@ pub(crate) fn error(failure: Failure, message: impl Into<String>) -> anyhow::Err
 }
 
 /// Fail with a typed kind.
+#[allow(clippy::redundant_pub_crate)]
 pub(crate) fn fail<T>(failure: Failure, message: impl Into<String>) -> anyhow::Result<T> {
     Err(error(failure, message))
 }
@@ -118,6 +123,7 @@ pub(crate) fn fail<T>(failure: Failure, message: impl Into<String>) -> anyhow::R
 /// Attach a kind to an error produced deeper in the stack. `anyhow` only
 /// downcasts its outermost error, so every hop that should keep the kind
 /// goes through this method rather than plain `context`.
+#[allow(clippy::redundant_pub_crate)]
 pub(crate) trait FailureContext<T> {
     /// Name the operation that failed while keeping the original text.
     fn kind_with(self, failure: Failure, context: impl FnOnce() -> String) -> anyhow::Result<T>;
@@ -138,6 +144,7 @@ impl<T, E: fmt::Display> FailureContext<T> for Result<T, E> {
 /// The exit status for a failed command: the typed failure when the error
 /// chain carries one, the generic refusal otherwise. The chain is walked so
 /// a kind survives one `context` hop.
+#[allow(clippy::redundant_pub_crate)]
 pub(crate) fn exit_code(error: &anyhow::Error) -> i32 {
     for cause in error.chain() {
         if let Some(typed) = cause.downcast_ref::<CommandError>() {
@@ -172,6 +179,7 @@ pub(crate) fn exit_code(error: &anyhow::Error) -> i32 {
 }
 
 /// Whether the error chain carries the guest transport's own deadline.
+#[allow(clippy::redundant_pub_crate)]
 pub(crate) fn is_deadline(error: &anyhow::Error) -> bool {
     error
         .chain()
@@ -179,6 +187,7 @@ pub(crate) fn is_deadline(error: &anyhow::Error) -> bool {
 }
 
 /// The single error-document shape emitted with `-o json` instead of data.
+#[allow(clippy::redundant_pub_crate)]
 pub(crate) fn error_document(code: i32, message: &str) -> serde_json::Value {
     serde_json::json!({
         "schema": "veltile.dev/error/v1",

@@ -8,6 +8,7 @@ use super::exit::{Failure, error};
 
 /// How the guest command ended, as the runtime reported it to the host.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[allow(clippy::redundant_pub_crate)]
 pub(crate) enum GuestExit {
     /// The guest command's own exit status, passed on by the runtime.
     /// `vmicro` keeps `126..=130` for its own failures, and those are typed
@@ -42,6 +43,7 @@ impl GuestExit {
 
 /// What one `project exec` produced.
 #[derive(Clone, Debug, Eq, PartialEq)]
+#[allow(clippy::redundant_pub_crate)]
 pub(crate) struct ExecResult {
     pub exit: GuestExit,
     pub stdout: Vec<u8>,
@@ -50,6 +52,7 @@ pub(crate) struct ExecResult {
 
 /// The typed management failure behind a status the runtime reserved for
 /// itself (`vmicro`: 126..=130), or behind a child that died from a signal.
+#[allow(clippy::redundant_pub_crate)]
 pub(crate) fn reserved_failure(status: std::process::ExitStatus) -> Option<anyhow::Error> {
     #[cfg(unix)]
     if let Some(signal) = unix_signal(status) {
