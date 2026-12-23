@@ -221,7 +221,9 @@ Inside the project root:
   `decode_state`).
 - `<state>/full/<machine>/` — the Tart machine slot: `instance.conf` (the
   `KEY=value` ownership record), `runtime.json` (the identity the holder
-  published), `holder.conf` (the holder's private input), `tart.log`
+  published; the holder retracts it once the child exits, so its absence is
+  the steady state after an attempt ends), `holder.conf` (the holder's
+  private input), `tart.log`
   ([src/commands/project/lifecycle/tart.rs:20-27](src/commands/project/lifecycle/tart.rs)).
 - `<state>/micro/<vm>/` — the microVM slot: `instance.conf` and vmicro's own
   state, including `rpc.sock` and `disk.json`
@@ -352,15 +354,26 @@ directory names
   network. There is deliberately no forwarding socket, NAT, DNS or fallback
   ([src/isolated_network.rs:1-5](src/isolated_network.rs)). The holder is the
   hidden subcommand served before any context
-  ([src/isolated_network.rs:214-236](src/isolated_network.rs) `serve_holder`);
+  ([src/isolated_network.rs:212-238](src/isolated_network.rs) `serve_holder`);
   it publishes the child's kernel identity to a 0600 file once, and only into
   a real 0700 directory
-  ([src/isolated_network.rs:241-261](src/isolated_network.rs)). An explicit
+  ([src/isolated_network.rs:243-254](src/isolated_network.rs)
+  `publish_identity`); once the child has exited, the holder retracts that
+  publication, removing the file only when it still holds exactly the identity
+  this holder published — identity-matched, so a newer attempt's publication is
+  never touched ([src/isolated_network.rs:256-272](src/isolated_network.rs)
+  `retract_published_identity`; pinned by
+  [tests/project_tart.rs:1032](tests/project_tart.rs)). A holder killed
+  outright can leave the file behind; the leftover is inert, because no reader
+  trusts it — every one re-asks the kernel for the recorded pid and start time
+  ([src/backends/tart.rs:442-444](src/backends/tart.rs) `identity_alive`,
+  [src/commands/project/lifecycle/tart.rs:171-174](src/commands/project/lifecycle/tart.rs)
+  `alive`). An explicit
   `network: allow` instead rides Tart's shared NAT
-  ([src/backends/tart.rs:720-752](src/backends/tart.rs)
+  ([src/backends/tart.rs:722-744](src/backends/tart.rs)
   `launch_shared_network`); a non-Tart profile has no network device to grant,
   so the grant is refused at admission
-  ([src/commands/project/lifecycle.rs:606-612](src/commands/project/lifecycle.rs)).
+  ([src/commands/project/lifecycle.rs:548-554](src/commands/project/lifecycle.rs)).
 - **[src/guest_transport.rs](src/guest_transport.rs)** — the bounded guest
   channel trait (`GuestTransport`: exec/probe/shutdown with
   `ExecLimits`) and its Tart implementation, one `tart exec -i <vm>` child per
