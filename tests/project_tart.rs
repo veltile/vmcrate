@@ -88,10 +88,11 @@ impl Project {
         assert_success(&out, "apply");
         let mut order: Vec<&str> = names.to_vec();
         order.sort_unstable();
-        let expected = order
-            .into_iter()
-            .map(|name| format!("{name}\trunning\n"))
-            .collect::<String>();
+        let mut expected = String::new();
+        for name in order {
+            expected.push_str(name);
+            expected.push_str("\trunning\n");
+        }
         assert_eq!(stdout(&out), expected, "{}", out_str(&out));
         project
     }
@@ -152,7 +153,7 @@ impl Project {
         }
         Some(
             fs::read_to_string(self.env.tmp.join(format!("fake/state.{vm}")))
-                .map_or("stopped".to_owned(), |state| state.trim().to_owned()),
+                .map_or_else(|_| "stopped".to_owned(), |state| state.trim().to_owned()),
         )
     }
 
@@ -190,6 +191,7 @@ fn code(out: &Output) -> Option<i32> {
 }
 
 /// stdout must be exactly one JSON document.
+#[allow(clippy::panic)] // fixture helper: stdout that is not one JSON document is the test failure
 fn document(out: &Output) -> Value {
     serde_json::from_slice(&out.stdout).unwrap_or_else(|error| {
         panic!(
@@ -339,6 +341,7 @@ fn assert_calls_stay_within_the_project(project: &Project) {
 /// The whole lifecycle of one isolated machine, with every refusal and every
 /// provider call along the way.
 #[test]
+#[allow(clippy::too_many_lines, clippy::cognitive_complexity)] // Structural debt (r11-s4d inventory): one pinned machine-lifecycle sequence over shared records
 fn apply_creates_runs_observes_and_stops_an_isolated_machine() {
     let p = Project::new(
         "pt-iso",
@@ -537,8 +540,8 @@ fn apply_creates_runs_observes_and_stops_an_isolated_machine() {
             "cpu_total_ticks": 965,
             "cpu_busy_ticks": 155,
             "uptime_ms": 12340,
-            "mem_total_bytes": 2048000 * 1024,
-            "mem_available_bytes": 1024000 * 1024,
+            "mem_total_bytes": 2_048_000 * 1024,
+            "mem_available_bytes": 1_024_000 * 1024,
         })
     );
     assert_eq!(doc["host"]["status"], "unsupported");
@@ -591,7 +594,7 @@ fn apply_creates_runs_observes_and_stops_an_isolated_machine() {
     let calls = p.calls().len();
     let out = p.run(&["apply"], &[]);
     assert_eq!(code(&out), Some(3), "{}", out_str(&out));
-    assert!(stdout(&out).is_empty());
+    assert_eq!(stdout(&out), "");
     assert!(
         stderr(&out).contains("cannot verify the identity"),
         "{}",
@@ -616,7 +619,7 @@ fn apply_creates_runs_observes_and_stops_an_isolated_machine() {
         let out = p.run(&options, &[]);
         assert_eq!(code(&out), Some(3), "{}", out_str(&out));
         assert!(stderr(&out).contains("project destroy is unsupported for Tart"));
-        assert!(stdout(&out).is_empty());
+        assert_eq!(stdout(&out), "");
         assert_eq!(p.phase("web"), "stopped");
         assert!(p.slot("web").exists());
         assert!(p.env.tart_registry().contains(&vm));
@@ -666,6 +669,7 @@ fn an_explicit_network_grant_launches_on_the_shared_nat_without_a_holder() {
 /// Refusals that happen before any effect: nothing is cloned, started or
 /// deleted, and the typed code says which check refused.
 #[test]
+#[allow(clippy::cognitive_complexity)] // Structural debt (r11-s4d inventory): three refusal scenarios in one contract test
 fn apply_refuses_before_any_effect_when_the_prerequisites_are_not_met() {
     // The pinned image is not in the local cache: apply never downloads.
     let p = Project::new("pt-cache", &machine("web", ""));
@@ -688,7 +692,7 @@ fn apply_refuses_before_any_effect_when_the_prerequisites_are_not_met() {
     p.env.tart_register(&[&vm]);
     let out = p.run(&["apply"], &[]);
     assert_eq!(code(&out), Some(1), "{}", out_str(&out));
-    assert!(stdout(&out).is_empty());
+    assert_eq!(stdout(&out), "");
     assert!(
         stderr(&out).contains("refusing adoption"),
         "{}",
@@ -719,7 +723,7 @@ fn destroy_refuses_a_running_machine_and_keeps_its_vm() {
     let pid: u32 = p.record("web")["PID"].parse().unwrap();
     let out = p.run(&["destroy", "--confirm"], &[]);
     assert_eq!(code(&out), Some(3), "{}", out_str(&out));
-    assert!(stdout(&out).is_empty());
+    assert_eq!(stdout(&out), "");
     assert!(
         stderr(&out).contains("project destroy is unsupported for Tart"),
         "{}",
@@ -739,6 +743,7 @@ fn destroy_refuses_a_running_machine_and_keeps_its_vm() {
 /// A record that is bound to another owner or generation is refused by every
 /// command: nothing is observed through it, nothing is stopped or deleted.
 #[test]
+#[allow(clippy::cognitive_complexity)] // Structural debt (r11-s4d inventory): one refusal sequence asserted per command surface
 fn a_record_bound_to_another_owner_is_refused_and_never_guessed() {
     let p = Project::applied(
         "pt-foreign",
@@ -860,6 +865,44 @@ fn a_vm_removed_outside_vmcrate_is_reported_and_its_record_is_preserved() {
     assert_eq!(stdout(&p.run(&["plan"], &[])), "web\tresume-blocked\n");
 }
 
+/// An unknown machine is invalid before any provider call, in both modes.
+fn assert_unknown_machine_is_invalid_before_the_provider(p: &Project) {
+    let args = vec!["exec", "nobody", "--", "/usr/bin/true"];
+    let out = p.run(&args, &[]);
+    assert_eq!(code(&out), Some(200), "{}", out_str(&out));
+    assert!(
+        stderr(&out).contains("nobody: machine is not admitted in this project"),
+        "{}",
+        stderr(&out)
+    );
+    let out = p.run(
+        &["exec", "nobody", "-o", "json", "--", "/usr/bin/true"],
+        &[],
+    );
+    assert_eq!(code(&out), Some(1));
+    assert_eq!(document(&out)["error"]["kind"], "invalid");
+}
+
+/// A policy-denied exec is typed `denied` in both modes and never reaches
+/// the provider.
+fn assert_policy_denial_is_typed_and_stays_off_the_provider(p: &Project, provider_calls: usize) {
+    let out = p.run(&["exec", "quiet", "--", "/usr/bin/true"], &[]);
+    assert_eq!(code(&out), Some(200), "{}", out_str(&out));
+    assert!(
+        stderr(&out).contains("exec denied by project policy for 'quiet'"),
+        "{}",
+        stderr(&out)
+    );
+    let out = p.run(&["exec", "quiet", "-o", "json", "--", "/usr/bin/true"], &[]);
+    assert_eq!(code(&out), Some(4));
+    assert_eq!(document(&out)["error"]["kind"], "denied");
+    assert_eq!(
+        p.calls().len(),
+        provider_calls,
+        "a refused exec reached the provider"
+    );
+}
+
 /// `project exec` keeps management failures apart from guest statuses: 200 in
 /// the default mode, the typed code with one error document in JSON mode.
 #[test]
@@ -876,39 +919,10 @@ fn exec_reports_management_failures_apart_from_guest_statuses() {
     let provider_calls = p.calls().len();
 
     // An unknown machine is invalid, before any provider call.
-    {
-        let args = vec!["exec", "nobody", "--", "/usr/bin/true"];
-        let out = p.run(&args, &[]);
-        assert_eq!(code(&out), Some(200), "{}", out_str(&out));
-        assert!(
-            stderr(&out).contains("nobody: machine is not admitted in this project"),
-            "{}",
-            stderr(&out)
-        );
-    }
-    let out = p.run(
-        &["exec", "nobody", "-o", "json", "--", "/usr/bin/true"],
-        &[],
-    );
-    assert_eq!(code(&out), Some(1));
-    assert_eq!(document(&out)["error"]["kind"], "invalid");
+    assert_unknown_machine_is_invalid_before_the_provider(&p);
 
     // Policy denial is typed `denied`, in both modes.
-    let out = p.run(&["exec", "quiet", "--", "/usr/bin/true"], &[]);
-    assert_eq!(code(&out), Some(200), "{}", out_str(&out));
-    assert!(
-        stderr(&out).contains("exec denied by project policy for 'quiet'"),
-        "{}",
-        stderr(&out)
-    );
-    let out = p.run(&["exec", "quiet", "-o", "json", "--", "/usr/bin/true"], &[]);
-    assert_eq!(code(&out), Some(4));
-    assert_eq!(document(&out)["error"]["kind"], "denied");
-    assert_eq!(
-        p.calls().len(),
-        provider_calls,
-        "a refused exec reached the provider"
-    );
+    assert_policy_denial_is_typed_and_stays_off_the_provider(&p, provider_calls);
 
     // The deadline is typed `uncertain`: the wait ended, the guest may still run.
     let started = Instant::now();
@@ -957,6 +971,7 @@ fn exec_reports_management_failures_apart_from_guest_statuses() {
 /// published, and the registry keeps `Starting` until `project stop` records
 /// what the provider and the kernel agree on.
 #[test]
+#[allow(clippy::cognitive_complexity)] // Structural debt (r11-s4d inventory): one failed-start sequence asserted per command surface
 fn a_vm_that_fails_to_start_is_a_provider_failure_until_stop_records_it() {
     let p = Project::new("pt-nostart", &machine("web", ""));
     fs::write(p.env.tmp.join("fake/run-refuses"), "").unwrap();
@@ -987,7 +1002,7 @@ fn a_vm_that_fails_to_start_is_a_provider_failure_until_stop_records_it() {
     // Apply does not guess whether that is a machine to start.
     let out = p.run(&["apply"], &[]);
     assert_eq!(code(&out), Some(1), "{}", out_str(&out));
-    assert!(stdout(&out).is_empty());
+    assert_eq!(stdout(&out), "");
     assert!(
         stderr(&out).contains("reconciliation_required"),
         "{}",
@@ -1005,7 +1020,7 @@ fn a_vm_that_fails_to_start_is_a_provider_failure_until_stop_records_it() {
     let registry = fs::read(p.home.join("project.json")).unwrap();
     let out = p.run(&["apply"], &[]);
     assert_eq!(code(&out), Some(3), "{}", out_str(&out));
-    assert!(stdout(&out).is_empty());
+    assert_eq!(stdout(&out), "");
     assert!(
         stderr(&out).contains("cannot verify the identity"),
         "{}",
@@ -1074,6 +1089,7 @@ fn a_start_doomed_after_publication_leaves_nothing_published() {
 /// running: the outcome is uncertain, and no command resolves the
 /// disagreement on the machine's behalf.
 #[test]
+#[allow(clippy::too_many_lines, clippy::cognitive_complexity)] // Structural debt (r11-s4d inventory): one crashed-launch sequence asserted per command surface
 fn a_vm_that_dies_after_launch_is_uncertain_and_never_guessed() {
     let p = Project::new(
         "pt-dies",
@@ -1125,7 +1141,7 @@ fn a_vm_that_dies_after_launch_is_uncertain_and_never_guessed() {
     // the earlier launch unknown and apply must not act on a guess.
     let out = p.run(&["apply"], &[]);
     assert_eq!(code(&out), Some(6), "{}", out_str(&out));
-    assert!(stdout(&out).is_empty());
+    assert_eq!(stdout(&out), "");
     assert!(
         stderr(&out).contains("refusing to guess"),
         "{}",
