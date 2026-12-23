@@ -83,12 +83,12 @@ case "$1" in
   capabilities) printf '%s\n' '{"schema_version":1,"delegated_spawn":true,"project_flush":true,"helpers":{"process_identity":true,"disk_id":true,"intent":true}}';;
   status)
     [ "$*" = 'status --name b --read-only' ] || exit 66
-    printf '%s\n' '{status}'
+    printf '%s\n' '@STATUS@'
     exit 129;;
   *) exit 66;;
 esac
 "#
-        .replace("{status}", &status),
+        .replace("@STATUS@", &status),
     )
     .unwrap();
     fs::set_permissions(&fake, fs::Permissions::from_mode(0o700)).unwrap();
@@ -97,6 +97,37 @@ esac
 }
 
 const HEADER: &str = "apiVersion: veltile.dev/v1alpha1\nkind: Project\nmachines:\n";
+
+/// Seed the two-machine micro project (`a` fresh, `b` preflighted): write
+/// the image bundle and the manifest, and derive the owner id from the
+/// manifest path. Returns `(owner, digest)`.
+fn seeded_micro_project(f: &Fixture) -> (String, String) {
+    let manifest = f.0.join("veltile.yaml");
+    let mut hash = Sha256::new();
+    hash.update(b"vmicro-image-v1");
+    for (name, bytes) in [("vmlinux", b"kernel".as_slice()), ("rootfs.ext4", b"disk")] {
+        fs::write(f.0.join("image").join(name), bytes).unwrap();
+        hash.update((bytes.len() as u64).to_le_bytes());
+        hash.update(bytes);
+    }
+    let digest = format!("sha256:{:x}", hash.finalize());
+    let mut rows = String::new();
+    for name in ["a", "b"] {
+        rows.push_str("  - name: ");
+        rows.push_str(name);
+        rows.push_str(
+            "\n    mode: micro\n    driver: micro\n    image: ./image\n    imageDigest: ",
+        );
+        rows.push_str(&digest);
+        rows.push('\n');
+    }
+    fs::write(&manifest, format!("{HEADER}{rows}")).unwrap();
+    let owner = format!(
+        "p{:x}",
+        Sha256::digest(manifest.as_os_str().as_encoded_bytes())
+    );
+    (owner, digest)
+}
 
 #[test]
 fn reserved_names_fail_before_project_state_creation() {
@@ -119,23 +150,7 @@ fn reserved_names_fail_before_project_state_creation() {
 #[test]
 fn absent_unbound_starting_preflights_before_processing_an_earlier_machine() {
     let f = fixture("s", false);
-    let manifest = f.0.join("veltile.yaml");
-    let mut hash = Sha256::new();
-    hash.update(b"vmicro-image-v1");
-    for (name, bytes) in [("vmlinux", b"kernel".as_slice()), ("rootfs.ext4", b"disk")] {
-        fs::write(f.0.join("image").join(name), bytes).unwrap();
-        hash.update((bytes.len() as u64).to_le_bytes());
-        hash.update(bytes);
-    }
-    let digest = format!("sha256:{:x}", hash.finalize());
-    let rows: String = ["a", "b"].iter().map(|name| {
-        format!("  - name: {name}\n    mode: micro\n    driver: micro\n    image: ./image\n    imageDigest: {digest}\n")
-    }).collect();
-    fs::write(&manifest, format!("{HEADER}{rows}")).unwrap();
-    let owner = format!(
-        "p{:x}",
-        Sha256::digest(manifest.as_os_str().as_encoded_bytes())
-    );
+    let (owner, digest) = seeded_micro_project(&f);
     let prefix = f.0.join("state/p");
     let scope = prefix.join(&owner[..25]);
     for path in [&prefix, &scope] {
@@ -198,6 +213,7 @@ fn absent_unbound_starting_preflights_before_processing_an_earlier_machine() {
 }
 
 #[test]
+#[allow(clippy::too_many_lines, clippy::cognitive_complexity)] // Structural debt (r11-s4d inventory): table-driven per-artifact admission matrix
 fn retained_runtime_artifacts_preflight_every_fresh_machine_without_mutation() {
     use std::os::unix::fs::{MetadataExt as _, symlink};
 
@@ -227,23 +243,7 @@ fn retained_runtime_artifacts_preflight_every_fresh_machine_without_mutation() {
         ("rl", "receipts", false, 1, "", "evidence_unavailable"),
     ] {
         let f = fixture(tag, retired);
-        let manifest = f.0.join("veltile.yaml");
-        let mut hash = Sha256::new();
-        hash.update(b"vmicro-image-v1");
-        for (name, bytes) in [("vmlinux", b"kernel".as_slice()), ("rootfs.ext4", b"disk")] {
-            fs::write(f.0.join("image").join(name), bytes).unwrap();
-            hash.update((bytes.len() as u64).to_le_bytes());
-            hash.update(bytes);
-        }
-        let digest = format!("sha256:{:x}", hash.finalize());
-        let rows: String = ["a", "b"].iter()
-            .map(|name| format!("  - name: {name}\n    mode: micro\n    driver: micro\n    image: ./image\n    imageDigest: {digest}\n"))
-            .collect();
-        fs::write(&manifest, format!("{HEADER}{rows}")).unwrap();
-        let owner = format!(
-            "p{:x}",
-            Sha256::digest(manifest.as_os_str().as_encoded_bytes())
-        );
+        let (owner, _digest) = seeded_micro_project(&f);
         let scope = f.0.join("state/p").join(&owner[..25]);
         let micro = scope.join("micro");
         let artifact = micro.join(artifact);
@@ -335,6 +335,7 @@ fn retained_runtime_artifacts_preflight_every_fresh_machine_without_mutation() {
 }
 
 #[test]
+#[allow(clippy::too_many_lines, clippy::cognitive_complexity)] // Structural debt (r11-s4d inventory): table-driven per-artifact admission matrix
 fn purge_pending_preflights_fresh_and_resume_before_project_effects() {
     use std::os::unix::fs::{MetadataExt as _, symlink};
 
@@ -346,23 +347,7 @@ fn purge_pending_preflights_fresh_and_resume_before_project_effects() {
         ("pu", false, "unrelated", ""),
     ] {
         let f = fixture(tag, false);
-        let manifest = f.0.join("veltile.yaml");
-        let mut hash = Sha256::new();
-        hash.update(b"vmicro-image-v1");
-        for (name, bytes) in [("vmlinux", b"kernel".as_slice()), ("rootfs.ext4", b"disk")] {
-            fs::write(f.0.join("image").join(name), bytes).unwrap();
-            hash.update((bytes.len() as u64).to_le_bytes());
-            hash.update(bytes);
-        }
-        let digest = format!("sha256:{:x}", hash.finalize());
-        let rows: String = ["a", "b"].iter()
-            .map(|name| format!("  - name: {name}\n    mode: micro\n    driver: micro\n    image: ./image\n    imageDigest: {digest}\n"))
-            .collect();
-        fs::write(&manifest, format!("{HEADER}{rows}")).unwrap();
-        let owner = format!(
-            "p{:x}",
-            Sha256::digest(manifest.as_os_str().as_encoded_bytes())
-        );
+        let (owner, digest) = seeded_micro_project(&f);
         let scope = f.0.join("state/p").join(&owner[..25]);
         let micro = scope.join("micro");
         let locks = micro.join("locks");

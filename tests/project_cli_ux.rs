@@ -24,13 +24,6 @@ fn manifest(env: &Env, body: &str) -> String {
 }
 
 fn snapshot(name: &str, output: &Output, root: &std::path::Path) {
-    let code = output.status.code().unwrap_or(-1);
-    let stdout = String::from_utf8_lossy(&output.stdout)
-        .replace('\r', "")
-        .replace(&root.to_string_lossy().to_string(), "<TMP>");
-    let stderr = String::from_utf8_lossy(&output.stderr)
-        .replace('\r', "")
-        .replace(&root.to_string_lossy().to_string(), "<TMP>");
     // What a golden must not depend on: the fixture's file name, the wall
     // clock of an observation, and the content hash of the manifest.
     fn normalize(mut text: String) -> String {
@@ -59,6 +52,13 @@ fn snapshot(name: &str, output: &Output, root: &std::path::Path) {
         out.push_str(rest);
         out
     }
+    let code = output.status.code().unwrap_or(-1);
+    let stdout = String::from_utf8_lossy(&output.stdout)
+        .replace('\r', "")
+        .replace(&root.to_string_lossy().to_string(), "<TMP>");
+    let stderr = String::from_utf8_lossy(&output.stderr)
+        .replace('\r', "")
+        .replace(&root.to_string_lossy().to_string(), "<TMP>");
     let stdout = normalize(stdout);
     let stderr = normalize(stderr);
     let actual = format!("exit: {code}\nstdout:\n{stdout}stderr:\n{stderr}");
@@ -111,6 +111,117 @@ fn run_with_closed_stdout(env: &Env, args: &[&str], vars: &[(&str, &str)]) -> Ou
     cmd.output().expect("vmcrate invocation")
 }
 
+/// The golden cases: each names its snapshot file and the exact argv. The
+/// manifest paths differ per fixture, so they are threaded in.
+#[allow(clippy::too_many_lines)] // Structural debt (r11-s4d inventory): the golden-case argv data table
+fn golden_cases(
+    valid: &str,
+    empty: &str,
+    missing: &str,
+    invalid: &str,
+    violations: &str,
+) -> Vec<(&'static str, Vec<String>)> {
+    let mut cases: Vec<(&str, Vec<String>)> = vec![
+        (
+            "plan-invalid.txt",
+            vec![
+                "project".into(),
+                "plan".into(),
+                "-f".into(),
+                invalid.to_owned(),
+            ],
+        ),
+        (
+            "plan-invalid-json.txt",
+            vec![
+                "project".into(),
+                "plan".into(),
+                "-f".into(),
+                invalid.to_owned(),
+                "-o".into(),
+                "json".into(),
+            ],
+        ),
+        (
+            "status-empty.txt",
+            vec![
+                "project".into(),
+                "status".into(),
+                "-f".into(),
+                empty.to_owned(),
+            ],
+        ),
+        (
+            "status-empty-json.txt",
+            vec![
+                "project".into(),
+                "status".into(),
+                "-f".into(),
+                empty.to_owned(),
+                "-o".into(),
+                "json".into(),
+            ],
+        ),
+        (
+            "status-missing-project.txt",
+            vec![
+                "project".into(),
+                "status".into(),
+                "-f".into(),
+                missing.to_owned(),
+            ],
+        ),
+        (
+            "validate-violations-json.txt",
+            vec![
+                "project".into(),
+                "validate".into(),
+                violations.to_owned(),
+                "-o".into(),
+                "json".into(),
+            ],
+        ),
+        (
+            "logs-missing-machine.txt",
+            vec![
+                "project".into(),
+                "logs".into(),
+                "-f".into(),
+                valid.to_owned(),
+                "ghost".into(),
+            ],
+        ),
+        (
+            "stats-refusal.txt",
+            vec![
+                "project".into(),
+                "stats".into(),
+                "-f".into(),
+                valid.to_owned(),
+                "ghost".into(),
+            ],
+        ),
+    ];
+    if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        for (name, format) in [
+            ("plan-valid.txt", None),
+            ("plan-valid-json.txt", Some("json")),
+        ] {
+            let mut args = vec![
+                "project".into(),
+                "plan".into(),
+                "-f".into(),
+                valid.to_owned(),
+            ];
+            if let Some(format) = format {
+                args.extend(["-o".into(), format.into()]);
+            }
+            cases.push((name, args));
+        }
+    }
+    cases
+}
+
 #[test]
 fn golden_project_cases_and_exit_codes() {
     // Keep tags short: the 25-hex owner hash extends the socket path toward the
@@ -125,94 +236,7 @@ fn golden_project_cases_and_exit_codes() {
         &env,
         "apiVersion: veltile.dev/v1alpha1\nkind: Project\nmachines:\n  - name: terminals\n",
     );
-    let mut cases: Vec<(&str, Vec<String>)> = vec![
-        (
-            "plan-invalid.txt",
-            vec![
-                "project".into(),
-                "plan".into(),
-                "-f".into(),
-                invalid.clone(),
-            ],
-        ),
-        (
-            "plan-invalid-json.txt",
-            vec![
-                "project".into(),
-                "plan".into(),
-                "-f".into(),
-                invalid,
-                "-o".into(),
-                "json".into(),
-            ],
-        ),
-        (
-            "status-empty.txt",
-            vec![
-                "project".into(),
-                "status".into(),
-                "-f".into(),
-                empty.clone(),
-            ],
-        ),
-        (
-            "status-empty-json.txt",
-            vec![
-                "project".into(),
-                "status".into(),
-                "-f".into(),
-                empty,
-                "-o".into(),
-                "json".into(),
-            ],
-        ),
-        (
-            "status-missing-project.txt",
-            vec!["project".into(), "status".into(), "-f".into(), missing],
-        ),
-        (
-            "validate-violations-json.txt",
-            vec![
-                "project".into(),
-                "validate".into(),
-                violations,
-                "-o".into(),
-                "json".into(),
-            ],
-        ),
-        (
-            "logs-missing-machine.txt",
-            vec![
-                "project".into(),
-                "logs".into(),
-                "-f".into(),
-                valid.clone(),
-                "ghost".into(),
-            ],
-        ),
-        (
-            "stats-refusal.txt",
-            vec![
-                "project".into(),
-                "stats".into(),
-                "-f".into(),
-                valid.clone(),
-                "ghost".into(),
-            ],
-        ),
-    ];
-    if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
-        for (name, format) in [
-            ("plan-valid.txt", None),
-            ("plan-valid-json.txt", Some("json")),
-        ] {
-            let mut args = vec!["project".into(), "plan".into(), "-f".into(), valid.clone()];
-            if let Some(format) = format {
-                args.extend(["-o".into(), format.into()]);
-            }
-            cases.push((name, args));
-        }
-    }
+    let cases = golden_cases(&valid, &empty, &missing, &invalid, &violations);
     for (name, args) in cases {
         let argv: Vec<&str> = args.iter().map(String::as_str).collect();
         let output = env.run(&argv, &[("VMCRATE_MICRO_BIN", &micro)]);
@@ -475,7 +499,7 @@ fn explicit_human_plan_shows_ordered_proposed_actions_without_writes() {
 
     let human = plan(&["--output", "human"]);
     assert_success(&human, "explicit human plan");
-    assert!(human.stderr.is_empty());
+    assert_eq!(human.stderr, [] as [u8; 0]);
     assert_eq!(
         String::from_utf8_lossy(&human.stdout),
         "MACHINE\tACTION\nalpha\tcreate\nzeta\tcreate\n"
@@ -508,10 +532,10 @@ fn invalid_explicit_human_plan_does_not_print_actions_or_touch_state() {
     let vars = [("VMCRATE_MICRO_BIN", env.micro_shim.to_str().unwrap())];
     let output = env.run(&["project", "plan", "-f", &path, "-o", "human"], &vars);
     assert!(!output.status.success());
-    assert!(output.stdout.is_empty());
-    assert!(!output.stderr.is_empty());
-    assert!(env.micro_calls_log().is_empty());
-    assert!(env.calls_log().is_empty());
+    assert_eq!(output.stdout, [] as [u8; 0]);
+    assert_ne!(output.stderr, [] as [u8; 0]);
+    assert_eq!(env.micro_calls_log(), "");
+    assert_eq!(env.calls_log(), "");
     assert!(!env.state_dir().join("p").exists());
 }
 

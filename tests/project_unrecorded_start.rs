@@ -24,6 +24,7 @@ use std::fs;
 /// the refused apply to the last refusal.
 #[cfg(all(unix, target_os = "macos", target_arch = "aarch64"))]
 #[test]
+#[allow(clippy::too_many_lines, clippy::cognitive_complexity)] // Structural debt (r11-s4d inventory): one pinned end-to-end refusal sequence
 fn an_unrecorded_start_refuses_every_command_and_changes_nothing() {
     let env = setup("us");
     let bundle = env.tmp.join("image");
@@ -95,11 +96,10 @@ fn an_unrecorded_start_refuses_every_command_and_changes_nothing() {
     );
     let report: serde_json::Value = serde_json::from_slice(&status.stdout).unwrap();
     let machine = &report["machines"][0];
-    assert_eq!(machine["phase"], "starting", "{}", report);
+    assert_eq!(machine["phase"], "starting", "{report}");
     assert_eq!(
         machine["runtime"], "unknown (no runtime record)",
-        "{}",
-        report
+        "{report}"
     );
     assert_eq!(machine["binding"], "unknown:runtime_observation_absent");
     assert_eq!(
