@@ -27,15 +27,19 @@ pub struct Env {
 /// argv is logged into calls.log; the registry lives in files —
 /// `$FAKE/images` (cached OCI references, what `clone` accepts), `$FAKE/names`
 /// (one local VM per line) and `$FAKE/state.<name>` (`running`; absent means
-/// `stopped`). `tart run` is the VM: it blocks until the guest "powers off"
-/// (the agent's power-off command touches `$FAKE/poweroff.<name>`) or the
-/// process is cut, so callers observe a real kernel identity that appears and
-/// disappears. The holder starts `tart run` with a cleared environment, so
-/// the directory is derived from this script's own path. `$FAKE/run-refuses`
-/// makes `run` exit at once (a VM that fails to start); `$FAKE/run-crashes`
-/// is a hung VM whose process dies two seconds in while its agent never
-/// answers; `$FAKE/procfs` is the guest's `/proc` sample the metrics probe
-/// answers.
+/// `stopped`). `tart run` is the VM: the same process keeps serving the run
+/// and blocks until the guest "powers off" (the agent's power-off command
+/// touches `$FAKE/poweroff.<name>`) or the process is cut, so callers observe
+/// a real kernel identity that appears and disappears. The trap is armed
+/// before the registry learns of the run, so a cut can never strand a dead
+/// process behind a `running` state: bash delivers a trapped signal at once
+/// out of `wait`, and a signal before the trap has nothing to strand — the
+/// launch reports a VM that never ran. The holder starts `tart run` with a
+/// cleared environment, so the directory is derived from this script's own
+/// path. `$FAKE/run-refuses` makes `run` exit at once (a VM that fails to
+/// start); `$FAKE/run-crashes` is a hung VM whose process dies two seconds in
+/// while its agent never answers; `$FAKE/procfs` is the guest's `/proc`
+/// sample the metrics probe answers.
 const SHIM: &str = r#"#!/bin/bash
 FAKE="$(cd "$(dirname "$0")" && pwd -P)"
 LOG="$FAKE/calls.log"
@@ -96,8 +100,18 @@ case "$cmd" in
         *) echo "fake tart: run: refusing $a" >&2; exit 1 ;;
       esac
     done
+    # the VM is this same process from here on: the trap is armed before the
+    # registry learns of the run, so a power cut (TERM) always finds a trap —
+    # and out of `wait` bash delivers it at once, whatever the load; a signal
+    # before this point has no state to strand, the VM simply never ran
+    trap 'echo stopped > "$FAKE/state.$name" 2>/dev/null; exit 143' TERM INT HUP
     echo running > "$FAKE/state.$name"
-    exec "$FAKE/tart run/runner" "$name" ;;
+    # a hung VM: the process dies on its own and the registry never learns of it
+    [ -f "$FAKE/run-crashes" ] && { sleep 2; exit 1; }
+    while [ ! -f "$FAKE/poweroff.$name" ]; do sleep 0.05 & wait "$!"; done
+    rm -f "$FAKE/poweroff.$name"
+    echo stopped > "$FAKE/state.$name"
+    exit 0 ;;
   exec)
     [ "${1:-}" = -i ] || { echo "fake tart: exec needs -i <vm>" >&2; exit 2; }; name="$2"; shift 2
     # like real Tart 2.42: everything after the VM name IS the guest argv —
@@ -125,21 +139,6 @@ case "$cmd" in
     rm -f "$FAKE/state.$name"; exit 0 ;;
   *) echo "fake tart: unknown command: $cmd $*" >&2; exit 2 ;;
 esac
-"#;
-
-/// The VM behind `tart run`: lives until the guest powers off or the process
-/// is cut. A cut leaves the VM listed stopped, like a real Tart VM that was
-/// killed — which is what `project stop --force` waits for.
-const RUNNER: &str = r#"#!/bin/bash
-FAKE="$(cd "$(dirname "$0")/.." && pwd -P)"
-name="$1"
-trap 'echo stopped > "$FAKE/state.$name" 2>/dev/null; exit 143' TERM INT HUP
-# a hung VM: the process dies on its own and the registry never learns of it
-if [ -f "$FAKE/run-crashes" ]; then sleep 2; exit 1; fi
-while [ ! -f "$FAKE/poweroff.$name" ]; do sleep 0.05; done
-rm -f "$FAKE/poweroff.$name"
-echo stopped > "$FAKE/state.$name"
-exit 0
 "#;
 
 /// The fake `vmicro`: the micro backend's shim (M1.3), modeling the
@@ -387,16 +386,10 @@ pub fn setup(tag: &str) -> Env {
     fs::create_dir_all(tmp.join("state")).unwrap();
     fs::set_permissions(tmp.join("state"), fs::Permissions::from_mode(0o700)).unwrap();
     let fake = tmp.join("fake");
-    fs::create_dir_all(fake.join("tart run")).unwrap();
+    fs::create_dir_all(&fake).unwrap();
     let shim = fake.join("tart");
     fs::write(&shim, SHIM).unwrap();
-    fs::write(fake.join("tart run/runner"), RUNNER).unwrap();
     fs::set_permissions(&shim, fs::Permissions::from_mode(0o755)).unwrap();
-    fs::set_permissions(
-        fake.join("tart run/runner"),
-        fs::Permissions::from_mode(0o755),
-    )
-    .unwrap();
     // The fake vmicro: the micro adapter's contract shim (M1.3) — the same
     // call-logging protocol, vmicro verb shape (spawn/status/stop with
     // `--name <vm>`, JSON spawn spec on stdin).
@@ -499,14 +492,12 @@ impl Env {
         fs::read_to_string(self.tmp.join("fake/spawn-spec.json")).unwrap_or_default()
     }
 
-    /// Kill the "running" fake VMs of this test.
+    /// Kill the "running" fake VMs of this test: every `tart run` shim
+    /// process hosts its VM inline, so the run argv is the kill pattern.
     pub fn kill_runners(&self) {
         let _ = Command::new("pkill")
             .arg("-f")
-            .arg(format!(
-                "{}/tart run/runner",
-                self.tmp.join("fake").display()
-            ))
+            .arg(format!("{}/fake/tart run", self.tmp.display()))
             .output();
     }
 }
