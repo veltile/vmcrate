@@ -7,7 +7,7 @@ mod common;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 use common::canonical_bundle_digest;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-use common::{assert_fail, setup};
+use common::{Env, assert_fail, setup};
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 use std::fs;
 
@@ -109,7 +109,7 @@ fn exec_allow_requires_status_agent_exec2_capability() {
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 struct Fixture {
-    env: common::Env,
+    env: Env,
     manifest: std::path::PathBuf,
     vars: Vec<(&'static str, String)>,
     owner: String,
@@ -124,6 +124,44 @@ fn fixture(tag: &str, machines: &[&str]) -> Fixture {
     fixture_inner(tag, machines, false)
 }
 
+/// The manifest machine rows: one micro machine per name, with the exec
+/// policy line when the fixture wants the guest exec allowed.
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+fn micro_manifest_rows(names: &[&str], digest: &str, exec: bool) -> String {
+    let mut rows = String::new();
+    for name in names {
+        rows.push_str("  - name: ");
+        rows.push_str(name);
+        rows.push_str(
+            "\n    mode: micro\n    driver: micro\n    image: ./image\n    imageDigest: ",
+        );
+        rows.push_str(digest);
+        rows.push('\n');
+        if exec {
+            rows.push_str("    policy: {exec: {mode: allow}}\n");
+        }
+    }
+    rows
+}
+
+/// Apply the fixture project and stop it again: the healthy baseline the
+/// recovery scenarios start from.
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+fn apply_and_stop(env: &Env, file: &str, vars_ref: &[(&str, &str)]) {
+    let applied = env.run(&["project", "apply", "-f", file], vars_ref);
+    assert!(
+        applied.status.success(),
+        "fixture apply failed: {}",
+        String::from_utf8_lossy(&applied.stderr)
+    );
+    let stopped = env.run(&["project", "stop", "-f", file], vars_ref);
+    assert!(
+        stopped.status.success(),
+        "fixture stop failed: {}",
+        String::from_utf8_lossy(&stopped.stderr)
+    );
+}
+
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 fn fixture_inner(tag: &str, machines: &[&str], exec: bool) -> Fixture {
     use sha2::Digest;
@@ -134,10 +172,7 @@ fn fixture_inner(tag: &str, machines: &[&str], exec: bool) -> Fixture {
     fs::write(bundle.join("rootfs.ext4"), b"rootfs").unwrap();
     let digest = canonical_bundle_digest(&bundle);
     let manifest = env.tmp.join(format!("{tag}.yaml"));
-    let rows = machines
-        .iter()
-        .map(|name| format!("  - name: {name}\n    mode: micro\n    driver: micro\n    image: ./image\n    imageDigest: {digest}\n{}", if exec { "    policy: {exec: {mode: allow}}\n" } else { "" }))
-        .collect::<String>();
+    let rows = micro_manifest_rows(machines, &digest, exec);
     fs::write(
         &manifest,
         format!("apiVersion: veltile.dev/v1alpha1\nkind: Project\nmachines:\n{rows}"),
@@ -159,24 +194,7 @@ fn fixture_inner(tag: &str, machines: &[&str], exec: bool) -> Fixture {
         env.micro_shim.to_string_lossy().into_owned(),
     )];
     let vars_ref = [("VMCRATE_MICRO_BIN", env.micro_shim.to_str().unwrap())];
-    let applied = env.run(
-        &["project", "apply", "-f", manifest.to_str().unwrap()],
-        &vars_ref,
-    );
-    assert!(
-        applied.status.success(),
-        "fixture apply failed: {}",
-        String::from_utf8_lossy(&applied.stderr)
-    );
-    let stopped = env.run(
-        &["project", "stop", "-f", manifest.to_str().unwrap()],
-        &vars_ref,
-    );
-    assert!(
-        stopped.status.success(),
-        "fixture stop failed: {}",
-        String::from_utf8_lossy(&stopped.stderr)
-    );
+    apply_and_stop(&env, manifest.to_str().unwrap(), &vars_ref);
     let first = machines[0];
     let slot = project_dir.join("micro").join(first);
     let conf = slot.join("instance.conf");
@@ -312,6 +330,7 @@ fn resume_foreign_binding_refuses_without_mutation() {
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 #[test]
+#[allow(clippy::too_many_lines)] // Structural debt (r11-s4d inventory): interrupted-start and recovery asserted in one sequence
 fn interrupted_start_requires_terminal_proof_before_resume() {
     let f = fixture("r5", &["w"]);
     set_phase(&f, "w", "starting");
@@ -799,6 +818,7 @@ fn starting_running_recovery_rechecks_exec_and_records_disk_id_before_ready() {
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 #[test]
+#[allow(clippy::too_many_lines)] // Structural debt (r11-s4d inventory): two destroy scenarios sharing the byte-snapshot invariants
 fn destroy_refuses_missing_slot_and_stops_on_mid_destroy_binding_change() {
     let f = fixture("r9", &["w"]);
     set_phase(&f, "w", "destroying");
@@ -891,6 +911,7 @@ fn destroy_refuses_missing_slot_and_stops_on_mid_destroy_binding_change() {
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 #[test]
+#[allow(clippy::too_many_lines)] // Structural debt (r11-s4d inventory): purge-refusal and split-destroy scenarios in one sequence
 fn purge_refusal_preserves_provider_files_and_partial_destroy_reports_split() {
     let f = fixture("r13", &["w"]);
     set_phase(&f, "w", "destroying");
@@ -1083,6 +1104,7 @@ print(json.dumps(dict(schema_version=2, name=spec["name"], state="process_unknow
 /// without any provider exec.
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 #[test]
+#[allow(clippy::too_many_lines, clippy::cognitive_complexity)] // Structural debt (r11-s4d inventory): one legacy-record refusal sequence asserted per command surface
 fn status_record_without_attempt_id_is_refused_never_accepted() {
     let f = fixture("r25legacy", &["w"]);
     set_phase(&f, "w", "ready");
@@ -1358,8 +1380,7 @@ fn out_str_of(output: &std::process::Output) -> String {
         output
             .status
             .code()
-            .map(|code| code.to_string())
-            .unwrap_or_else(|| "signal".into()),
+            .map_or_else(|| "signal".into(), |code| code.to_string()),
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     )
