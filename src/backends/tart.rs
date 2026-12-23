@@ -406,6 +406,8 @@ pub(crate) fn process_identity(pid: u32) -> Option<ProcessIdentity> {
     let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
     let size = i32::try_from(size_of::<libc::proc_bsdinfo>()).ok()?;
     // SAFETY: the buffer is a zeroed `proc_bsdinfo` of the declared size.
+    // libproc takes the pid as `pid_t` (i32); kernel pids always fit.
+    #[allow(clippy::cast_possible_wrap)]
     let written = unsafe {
         libc::proc_pidinfo(
             pid as i32,
@@ -803,7 +805,9 @@ pub(crate) fn power_cut(identity: ProcessIdentity) -> Result<()> {
         return Ok(());
     }
     // SAFETY: the signal goes to the one PID whose kernel identity was just
-    // verified; `kill` has no other effect.
+    // verified; `kill` has no other effect. `kill` takes the pid as `pid_t`
+    // (i32); kernel pids always fit.
+    #[allow(clippy::cast_possible_wrap)]
     if unsafe { libc::kill(identity.pid as i32, libc::SIGTERM) } != 0 {
         return Err(std::io::Error::last_os_error()).context("cannot signal the Tart process");
     }

@@ -425,7 +425,10 @@ fn read_bounded_output(path: &Path, operation: &str) -> Result<Vec<u8>> {
     if size > BOUNDED_OUTPUT_LIMIT {
         bail!("{operation} output exceeded the {BOUNDED_OUTPUT_LIMIT}-byte limit");
     }
-    let mut bytes = Vec::with_capacity(size as usize);
+    let mut bytes = Vec::with_capacity(
+        usize::try_from(size)
+            .map_err(|_| anyhow::anyhow!("cannot read {operation} output: size out of range"))?,
+    );
     fs::File::open(path)
         .and_then(|file| file.take(BOUNDED_OUTPUT_LIMIT + 1).read_to_end(&mut bytes))
         .map_err(|error| anyhow::anyhow!("cannot read {operation} output: {error}"))?;

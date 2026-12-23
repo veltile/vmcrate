@@ -188,6 +188,9 @@ pub fn guest_cpu_rate(
     if total == 0 || busy > total {
         return CpuRate::Unknown;
     }
+    // The guard above caps busy <= total, so the ratio is at most 1000 and
+    // the u16 cast cannot truncate.
+    #[allow(clippy::cast_possible_truncation)]
     CpuRate::PercentTenths((u128::from(busy) * 1000 / u128::from(total)) as u16)
 }
 

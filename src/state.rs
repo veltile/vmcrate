@@ -88,6 +88,9 @@ fn open_vm_metadata(path: &std::path::Path) -> Result<Option<MetadataRecord>> {
         "metadata record must be a bounded regular file with one link: {}",
         path.display()
     );
+    // The tuple is a change fingerprint compared for equality only; the
+    // sign-losing i64 -> u64 casts stay injective, which is all it needs.
+    #[allow(clippy::cast_sign_loss)]
     let signature = |metadata: &fs::Metadata| {
         [
             metadata.dev(),

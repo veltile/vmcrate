@@ -818,10 +818,12 @@ fn drain_stderr(
                 }
             }
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                let timeout = remaining
-                    .map(|left| left.as_millis().min(STDERR_DRAIN_POLL.as_millis()) as i32)
-                    .unwrap_or(STDERR_DRAIN_POLL.as_millis() as i32)
-                    .max(1);
+                let timeout = remaining.map_or(STDERR_DRAIN_POLL.as_millis(), |left| {
+                    left.as_millis().min(STDERR_DRAIN_POLL.as_millis())
+                });
+                // The poll timeout is capped by STDERR_DRAIN_POLL above, so
+                // the i32 conversion cannot truncate on any real clock.
+                let timeout = i32::try_from(timeout).unwrap_or(i32::MAX).max(1);
                 let mut polled = libc::pollfd {
                     fd: stderr.as_raw_fd(),
                     events: libc::POLLIN,

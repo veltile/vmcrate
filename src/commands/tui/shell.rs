@@ -1047,6 +1047,8 @@ fn draw_lines(lines: Vec<(usize, String)>) -> Result<()> {
     let mut out = stdout().lock();
     queue!(out, Hide, MoveTo(0, 0), Clear(ClearType::All))?;
     for (row, text) in lines {
+        // Row indexes come from the terminal grid, whose height is a u16.
+        #[allow(clippy::cast_possible_truncation)]
         queue!(out, MoveTo(0, row as u16))?;
         write!(out, "{text}")?;
     }

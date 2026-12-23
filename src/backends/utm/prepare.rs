@@ -43,17 +43,25 @@ fn app_process(deadline: Instant) -> Result<AppIdentity> {
     let pid = id.context("open exactly one reviewed UTM installation before prepare")?;
     let mut exe = [0u8; 4096];
     // SAFETY: the buffer is valid for the length provided to libproc.
+    // The length is a fixed [u8; 4096], so the u32 cast cannot truncate.
+    #[allow(clippy::cast_possible_truncation)]
     let written = unsafe { libc::proc_pidpath(pid, exe.as_mut_ptr().cast(), exe.len() as u32) };
     if written <= 0 || CStr::from_bytes_until_nul(&exe)?.to_bytes() != APP_BIN.as_bytes() {
         bail!("running UTM process is not from the reviewed application path");
     }
     let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+    // libproc declares the buffer length as i32 and the struct size is a
+    // compile-time constant, so this cast cannot truncate or wrap.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
     let size = size_of::<libc::proc_bsdinfo>() as i32;
     // SAFETY: a valid zeroed proc_bsdinfo is paired with its exact length.
     let length =
         unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDTBSDINFO, 0, (&raw mut info).cast(), size) };
+    // `pid` passed the `> 1` filter above; pbi_pid comes back as u32, so
+    // compare in that domain instead of casting the pid with a sign risk.
+    let pid_recorded = u32::try_from(pid).is_ok_and(|recorded| info.pbi_pid == recorded);
     if length != size
-        || info.pbi_pid != pid as u32
+        || !pid_recorded
         || info.pbi_uid != unsafe { libc::geteuid() }
         || info.pbi_status == libc::SZOMB
     {
