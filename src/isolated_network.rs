@@ -58,8 +58,8 @@ impl IsolatedVm {
     /// hosts fail closed instead of launching an unisolated VM (house
     /// pattern of `fsx::windows` / `backends::BackendKind::select`).
     #[cfg(unix)]
-    pub(crate) fn launch(config: IsolatedNetworkConfig) -> Result<Self> {
-        validate_config(&config)?;
+    pub(crate) fn launch(config: &IsolatedNetworkConfig) -> Result<Self> {
+        validate_config(config)?;
         let (host_fd, peer_fd) =
             datagram_pair().context("isolated launch stage: create Unix datagram socketpair")?;
         let actual_fd = peer_fd.as_raw_fd();
@@ -123,7 +123,7 @@ impl IsolatedVm {
     /// Fail closed: the isolated network attachment depends on Unix datagram
     /// socketpairs and exec-time descriptor control.
     #[cfg(not(unix))]
-    pub fn launch(_config: IsolatedNetworkConfig) -> Result<Self> {
+    pub fn launch(_config: &IsolatedNetworkConfig) -> Result<Self> {
         bail!(
             "isolated Tart network launches require Unix datagram socketpairs and \
              --net-fd descriptor passing; Windows hosts are not supported yet"
@@ -218,8 +218,8 @@ pub(crate) struct HolderConfig {
 /// publication is retracted once the child is gone.
 #[cfg(unix)]
 #[allow(clippy::redundant_pub_crate)]
-pub(crate) fn serve_holder(config: HolderConfig) -> Result<i32> {
-    let mut vm = IsolatedVm::launch(IsolatedNetworkConfig {
+pub(crate) fn serve_holder(config: &HolderConfig) -> Result<i32> {
+    let mut vm = IsolatedVm::launch(&IsolatedNetworkConfig {
         tart_bin: config.tart_bin.clone(),
         vm_name: config.vm_name.clone(),
         log_path: config.log_path.clone(),
@@ -233,6 +233,10 @@ pub(crate) fn serve_holder(config: HolderConfig) -> Result<i32> {
         bail!("Tart child exited before its identity could be published ({status})");
     };
     publish_identity(&config.runtime_path, &identity)?;
+    // 366 days: the holder observation window. `Duration::from_days` is
+    // still an unstable library feature on the pinned toolchain, so the
+    // seconds form stays.
+    #[allow(clippy::duration_suboptimal_units)]
     let status = vm
         .wait_exit_until(std::time::Instant::now() + Duration::from_secs(86_400 * 366))?
         .context("Tart child outlived the holder observation window")?;
@@ -515,6 +519,9 @@ fn clear_cloexec(fd: libc::c_int) -> io::Result<()> {
 }
 
 #[cfg(unix)]
+// Taking ownership is the contract: the drainer thread reads the descriptor
+// dry and then closes it by dropping it.
+#[allow(clippy::needless_pass_by_value)]
 fn drain_and_drop(fd: OwnedFd) {
     let raw = fd.as_raw_fd();
     let flags = unsafe { libc::fcntl(raw, libc::F_GETFL) };

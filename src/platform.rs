@@ -162,8 +162,7 @@ pub const fn system_zones(host: HostOs) -> SystemZones {
 pub fn home_dir() -> PathBuf {
     std::env::var_os("HOME")
         .or_else(|| std::env::var_os("USERPROFILE"))
-        .map(PathBuf::from)
-        .unwrap_or_default()
+        .map_or_else(PathBuf::default, PathBuf::from)
 }
 
 /// The `ps` argument style per host OS: BSD (macOS) vs procps (Linux).

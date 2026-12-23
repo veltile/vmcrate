@@ -150,7 +150,7 @@ pub fn run_net_holder(config: &Path) -> Result<i32> {
         .with_context(|| format!("cannot read the holder configuration {}", config.display()))?;
     let config = serde_json::from_str(&text)
         .map_err(|error| anyhow::anyhow!("holder configuration is not readable: {error}"))?;
-    crate::isolated_network::serve_holder(config)
+    crate::isolated_network::serve_holder(&config)
 }
 
 /// Dispatch a native project command.

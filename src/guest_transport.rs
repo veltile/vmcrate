@@ -615,6 +615,10 @@ impl GuestExecStream {
             let mut excess = [0u8; 1];
             loop {
                 self.check_live(deadline)?;
+                // The retry-by-continue is the contract for Interrupted; the
+                // empty block clippy suggests instead trips the nesting
+                // budget on this already-deep protocol loop.
+                #[allow(clippy::needless_continue)]
                 match self.stdout.read(&mut excess) {
                     Ok(0) => return Ok(0),
                     Ok(_) => return Err(GuestStreamError::QuotaExceeded),
@@ -638,7 +642,7 @@ impl GuestExecStream {
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
                     self.wait_stdout_readable(deadline)?;
                 }
-                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
                 Err(error) => return Err(GuestStreamError::Io(error)),
             }
         }
@@ -676,13 +680,15 @@ impl GuestExecStream {
         }
         let status = loop {
             self.check_live(deadline)?;
-            if let Some(status) = self
+            // The lock guard is a statement temporary, so it is released
+            // before the loop body continues instead of spanning the branch.
+            let attempted = self
                 .child
                 .lock()
                 .map_err(|_| GuestStreamError::Io(io::Error::other("guest child lock poisoned")))?
                 .try_wait()
-                .map_err(GuestStreamError::Io)?
-            {
+                .map_err(GuestStreamError::Io)?;
+            if let Some(status) = attempted {
                 break status;
             }
             std::thread::sleep(Duration::from_millis(10));
@@ -717,6 +723,7 @@ impl GuestExecStream {
                 .wait()
                 .context("cannot reap owned Tart guest command")?,
         );
+        drop(child);
         self.stdin.take();
         Ok(())
     }
@@ -909,7 +916,7 @@ fn write_deadline(
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
                 poll_writable(fd, deadline, cancellation)?;
             }
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
             Err(e) => return Err(GuestStreamError::Io(e)),
         }
     }

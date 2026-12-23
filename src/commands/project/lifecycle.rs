@@ -201,7 +201,7 @@ impl crate::application::project::ProjectQueries for ProjectScope {
         crate::application::project::ProjectReport,
         crate::application::project::Diagnostic,
     > {
-        use crate::application::project::*;
+        use crate::application::project::{Diagnostic, Freshness, MachineKey, ProjectReport};
         if scope_key.0 != self.manifest {
             return Err(Diagnostic {
                 code: "scope_disagreement",
@@ -222,7 +222,7 @@ impl crate::application::project::ProjectQueries for ProjectScope {
         for (name, run) in state.machines {
             let key = MachineKey {
                 scope: scope_key.clone(),
-                machine: name.clone(),
+                machine: name,
             };
             let observation = self.observe_run_until(scope_key, &key, &run, budget);
             machines.push(project_machine_report(
@@ -251,7 +251,7 @@ impl crate::application::project::ProjectQueries for ProjectScope {
         crate::application::project::GuestSampleReport,
         crate::application::project::Diagnostic,
     > {
-        use crate::application::project::*;
+        use crate::application::project::{Binding, Diagnostic, GuestSampleReport};
         Ok(GuestSampleReport { run: exact_run.clone(), binding: Binding::Unknown("binding_unconfirmed".into()),
             diagnostics: vec![Diagnostic { code: "binding_unconfirmed", message: "legacy observation does not prove the current attempt; guest query was not issued".into() }] })
     }
@@ -500,10 +500,12 @@ fn check_name(name: &str) -> Result<()> {
 fn generation() -> Result<String> {
     let mut bytes = [0u8; 16];
     fs::File::open("/dev/urandom")?.read_exact(&mut bytes)?;
-    Ok(bytes
-        .into_iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect())
+    let mut hex = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        use std::fmt::Write as _;
+        write!(hex, "{byte:02x}").context("cannot format a project generation byte")?;
+    }
+    Ok(hex)
 }
 
 fn attempt_id() -> Result<String> {
@@ -1464,7 +1466,7 @@ impl ProjectApplyPreview {
 
 pub(in crate::commands) fn project_apply_confirm(
     parent: &Ctx,
-    approval: ProjectApplyPreview,
+    approval: &ProjectApplyPreview,
 ) -> ProjectApplyOutcome {
     let mut rows = Vec::new();
     let result = (|| {
@@ -1619,7 +1621,7 @@ mod fenced_apply_tests {
         let mut changed = fs::read(&manifest).unwrap();
         changed.extend_from_slice(b"# approved bytes have changed\n");
         fs::write(&manifest, changed).unwrap();
-        let result = project_apply_confirm(&ctx, approved);
+        let result = project_apply_confirm(&ctx, &approved);
         assert!(result.rows.is_empty());
         assert!(
             result
@@ -1644,7 +1646,7 @@ mod fenced_apply_tests {
         changed.push(b'\n');
         fs::write(&registry, &changed).unwrap();
         assert!(scope.read().unwrap().machines.is_empty());
-        let result = project_apply_confirm(&ctx, approved);
+        let result = project_apply_confirm(&ctx, &approved);
         assert!(result.rows.is_empty());
         assert!(
             result
@@ -1732,7 +1734,7 @@ mod fenced_apply_tests {
                 action: "unchanged"
             }]
         );
-        let outcome = project_apply_confirm(&ctx, preview);
+        let outcome = project_apply_confirm(&ctx, &preview);
         assert_eq!(outcome.result.unwrap(), 0);
         assert_eq!(outcome.rows[0].action, "unchanged");
         assert_eq!(fs::read(registry).unwrap(), before);
@@ -1762,7 +1764,7 @@ mod fenced_apply_tests {
             &format!("ATTEMPT_ID={}\n", "c".repeat(32)),
         );
         fs::write(record, changed).unwrap();
-        let outcome = project_apply_confirm(&ctx, preview);
+        let outcome = project_apply_confirm(&ctx, &preview);
         assert!(outcome.rows.is_empty());
         assert!(
             outcome
@@ -2094,7 +2096,7 @@ fn apply_micro_one(
         scope.save(current)?;
         return Ok(action.label());
     }
-    if let Action::Create = action {
+    if action == Action::Create {
         // Never turn a fresh create into adoption if the slot changed after
         // planning. Only the CLI's explicitly reconciled Start path may
         // continue its own already-prepared create.
@@ -2332,24 +2334,24 @@ pub(in crate::commands) fn project_stop_preview(
 
 pub(in crate::commands) fn project_stop_confirm(
     parent: &Ctx,
-    preview: ProjectStopPreview,
+    preview: &ProjectStopPreview,
 ) -> ProjectStopOutcome {
     let mut output = StopOutput::Captured(Vec::new());
-    let result = confirm_stop(parent, preview.proof, &mut output);
+    let result = confirm_stop(parent, &preview.proof, &mut output);
     let StopOutput::Captured(rows) = output else {
         unreachable!("TUI uses a captured reporter")
     };
     ProjectStopOutcome { rows, result }
 }
 
-fn confirm_stop(parent: &Ctx, proof: StopProof, output: &mut StopOutput) -> Result<i32> {
+fn confirm_stop(parent: &Ctx, proof: &StopProof, output: &mut StopOutput) -> Result<i32> {
     let scope = ProjectScope::open(parent, &proof.scope.0)?;
     if scope.manifest != proof.scope.0 || scope.ctx.state.dir != proof.state_dir {
         return Err(stale_stop_preview());
     }
     let _guard = scope.lock()?;
     let mut current = scope.read()?;
-    verify_stop_snapshot(&scope, &current, &proof)?;
+    verify_stop_snapshot(&scope, &current, proof)?;
     let targets = stop_targets(&scope, &current, true)?;
     if targets != proof.targets || manifest_fingerprint(&scope)? != proof.manifest_fingerprint {
         return Err(stale_stop_preview());
@@ -2891,7 +2893,7 @@ pub(in crate::commands) fn project_destroy_preview(
         ));
     }
     Ok(ProjectDestroyPreview {
-        scope: ProjectScopeKey(scope.manifest.clone()),
+        scope: ProjectScopeKey(scope.manifest),
         targets: proof
             .revisions
             .iter()
@@ -2903,7 +2905,7 @@ pub(in crate::commands) fn project_destroy_preview(
 
 pub(in crate::commands) fn project_destroy_confirm(
     parent: &Ctx,
-    preview: ProjectDestroyPreview,
+    preview: &ProjectDestroyPreview,
 ) -> ProjectDestroyOutcome {
     let mut rows = Vec::new();
     let result = (|| {
@@ -3084,7 +3086,9 @@ fn project_name(scope: &ProjectScope) -> Result<&str> {
 /// checked; no provider is contacted and no runtime state is promised.
 /// `apply` repeats the admission under the project lock before the first
 /// effect.
-fn plan_command(plan: ProjectPlan, output: Option<ProjectOutput>) -> Result<i32> {
+// CLI console contract: this function writes the pinned stderr protocol line.
+#[allow(clippy::print_stderr)]
+fn plan_command(plan: &ProjectPlan, output: Option<ProjectOutput>) -> Result<i32> {
     let rows = || {
         plan.rows
             .iter()
@@ -3258,7 +3262,10 @@ fn exec_admitted(
         && (expected.machine.scope.0 != scope.manifest
             || expected.machine.machine != machine
             || !current.machines.get(machine).is_some_and(|run| {
-                run.generation == expected.generation && run.attempt_id == expected.attempt
+                // `attempt` is the target's recorded receipt; the machine
+                // record field is `attempt_id`. The names genuinely differ.
+                let attempt_matches = run.attempt_id == expected.attempt;
+                run.generation == expected.generation && attempt_matches
             }))
     {
         return Err(invalid(
@@ -3618,7 +3625,7 @@ fn is_not_found(error: &anyhow::Error) -> bool {
 
 pub(super) fn run(parent: &Ctx, action: ProjectAction) -> Result<i32> {
     if let ProjectAction::Plan { file, output } = action {
-        return plan_command(project_plan(parent, Path::new(&file))?, output);
+        return plan_command(&project_plan(parent, Path::new(&file))?, output);
     }
     let file = match &action {
         ProjectAction::Prepare { file, .. }
@@ -4385,7 +4392,7 @@ mod manifest_snapshot_tests {
         let check = |proof, expected_registry: &[u8]| {
             let outcome = project_stop_confirm(
                 &parent,
-                ProjectStopPreview {
+                &ProjectStopPreview {
                     scope: key.clone(),
                     targets: vec!["dev".into()],
                     proof,

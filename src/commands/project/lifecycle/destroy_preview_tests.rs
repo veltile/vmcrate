@@ -50,7 +50,7 @@ fn stale_manifest_never_saves_or_calls_a_provider() {
     let registry = fixture.scope.ctx.state.dir.join("project.json");
     let before = fs::read(&registry).unwrap();
     fs::write(&fixture.manifest, format!("{}# edit\n", manifest_bytes())).unwrap();
-    let result = project_destroy_confirm(&fixture.parent, preview);
+    let result = project_destroy_confirm(&fixture.parent, &preview);
     assert!(result.result.unwrap_err().to_string().contains("stale"));
     assert!(result.rows.is_empty());
     assert!(!fixture.purges.exists());
@@ -176,7 +176,7 @@ fn second_target_disk_replacement_fences_first_target_before_mutation() {
     let replacement = fixture.disk.with_extension("replacement");
     fs::write(&replacement, b"disk").unwrap();
     fs::rename(replacement, &fixture.disk).unwrap();
-    let result = project_destroy_confirm(&fixture.parent, preview);
+    let result = project_destroy_confirm(&fixture.parent, &preview);
     assert!(result.result.unwrap_err().to_string().contains("stale"));
     assert!(result.rows.is_empty());
     assert!(!fixture.purges.exists());
@@ -187,7 +187,7 @@ fn second_target_disk_replacement_fences_first_target_before_mutation() {
 fn purge_failure_with_valid_preview_stops_before_next_target() {
     let fixture = populated_fixture();
     let preview = project_destroy_preview(&fixture.parent, &fixture.manifest).unwrap();
-    let result = project_destroy_confirm(&fixture.parent, preview);
+    let result = project_destroy_confirm(&fixture.parent, &preview);
     assert!(
         result
             .result
@@ -224,7 +224,7 @@ fn linux_preview_accepts_provider_workspace_link_and_fences_link_changes() {
     let preview = project_destroy_preview(&fixture.parent, &fixture.manifest).unwrap();
     assert_eq!(preview.targets, ["worker", "worker-two"]);
     fs::remove_file(jail_disk).unwrap();
-    let result = project_destroy_confirm(&fixture.parent, preview);
+    let result = project_destroy_confirm(&fixture.parent, &preview);
     assert!(result.result.unwrap_err().to_string().contains("stale"));
     assert!(!fixture.purges.exists());
 }

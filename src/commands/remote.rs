@@ -47,7 +47,7 @@ impl Deadline {
     }
 
     /// The typed failure for a budget spent before the guest status is known.
-    fn exhausted(&self, name: &str) -> anyhow::Error {
+    fn exhausted(name: &str) -> anyhow::Error {
         error(
             Failure::Uncertain,
             format!(
@@ -80,7 +80,7 @@ pub(crate) fn exec_project_named(
     let cfg = ctx.config_for_vm(name)?;
     let probe_budget = match deadline.remaining() {
         Some(left) => left.min(api_query_timeout()?),
-        None => return Err(deadline.exhausted(name)),
+        None => return Err(Deadline::exhausted(name)),
     };
     if api::vm_state_checked_timeout(&cfg, name, probe_budget)?.as_deref() != Some("running") {
         return Err(error(
@@ -108,7 +108,7 @@ pub(crate) fn exec_project_named(
     // readiness probe; the host budget remains the safety net.
     let left = deadline
         .remaining()
-        .ok_or_else(|| deadline.exhausted(name))?;
+        .ok_or_else(|| Deadline::exhausted(name))?;
     cmd.args([
         "exec",
         "--name",
@@ -192,7 +192,7 @@ fn wait_bounded(child: &mut Child, deadline: &Deadline, name: &str) -> Result<Ex
         let Some(left) = deadline.remaining() else {
             let _ = child.kill();
             reap(child);
-            return Err(deadline.exhausted(name));
+            return Err(Deadline::exhausted(name));
         };
         thread::sleep(left.min(Duration::from_millis(50)));
     }

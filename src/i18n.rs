@@ -75,8 +75,7 @@ pub fn t(key: &str) -> String {
 pub fn t_params(key: &str, params: &[(&str, &str)]) -> String {
     let raw = lookup(current(), key)
         .or_else(|| lookup(Locale::En, key))
-        .map(str::to_string)
-        .unwrap_or_else(|| format!("<missing translation: {key}>"));
+        .map_or_else(|| format!("<missing translation: {key}>"), str::to_string);
     substitute(&raw, params)
 }
 
