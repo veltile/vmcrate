@@ -1592,7 +1592,7 @@ mod fenced_apply_tests {
             .canonicalize()
             .unwrap_or_else(|_| scratch.path().canonicalize().unwrap().join("state"));
         fs::DirBuilder::new().mode(0o700).create(&base).unwrap();
-        let mut local = ctx.cfg.clone();
+        let mut local = ctx.cfg;
         local.state_dir = base.clone();
         let ctx = Ctx {
             state: State::new(base.clone()),
@@ -1632,7 +1632,7 @@ mod fenced_apply_tests {
         changed.extend_from_slice(b"# approved bytes have changed\n");
         fs::write(&manifest, changed).unwrap();
         let result = project_apply_confirm(&ctx, &approved);
-        assert!(result.rows.is_empty());
+        assert_eq!(result.rows, [] as [ProjectApplyRow; 0]);
         assert!(
             result
                 .result
@@ -1657,7 +1657,7 @@ mod fenced_apply_tests {
         fs::write(&registry, &changed).unwrap();
         assert!(scope.read().unwrap().machines.is_empty());
         let result = project_apply_confirm(&ctx, &approved);
-        assert!(result.rows.is_empty());
+        assert_eq!(result.rows, [] as [ProjectApplyRow; 0]);
         assert!(
             result
                 .result
@@ -1775,7 +1775,7 @@ mod fenced_apply_tests {
         );
         fs::write(record, changed).unwrap();
         let outcome = project_apply_confirm(&ctx, &preview);
-        assert!(outcome.rows.is_empty());
+        assert_eq!(outcome.rows, [] as [ProjectApplyRow; 0]);
         assert!(
             outcome
                 .result
@@ -4242,6 +4242,7 @@ mod readiness_deadline_tests {
     }
 
     #[test]
+    #[allow(clippy::panic)] // fixture helper: a sampled success timestamp is the test failure
     fn missing_or_invalid_created_disk_does_not_record_ready_or_change_starting() {
         let fixture = crate::testutil::TempDir::new(&std::env::temp_dir(), "project-create-proof");
         let disk_path = fixture.join("disk.json");
@@ -4406,7 +4407,7 @@ mod manifest_snapshot_tests {
         let mut parent = parent_ctx(&fixture);
         parent.cfg.micro_bin = "/no-provider-should-be-invoked".into();
         let scope = scope_for(&parent, &manifest);
-        let _guard = scope.lock().unwrap();
+        let guard = scope.lock().unwrap();
         let mut state = scope.read().unwrap();
         let machine = serde_json::from_value(serde_json::json!({
             "desired": {"image": "test", "digest": "test", "cpu": 1, "memory": 512, "exec": false},
@@ -4428,7 +4429,7 @@ mod manifest_snapshot_tests {
         };
         let registry = scope.ctx.state.dir.join("project.json");
         let saved = fs::read(&registry).unwrap();
-        drop(_guard);
+        drop(guard);
         let check = |proof, expected_registry: &[u8]| {
             let outcome = project_stop_confirm(
                 &parent,
@@ -4441,7 +4442,7 @@ mod manifest_snapshot_tests {
             let error = outcome.result.unwrap_err();
             assert_eq!(exit_code(&error), Failure::Invalid.code());
             assert!(error.to_string().contains("open a new preview"));
-            assert!(outcome.rows.is_empty());
+            assert_eq!(outcome.rows, [] as [String; 0]);
             assert_eq!(fs::read(&registry).unwrap(), expected_registry);
         };
         let preview = make_proof();

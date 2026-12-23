@@ -24,8 +24,11 @@ static REGISTRY: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 /// writers; both were removed with the rc surface. Keeping the fn gated
 /// avoids a dead-code writer in the shipped binary while unit tests (here
 /// and in `logging`) can still exercise the filter end to end.
+// The same strict-lint ping-pong as the `fsx` seam records it: `pub` trips
+// `unreachable_pub`, private breaks the sibling callers; allowed per site.
 #[cfg(test)]
-pub fn register(value: &str) {
+#[allow(clippy::redundant_pub_crate)]
+pub(crate) fn register(value: &str) {
     if value.is_empty() {
         return;
     }

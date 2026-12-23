@@ -625,6 +625,7 @@ mod tests {
     use super::*;
 
     #[test]
+    #[allow(clippy::panic)] // fixture helper: an admitted denied directory is the test failure
     fn documents_denial_is_explicit_and_never_falls_back_to_path_metadata() {
         let path = PathBuf::from("/never-open-this-documents-path");
         let calls = std::cell::Cell::new(0);

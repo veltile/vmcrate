@@ -552,6 +552,7 @@ mod tests {
     /// unknown-backend error. Every conf/flag parse site routes through
     /// `removed_backend_error` before its unknown-backend fallback.
     #[test]
+    #[allow(clippy::panic)] // fixture helper: a missing removal mapping is the test failure
     fn removed_backend_names_fail_closed_at_parse_with_the_vmicro_pointer() {
         for name in ["openvmm", "microvm", "micro-vm", "microsandbox"] {
             // the variants are gone: none of the removed spellings parses

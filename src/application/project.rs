@@ -258,14 +258,14 @@ mod tests {
             _budget: ProbeBudget,
         ) -> Result<Option<RuntimeObservation>, Diagnostic> {
             self.calls.fetch_add(1, Ordering::SeqCst);
-            match self
+            let observed = self
                 .results
                 .lock()
                 .unwrap()
                 .get(&run.machine)
                 .cloned()
-                .unwrap_or(ObservationResult::Absent)
-            {
+                .unwrap_or(ObservationResult::Absent);
+            match observed {
                 ObservationResult::Present(state) => Ok(Some(RuntimeObservation {
                     state: state.into(),
                     attempt_id: None,
@@ -310,6 +310,9 @@ mod tests {
     }
 
     impl ProjectQueries for FixtureQueries {
+        // Structural debt (r11-s5 inventory): fixture report sequence whose assertion order stays untouched; a behavior-preserving split needs its own reviewed brief.
+        #[allow(clippy::too_many_lines)]
+        #[allow(clippy::excessive_nesting)]
         fn project_report(
             &self,
             scope: &ProjectScopeKey,

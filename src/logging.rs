@@ -202,7 +202,7 @@ mod windows {
         fn every_seam_operation_fails_closed_with_unsupported() {
             let probe = std::env::temp_dir();
             let results = [
-                create_dir_all(&probe, 0o700).map(|_| ()),
+                create_dir_all(&probe, 0o700),
                 open_append(&probe.join("vmcrate-log-probe"), 0o600).map(|_| ()),
                 open_append_nofollow(&probe.join("vmcrate-log-probe"), 0o600).map(|_| ()),
                 file_mode(&probe).map(|_| ()),
@@ -660,6 +660,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::naive_bytecount)] // the bytecount crate is deliberately not a dependency; one fixture line is counted
     fn event_line_is_json_and_redacted() {
         crate::secrets::register("event-fixture-secret");
         let line = render_event_line(

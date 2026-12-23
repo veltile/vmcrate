@@ -350,38 +350,41 @@ mod tests {
     }
 
     #[test]
+    // Structural debt (r11-s5 inventory): long socket-fixture sequence whose assertion order stays untouched; a behavior-preserving split needs its own reviewed brief.
+    #[allow(clippy::too_many_lines)]
     fn selected_datagram_fd_stays_connected_across_exec() {
         let (host, peer) = datagram_pair().unwrap();
         let peer_fd = peer.as_raw_fd();
         let mut actual_type = 0;
-        let mut type_len = size_of::<libc::c_int>() as libc::socklen_t;
+        let mut type_len = libc::socklen_t::try_from(size_of::<libc::c_int>()).unwrap();
         assert_eq!(
             unsafe {
                 libc::getsockopt(
                     peer_fd,
                     libc::SOL_SOCKET,
                     libc::SO_TYPE,
-                    (&mut actual_type as *mut libc::c_int).cast(),
-                    &mut type_len,
+                    (&raw mut actual_type).cast(),
+                    &raw mut type_len,
                 )
             },
             0
         );
         assert_eq!(actual_type, libc::SOCK_DGRAM);
         let mut peer_address: libc::sockaddr_storage = unsafe { std::mem::zeroed() };
-        let mut peer_address_len = size_of::<libc::sockaddr_storage>() as libc::socklen_t;
+        let mut peer_address_len =
+            libc::socklen_t::try_from(size_of::<libc::sockaddr_storage>()).unwrap();
         assert_eq!(
             unsafe {
                 libc::getpeername(
                     peer_fd,
-                    (&mut peer_address as *mut libc::sockaddr_storage).cast(),
-                    &mut peer_address_len,
+                    (&raw mut peer_address).cast(),
+                    &raw mut peer_address_len,
                 )
             },
             0,
             "socketpair peer must be connected before exec"
         );
-        assert_eq!(peer_address.ss_family as libc::c_int, libc::AF_UNIX);
+        assert_eq!(libc::c_int::from(peer_address.ss_family), libc::AF_UNIX);
         assert_ne!(
             unsafe { libc::fcntl(peer_fd, libc::F_GETFD) } & libc::FD_CLOEXEC,
             0,
@@ -408,14 +411,20 @@ mod tests {
             revents: 0,
         };
         assert_eq!(
-            unsafe { libc::poll(&mut pollfd, 1, Duration::from_secs(2).as_millis() as i32) },
+            unsafe {
+                libc::poll(
+                    &raw mut pollfd,
+                    1,
+                    i32::try_from(Duration::from_secs(2).as_millis()).unwrap(),
+                )
+            },
             1,
             "child datagram did not reach connected host endpoint"
         );
         let mut bytes = [0u8; 64];
         let received =
             unsafe { libc::recv(host.as_raw_fd(), bytes.as_mut_ptr().cast(), bytes.len(), 0) };
-        assert_eq!(&bytes[..received as usize], b"fd-survived-exec");
+        assert_eq!(&bytes[..received.cast_unsigned()], b"fd-survived-exec");
         assert!(process.wait().unwrap().success());
 
         let host_flags = unsafe { libc::fcntl(host.as_raw_fd(), libc::F_GETFL) };
@@ -423,15 +432,16 @@ mod tests {
         assert_eq!(host_flags & libc::O_NONBLOCK, 0);
 
         let mut read_timeout: libc::timeval = unsafe { std::mem::zeroed() };
-        let mut read_timeout_len = std::mem::size_of::<libc::timeval>() as libc::socklen_t;
+        let mut read_timeout_len =
+            libc::socklen_t::try_from(std::mem::size_of::<libc::timeval>()).unwrap();
         assert_eq!(
             unsafe {
                 libc::getsockopt(
                     host.as_raw_fd(),
                     libc::SOL_SOCKET,
                     libc::SO_RCVTIMEO,
-                    (&mut read_timeout as *mut libc::timeval).cast(),
-                    &mut read_timeout_len,
+                    (&raw mut read_timeout).cast(),
+                    &raw mut read_timeout_len,
                 )
             },
             0
