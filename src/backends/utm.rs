@@ -14,15 +14,21 @@ use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
 use std::{path::Path, time::Duration};
 
+#[allow(clippy::redundant_pub_crate)]
 pub(crate) const PREVIEW: &str = "macos/arm64 full/utm (preview; apply blocked)";
+#[allow(clippy::redundant_pub_crate)]
 pub(crate) const APPLY_BLOCKED: &str = "UTM Apply is disabled: approved launch, accessory isolation and checked shutdown are unavailable";
+#[allow(clippy::redundant_pub_crate)]
 pub(crate) const MUTATION_BLOCKED: &str = "UTM shutdown and deletion are not admitted";
+#[allow(clippy::redundant_pub_crate)]
 pub(crate) const GUEST_BLOCKED: &str = "UTM has no authenticated guest exec, stats or logs channel";
 
+#[allow(clippy::redundant_pub_crate)]
 pub(crate) fn requested(spec: &MachineSpec) -> bool {
     spec.driver.as_deref() == Some("utm")
 }
 
+#[allow(clippy::redundant_pub_crate)]
 pub(crate) fn admission_reason(mode: &str, target: Option<&TargetSpec>) -> &'static str {
     if !cfg!(all(target_os = "macos", target_arch = "aarch64")) {
         "the UTM project preview requires a macOS/arm64 host"
@@ -35,6 +41,7 @@ pub(crate) fn admission_reason(mode: &str, target: Option<&TargetSpec>) -> &'sta
     }
 }
 
+#[allow(clippy::redundant_pub_crate)]
 pub(crate) fn check_preview(spec: &MachineSpec) -> Result<()> {
     let reason = admission_reason(spec.mode.as_deref().unwrap_or(""), spec.target.as_ref());
     if reason != APPLY_BLOCKED {
@@ -88,6 +95,7 @@ pub(crate) fn check_preview(spec: &MachineSpec) -> Result<()> {
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
+#[allow(clippy::redundant_pub_crate)]
 pub(crate) struct OwnedImport {
     schema: u8,
     owner: String,
@@ -205,6 +213,7 @@ fn parse_observation(bytes: &[u8], receipt: &OwnedImport) -> Result<&'static str
 }
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[allow(clippy::redundant_pub_crate)]
 pub(crate) mod prepare;
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]

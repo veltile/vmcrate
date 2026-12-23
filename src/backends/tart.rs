@@ -19,10 +19,10 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 /// The singleton tart backend (stateless — the configuration carries settings).
-pub(crate) static TART: TartBackend = TartBackend;
+pub(super) static TART: TartBackend = TartBackend;
 
 /// cirruslabs tart via its CLI (macOS hosts, macOS/Linux guests).
-pub(crate) struct TartBackend;
+pub(super) struct TartBackend;
 
 impl Backend for TartBackend {
     fn kind(&self) -> BackendKind {
@@ -374,6 +374,7 @@ impl Backend for TartBackend {
 /// can never pass for the process that was recorded.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
+#[allow(clippy::redundant_pub_crate)]
 pub(crate) struct ProcessIdentity {
     pub pid: u32,
     pub start_seconds: u64,
@@ -382,7 +383,7 @@ pub(crate) struct ProcessIdentity {
 /// The Tart minor release this candidate was verified with. A different
 /// `major.minor` is refused before any effect: the isolation flags, the
 /// holder protocol and the stop semantics are not assumed to hold there.
-pub(crate) const VERIFIED_TART_RELEASE: &str = "2.42";
+const VERIFIED_TART_RELEASE: &str = "2.42";
 
 /// Deadline for one readiness probe through the guest agent.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -394,6 +395,7 @@ const EXEC_OUTPUT_CAP: usize = 8 * 1024 * 1024;
 const POWEROFF_COMMAND: &str = "nohup /usr/bin/sudo -n /bin/systemctl poweroff >/dev/null 2>&1 &";
 
 #[cfg(target_os = "macos")]
+#[allow(clippy::redundant_pub_crate)]
 pub(crate) fn process_identity(pid: u32) -> Option<ProcessIdentity> {
     if pid < 2 {
         return None;
@@ -439,6 +441,7 @@ pub(crate) fn process_identity(_pid: u32) -> Option<ProcessIdentity> {
 }
 
 /// Whether the kernel still reports exactly this process.
+#[allow(clippy::redundant_pub_crate)]
 pub(crate) fn identity_alive(identity: ProcessIdentity) -> bool {
     process_identity(identity.pid) == Some(identity)
 }
@@ -446,12 +449,14 @@ pub(crate) fn identity_alive(identity: ProcessIdentity) -> bool {
 /// The Tart registry name of a project machine. The owner prefix binds the
 /// name to one manifest, so an ordinary `tart` VM can never be addressed by a
 /// project command, and two projects cannot collide.
+#[allow(clippy::redundant_pub_crate)]
 pub(crate) fn project_vm_name(owner: &str, machine: &str) -> Result<String> {
     registry_name("veltile", owner, machine)
 }
 
 /// Only for verifying an existing owner- and generation-bound record.
 #[cfg(unix)]
+#[allow(clippy::redundant_pub_crate)]
 pub(crate) fn matches_recorded_name(owner: &str, machine: &str, recorded: &str) -> bool {
     [
         project_vm_name(owner, machine),
@@ -483,6 +488,7 @@ fn registry_name(prefix: &str, owner: &str, machine: &str) -> Result<String> {
 /// asked to clone. A floating tag is never accepted: the reference must be
 /// `repository@sha256:<64 hex>`, and an inline digest must agree with
 /// `imageDigest`.
+#[allow(clippy::redundant_pub_crate)]
 pub(crate) fn pinned_image_reference(image: &str, digest: &str) -> Result<String> {
     let valid_digest = digest.strip_prefix("sha256:").is_some_and(|hex| {
         hex.len() == 64
@@ -520,6 +526,7 @@ pub(crate) fn pinned_image_reference(image: &str, digest: &str) -> Result<String
 
 /// The resolved Tart executable and its version, or a refusal naming the
 /// verified release. Nothing is cloned or started before this check.
+#[allow(clippy::redundant_pub_crate)]
 pub(crate) fn verified_tart(cfg: &Config) -> Result<(PathBuf, String)> {
     let path = which(&cfg.tart_bin)
         .map(|path| path.canonicalize().unwrap_or(path))
@@ -576,6 +583,7 @@ fn list_rows(cfg: &Config) -> Result<Vec<ListedRow>> {
 /// Whether the pinned image is already in the local Tart cache. This
 /// candidate never downloads: an absent image is an explicit `tart pull`
 /// away, done by the operator, never a side effect of `apply`.
+#[allow(clippy::redundant_pub_crate)]
 pub(crate) fn pinned_image_cached(cfg: &Config, reference: &str) -> Result<bool> {
     Ok(list_rows(cfg)?
         .iter()
@@ -583,6 +591,7 @@ pub(crate) fn pinned_image_cached(cfg: &Config, reference: &str) -> Result<bool>
 }
 
 /// Whether a VM with this exact name exists in the local Tart registry.
+#[allow(clippy::redundant_pub_crate)]
 pub(crate) fn project_vm_exists(cfg: &Config, vm_name: &str) -> Result<bool> {
     Ok(list_rows(cfg)?
         .iter()
@@ -590,6 +599,7 @@ pub(crate) fn project_vm_exists(cfg: &Config, vm_name: &str) -> Result<bool> {
 }
 
 /// The provider's own view of one local VM's power state.
+#[allow(clippy::redundant_pub_crate)]
 pub(crate) fn project_vm_state(cfg: &Config, vm_name: &str) -> Result<Option<String>> {
     Ok(list_rows(cfg)?
         .into_iter()
@@ -599,6 +609,7 @@ pub(crate) fn project_vm_state(cfg: &Config, vm_name: &str) -> Result<Option<Str
 
 /// Clone the pinned reference into a fresh project VM. Refuses to touch an
 /// existing name: Tart's `--overwrite` is never used.
+#[allow(clippy::redundant_pub_crate)]
 pub(crate) fn clone_project_vm(
     cfg: &Config,
     reference: &str,
@@ -657,6 +668,7 @@ fn spawn_detached(mut command: Command, log_file: &Path) -> Result<ProcessIdenti
 /// publishes the Tart child's identity. Returns that identity once the
 /// kernel confirms it.
 #[cfg(unix)]
+#[allow(clippy::redundant_pub_crate)]
 pub(crate) fn launch_isolated(
     exe: &Path,
     holder_config: &Path,
@@ -723,6 +735,7 @@ pub(crate) fn launch_isolated(
 /// Launch a project VM with Tart's default shared (NAT) networking. Used
 /// only for a machine whose manifest explicitly allows network access.
 #[cfg(unix)]
+#[allow(clippy::redundant_pub_crate)]
 pub(crate) fn launch_shared_network(
     cfg: &Config,
     vm_name: &str,
@@ -760,6 +773,7 @@ pub(crate) fn launch_shared_network(
 /// Ask the guest to power itself off through the guest agent. The request is
 /// fire-and-forget: the agent's channel closes when the guest goes down, so
 /// the result is verified by waiting for the Tart process to exit.
+#[allow(clippy::redundant_pub_crate)]
 pub(crate) fn request_poweroff(
     transport: &crate::guest_transport::TartGuestTransport,
 ) -> Result<()> {
@@ -780,6 +794,7 @@ pub(crate) fn request_poweroff(
 /// verified Tart process. For Tart this is a power cut, not a shutdown —
 /// unwritten guest data is lost — which is why it is never the default.
 #[cfg(unix)]
+#[allow(clippy::redundant_pub_crate)]
 pub(crate) fn power_cut(identity: ProcessIdentity) -> Result<()> {
     if !identity_alive(identity) {
         return Ok(());
@@ -804,6 +819,7 @@ pub(crate) fn power_cut(_identity: ProcessIdentity) -> Result<()> {
 
 /// Wait until the Tart process is gone from the kernel. `false` at the
 /// deadline: the outcome is then unknown and nothing else is released.
+#[allow(clippy::redundant_pub_crate)]
 pub(crate) fn wait_for_exit(identity: ProcessIdentity, deadline: Instant) -> Result<bool> {
     loop {
         if !identity_alive(identity) {
@@ -819,6 +835,7 @@ pub(crate) fn wait_for_exit(identity: ProcessIdentity, deadline: Instant) -> Res
 
 /// Run fixed, host-authored argv in the guest through the Tart guest agent
 /// (a vsock channel; no guest network is involved). Output is bounded.
+#[allow(clippy::redundant_pub_crate)]
 pub(crate) fn exec_guest(
     transport: &crate::guest_transport::TartGuestTransport,
     argv: &[std::ffi::OsString],
@@ -842,6 +859,7 @@ pub(crate) fn exec_guest(
 /// One Linux guest sample through the agent: the fixed procfs reader, parsed
 /// by the shared metrics model. Unknown fields stay absent, never zero.
 #[cfg(unix)]
+#[allow(clippy::redundant_pub_crate)]
 pub(crate) fn guest_stats(
     transport: &crate::guest_transport::TartGuestTransport,
     machine: &str,
@@ -877,7 +895,7 @@ pub(crate) fn guest_stats(
 }
 
 /// The hidden subcommand that runs the isolated-network holder process.
-pub(crate) const HOLDER_SUBCOMMAND: &str = "__net-holder";
+const HOLDER_SUBCOMMAND: &str = "__net-holder";
 
 #[cfg(test)]
 mod tests {

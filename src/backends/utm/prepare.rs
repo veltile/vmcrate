@@ -22,7 +22,7 @@ const APP: &str = "/Applications/UTM.app";
 const APP_BIN: &str = "/Applications/UTM.app/Contents/MacOS/UTM";
 
 #[derive(Clone, Copy)]
-pub(crate) struct AppIdentity {
+pub(super) struct AppIdentity {
     pid: i32,
     seconds: u64,
     microseconds: u64,
@@ -91,6 +91,7 @@ fn same_app(expected: AppIdentity) -> Result<()> {
     same_app_before(expected, Instant::now() + Duration::from_secs(2))
 }
 
+#[allow(clippy::redundant_pub_crate)]
 pub(crate) fn preflight_app() -> Result<ImportAdmission> {
     let app = preflight_app_before(Instant::now() + Duration::from_secs(7))?;
     let destination = open_documents_with(app_documents()?, open_documents)?;
@@ -278,6 +279,7 @@ fn open_documents(path: &Path) -> Result<File> {
         .open(path)?)
 }
 
+#[allow(clippy::redundant_pub_crate)]
 pub(crate) struct ImportAdmission {
     app: AppIdentity,
     destination: DocumentsCustody,
@@ -359,6 +361,7 @@ impl DocumentsCustody {
 
 /// Require an explicitly initialized owner-only state root; never rely on
 /// recursive creation of an arbitrary path for the pre-effect journal.
+#[allow(clippy::redundant_pub_crate)]
 pub(crate) fn state_root(root: &Path) -> Result<&Path> {
     let base = root
         .parent()
@@ -379,6 +382,7 @@ fn private_state_directory(path: &Path) -> Result<File> {
     Ok(directory)
 }
 
+#[allow(clippy::redundant_pub_crate)]
 pub(crate) fn sync_state_tree(root: &Path) -> Result<()> {
     let base = state_root(root)?;
     let parent = root.parent().context("UTM state directory has no parent")?;
@@ -399,6 +403,7 @@ pub(crate) fn sync_state_tree(root: &Path) -> Result<()> {
     Ok(())
 }
 
+#[allow(clippy::redundant_pub_crate)]
 pub(crate) struct Staged {
     path: PathBuf,
     uuid: String,
@@ -432,6 +437,7 @@ fn config(uuid: &str, cpu: u32, memory: u32) -> Result<String> {
     ))
 }
 
+#[allow(clippy::redundant_pub_crate)]
 pub(crate) fn stage(
     root: &Path,
     source: &Path,
@@ -472,6 +478,7 @@ pub(crate) fn stage(
     })
 }
 
+#[allow(clippy::redundant_pub_crate)]
 pub(crate) struct RunScope<'a> {
     pub owner: &'a str,
     pub machine: &'a str,
@@ -500,6 +507,7 @@ fn returned_path<'a>(out: &'a [u8], uuid: &str) -> Result<&'a str> {
 
 /// Requires a previously saved, non-replayable reservation from the project.
 /// Once this call begins *any* error is uncertain; no retry, adoption or delete.
+#[allow(clippy::redundant_pub_crate)]
 pub(crate) fn import_stopped(
     admission: ImportAdmission,
     staged: &Staged,
