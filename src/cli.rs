@@ -7,7 +7,7 @@
 
 use clap::{Parser, Subcommand};
 
-#[derive(Parser)]
+#[derive(Parser, Debug)]
 #[command(
     name = "vmcrate",
     version,
@@ -26,7 +26,7 @@ pub struct Cli {
     pub cmd: Cmd,
 }
 
-#[derive(Subcommand)]
+#[derive(Subcommand, Debug)]
 /// Commands accepted by the vmcrate CLI.
 pub enum Cmd {
     /// Internal: the detached holder of one isolated Tart machine's network
@@ -45,7 +45,7 @@ pub enum Cmd {
     },
 }
 
-#[derive(Subcommand)]
+#[derive(Subcommand, Debug)]
 /// Actions for a native Veltile project.
 ///
 /// Read-only actions take no operation lock and write nothing; with `-o json`

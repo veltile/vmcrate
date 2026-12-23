@@ -18,7 +18,7 @@ use std::path::PathBuf;
 /// records the state files only; it is not project ownership or an observation
 /// of the hypervisor. Use the operation admission guard to cover checks and
 /// mutations that must exclude cooperating processes.
-#[derive(PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct VmMetadataRevision {
     pub(crate) root: PathBuf,
     pub(crate) names: Vec<String>,
@@ -148,7 +148,7 @@ pub fn parse_conf(src: &str) -> BTreeMap<String, String> {
 
 /// The per-VM state root: confs, markers, pid/pid-adjacent files, logs,
 /// oauth roots and operation locks all live under [`State::dir`].
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct State {
     /// The state directory every accessor joins onto (0700 on unix).
     pub dir: PathBuf,
