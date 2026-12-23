@@ -298,6 +298,11 @@ where
 /// `RUST_LOG` overrides the flags. The file layer always keeps the full debug
 /// stream in `<state_dir>/logs/vmcrate.YYYY-MM-DD.log` (14-day retention).
 /// A failure here only degrades logging — callers warn and continue.
+///
+/// # Errors
+///
+/// Returns an error when the log directory cannot be created, the retained
+/// logs cannot be pruned, or the rotating file appender cannot be opened.
 pub fn init(verbose: u8, quiet: bool, state_dir: &Path) -> Result<()> {
     let log_dir = state_dir.join("logs");
     host::create_dir_all(&log_dir, 0o700)?;
@@ -362,6 +367,11 @@ pub fn audit(event: &str, subject: &str, detail: &str) {
 }
 
 /// Append one redacted audit record with the platform privacy checks.
+///
+/// # Errors
+///
+/// Returns an error when the file cannot be opened for a private append or
+/// the line cannot be written.
 pub fn append_audit_line(path: &Path, event: &str, subject: &str, detail: &str) -> Result<()> {
     let mut file = host::open_append(path, 0o600)?;
     file.write_all(render_audit_line(event, subject, detail).as_bytes())?;
@@ -410,6 +420,11 @@ static EVENTS_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 /// Append one redacted event as a JSON line at `path`.
 ///
 /// The record includes a timestamp, event kind, subject, and supplied fields.
+///
+/// # Errors
+///
+/// Returns an error when the record cannot be rendered or the file cannot be
+/// opened and appended under the size cap.
 #[cfg(unix)]
 pub fn append_event_line(
     path: &Path,
@@ -470,6 +485,10 @@ pub fn append_event_line(
 
 /// Read at most `max_bytes` from the end of a log, dropping a partial first
 /// line. Keeps `events`/`tui` bounded on large streams.
+///
+/// # Errors
+///
+/// Returns an error when the file cannot be opened, seeked, or read.
 pub fn read_tail(path: &Path, max_bytes: u64) -> Result<String> {
     tail_from_file(fs::File::open(path)?, max_bytes)
 }
@@ -518,6 +537,11 @@ fn one_line(s: &str) -> String {
 
 /// Delete rotated `vmcrate.YYYY-MM-DD.log` files older than `keep_days`.
 /// Returns how many files were removed.
+///
+/// # Errors
+///
+/// Returns an error when the log directory cannot be read or a removal
+/// fails.
 pub fn prune_logs(log_dir: &Path, keep_days: i64) -> Result<usize> {
     let cutoff = jiff::Zoned::now().date() - keep_days.days();
     let mut removed = 0;

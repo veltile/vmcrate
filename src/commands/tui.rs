@@ -338,6 +338,11 @@ pub(super) fn run_project(ctx: &Ctx, path: &std::path::Path, refresh: Option<u64
 /// itself answers `not ready`, `unreachable`, the document's own status word,
 /// or a failure message). Public so the integration suite drives the fake
 /// provider against the lane directly.
+///
+/// # Errors
+///
+/// Returns the typed failure reason described above (never a guest exit
+/// status).
 pub fn project_guest_metrics(
     ctx: &Ctx,
     manifest: &std::path::Path,

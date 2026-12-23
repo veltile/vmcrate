@@ -130,6 +130,12 @@ pub fn run_net_holder(_config: &Path) -> Result<i32> {
 /// Entry point of the detached network holder process
 /// (`vmcrate __net-holder --config <path>`). It owns exactly one Tart child
 /// and never touches the state directory, the logs or the configuration.
+///
+/// # Errors
+///
+/// Returns an error when the holder configuration is missing, is not a
+/// regular 0600 file, cannot be read or parsed as JSON, or when serving
+/// fails.
 #[cfg(unix)]
 pub fn run_net_holder(config: &Path) -> Result<i32> {
     use std::os::unix::fs::MetadataExt as _;
@@ -146,6 +152,11 @@ pub fn run_net_holder(config: &Path) -> Result<i32> {
 }
 
 /// Dispatch a native project command.
+///
+/// # Errors
+///
+/// Returns an error when a subcommand fails outside the JSON/exec reporting
+/// paths, or when the JSON error document cannot be emitted.
 pub fn dispatch(ctx: &Ctx, action: ProjectAction) -> Result<i32> {
     let json = json_requested(&action);
     let exec = matches!(action, ProjectAction::Exec { .. });
