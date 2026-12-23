@@ -1757,6 +1757,8 @@ mod tests {
     /// malformed records and unrecognized states fail closed with the
     /// original JSON included in the error.
     #[test]
+    // Structural debt (r11-s5 inventory): long parser-fixture table; a behavior-preserving split needs its own reviewed brief.
+    #[allow(clippy::too_many_lines)]
     fn status_parser_maps_actual_json_records() {
         let record = |state: &str| {
             format!(
@@ -2104,6 +2106,10 @@ mod shim_tests {
     /// into `<fake>/spawn-spec.json`, and honors the file-based failure
     /// modes described in the module header. An unknown verb exits 2 (the
     /// placeholder exit code of the unimplemented contract verbs).
+    #[allow(clippy::unwrap_used)]
+    // fixture helper: unwrap mirrors the #[test]-body allowance
+    // Structural debt (r11-s5 inventory): the shim script assembly stays one unit; a behavior-preserving split needs its own reviewed brief.
+    #[allow(clippy::too_many_lines)]
     fn write_shim(dir: &TempDir) -> PathBuf {
         let fake = dir.path().join("fake");
         fs::create_dir_all(&fake).unwrap();
@@ -2190,6 +2196,7 @@ exit 2
         fs::read_to_string(fake_dir(dir).join("vmicro-calls.log")).unwrap_or_default()
     }
 
+    #[allow(clippy::unwrap_used)] // fixture helper: unwrap mirrors the #[test]-body allowance
     fn set_mode(dir: &TempDir, mode: &str, code: &str) {
         fs::write(fake_dir(dir).join(mode), code).unwrap();
     }
@@ -2198,11 +2205,13 @@ exit 2
         let _ = fs::remove_file(fake_dir(dir).join(mode));
     }
 
+    #[allow(clippy::unwrap_used)] // fixture helper: unwrap mirrors the #[test]-body allowance
     fn spawn_spec(dir: &TempDir) -> serde_json::Value {
         let raw = fs::read_to_string(fake_dir(dir).join("spawn-spec.json")).unwrap();
         serde_json::from_str(&raw).unwrap()
     }
 
+    #[allow(clippy::unwrap_used)] // fixture helper: unwrap mirrors the #[test]-body allowance
     fn local_image(dir: &TempDir) -> PathBuf {
         let image = dir.path().join("base.img");
         fs::create_dir_all(&image).unwrap();
@@ -2267,6 +2276,8 @@ exit 2
     }
 
     #[test]
+    // Structural debt (r11-s5 inventory): complex fixture orchestration; extraction deferred to a dedicated brief.
+    #[allow(clippy::cognitive_complexity)]
     fn clone_records_the_image_reference_and_the_registry_sees_it() {
         let dir = tmpdir("micro-clone");
         write_shim(&dir);
@@ -2528,6 +2539,9 @@ exit 2
     }
 
     #[test]
+    // Structural debt (r11-s5 inventory): long lifecycle sequence whose assertion order stays untouched; a behavior-preserving split needs its own reviewed brief.
+    #[allow(clippy::too_many_lines)]
+    #[allow(clippy::cognitive_complexity)]
     fn spawn_lifecycle_runs_the_pinned_argv_with_the_json_stdin_spec() {
         let dir = tmpdir("micro-spawn");
         write_shim(&dir);
@@ -2840,7 +2854,7 @@ exit 2
             .unwrap_err();
     }
 
-    /// The state_checked deadline is honored (a stalled vmicro cannot
+    /// The `state_checked` deadline is honored (a stalled vmicro cannot
     /// outlive the caller's budget).
     #[test]
     fn state_checked_timeout_bounds_a_stalled_status() {

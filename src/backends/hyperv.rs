@@ -316,8 +316,8 @@ mod windows_impl {
         let ext = path
             .extension()
             .and_then(|e| e.to_str())
-            .map(|e| e.to_ascii_lowercase());
-        if path.is_file() && matches!(ext.as_deref(), Some("vhdx") | Some("vhd")) {
+            .map(str::to_ascii_lowercase);
+        if path.is_file() && matches!(ext.as_deref(), Some("vhdx" | "vhd")) {
             return Ok(());
         }
         bail!(
@@ -581,6 +581,8 @@ mod windows_impl {
     /// not pull state from outside its policy-checked root). Hard-capped at
     /// [`PUSH_MAX_FILES`] — fail closed with an actionable message instead of
     /// silently truncating the snapshot.
+    // Structural debt (r11-s5 inventory): nested mount-walk dispatch block; extraction deferred to a dedicated brief.
+    #[allow(clippy::excessive_nesting)]
     fn collect_push_files(dir: &Path) -> Result<Vec<(PathBuf, String)>> {
         let mut files = Vec::new();
         let mut pending = vec![(dir.to_path_buf(), String::new())];
@@ -589,7 +591,7 @@ mod windows_impl {
                 .with_context(|| format!("cannot read the mount directory {}", base.display()))?
                 .collect::<std::io::Result<_>>()
                 .map_err(anyhow::Error::from)?;
-            entries.sort_by_key(|e| e.file_name());
+            entries.sort_by_key(fs::DirEntry::file_name);
             for entry in entries {
                 let path = entry.path();
                 let name = entry.file_name().to_string_lossy().to_string();
@@ -629,6 +631,7 @@ mod windows_impl {
     /// deadline the exception propagates and the script exits non-zero with
     /// the PowerShell error on stderr.
     fn push_script(name: &str, files: &[(&str, &str)]) -> String {
+        use std::fmt::Write as _;
         let mut s = format!(
             "$ErrorActionPreference = 'Stop'\n\
              Enable-VMIntegrationService -VMName {} -Name 'Guest Service Interface' \
@@ -637,14 +640,15 @@ mod windows_impl {
             ps_quote(name)
         );
         for (source, destination) in files {
-            s.push_str(&format!(
+            let _ = writeln!(
+                s,
                 "while ($true) {{ try {{ Copy-VMFile -VMName {} -FileSource Host -Source {} \
                  -Destination {} -CreateFullPath -Force -ErrorAction Stop; break }} catch {{ \
-                 if ((Get-Date) -gt $deadline) {{ throw }}; Start-Sleep -Seconds 2 }} }}\n",
+                 if ((Get-Date) -gt $deadline) {{ throw }}; Start-Sleep -Seconds 2 }} }}",
                 ps_quote(name),
                 ps_quote(source),
                 ps_quote(destination)
-            ));
+            );
         }
         s.push_str("Write-Output 'ok'\n");
         s
@@ -923,6 +927,8 @@ mod windows_impl {
         /// `Resize-VHD` on the recorded per-VM disk — only when the Hyper-V
         /// PowerShell module provides the cmdlet (exit 44 → fail closed with
         /// an actionable error). Resize-VHD refuses shrinking by itself.
+        // Structural debt (r11-s5 inventory): nested resize dispatch/teardown block; extraction deferred to a dedicated brief.
+        #[allow(clippy::excessive_nesting)]
         fn set_disk_size(&self, cfg: &Config, name: &str, disk_gb: &str) -> Result<()> {
             let size = disk_bytes(disk_gb)?;
             let inst = read_instance(cfg, name)?;
@@ -1092,6 +1098,8 @@ mod windows_impl {
         /// mounts encode the secret-free copy under `vm_sync_root`, tart
         /// parity) that `run_detached` materializes via `Copy-VMFile`. The
         /// last argument is always the VM name (appended by the caller).
+        // Structural debt (r11-s5 inventory): the signature mirrors the pinned run-args shape; reshaping deferred to a dedicated brief.
+        #[allow(clippy::excessive_nesting)]
         fn build_run_args(
             &self,
             gui: bool,
@@ -1120,8 +1128,9 @@ mod windows_impl {
 
         /// The human-readable command line about to be started (`up` echoes it).
         fn describe_run(&self, _cfg: &Config, args: &[String]) -> String {
+            use std::fmt::Write as _;
             let gui = args.iter().any(|a| a == VMCONNECT_ARG);
-            let name = args.last().map(String::as_str).unwrap_or_default();
+            let name = args.last().map_or("", String::as_str);
             let pushes = args
                 .iter()
                 .filter(|a| a.starts_with(PUSH_MOUNT_ARG))
@@ -1132,9 +1141,10 @@ mod windows_impl {
                 format!("Start-VM {name} (Hyper-V)")
             };
             if pushes > 0 {
-                line.push_str(&format!(
+                let _ = write!(
+                    line,
                     "; Copy-VMFile push of {pushes} mount(s) (host_mounts = limited: one-way snapshot)"
-                ));
+                );
             }
             line
         }
@@ -1147,6 +1157,11 @@ mod windows_impl {
         /// into the guest with `Copy-VMFile` — one bounded script per
         /// [`PUSH_FILES_PER_SCRIPT`] chunk. Any failure aborts the start
         /// (fail-closed); guest→host sync-back has no path here by design.
+        // The adapter's operations keep the uniform `&self` method shape; the self parameter
+        // is part of the seam even when unused.
+        // Structural debt (r11-s5 inventory): nested push-copy chunking block; extraction deferred to a dedicated brief.
+        #[allow(clippy::unused_self)]
+        #[allow(clippy::excessive_nesting)]
         fn push_mounts(&self, cfg: &Config, name: &str, args: &[String]) -> Result<()> {
             for arg in args.iter().filter(|a| a.starts_with(PUSH_MOUNT_ARG)) {
                 let mount = parse_push_mount_arg(arg)?;
@@ -1376,7 +1391,7 @@ mod windows_impl {
 
         /// Guest destinations: Linux under `/mnt/shared/<alias>` (the root the
         /// start flow prints), Windows with backslash separators under
-        /// ProgramData.
+        /// `ProgramData`.
         #[test]
         fn push_destinations_follow_the_guest_os_shape() {
             assert_eq!(
@@ -1448,7 +1463,7 @@ mod windows_impl {
                 Some(RunMode::Gui)
             );
             // a name that is only a substring of another VM's name must not match
-            let ps_near = vec![r#"vmconnect.exe localhost sandbox-dev-other"#.to_string()];
+            let ps_near = vec![r"vmconnect.exe localhost sandbox-dev-other".to_string()];
             assert_eq!(
                 backend.run_mode_from_ps(&ps_near, "sandbox-dev"),
                 Some(RunMode::Headless)
@@ -1490,7 +1505,7 @@ mod windows_impl {
             );
         }
 
-        /// A full Config without touching the environment (api.rs test_cfg shape).
+        /// A full Config without touching the environment (api.rs `test_cfg` shape).
         fn test_cfg() -> Config {
             Config {
                 tart_bin: "tart".into(),
@@ -1523,7 +1538,7 @@ mod windows_impl {
 
         /// Setvar/restore around `f`, serialized and reentrant: the
         /// `std::env::set_var` calls are process-global (and unsafe in
-        /// edition 2024). The first `with_env` on a thread takes ENV_LOCK;
+        /// edition 2024). The first `with_env` on a thread takes `ENV_LOCK`;
         /// nested calls (a failure-mode override inside a shim-held scope)
         /// reuse the same critical section, so no other lib test can race
         /// these variables while any scope is open.
@@ -1541,6 +1556,8 @@ mod windows_impl {
         struct EnvRestore(Vec<(String, Option<String>)>);
 
         impl Drop for EnvRestore {
+            // Structural debt (r11-s5 inventory): nested restore dispatch block; extraction deferred to a dedicated brief.
+            #[allow(clippy::excessive_nesting)]
             fn drop(&mut self) {
                 for (k, saved) in &self.0 {
                     // SAFETY: same ENV_LOCK critical section that set them.
@@ -1559,7 +1576,11 @@ mod windows_impl {
             // Poison-tolerant on purpose: an asserting test panicking inside
             // its scope must not cascade PoisonErrors over every parallel
             // shim test — the saved-variables restore is self-contained.
-            let _guard = (depth == 0).then(|| ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner()));
+            let _guard = (depth == 0).then(|| {
+                ENV_LOCK
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+            });
             // SAFETY: all threads that touch these variables are serialized
             // by ENV_LOCK; nothing else reads them concurrently.
             let saved: Vec<(String, Option<String>)> = vars
@@ -1612,6 +1633,10 @@ mod windows_impl {
         /// integration service cannot be enabled → push scripts exit 53),
         /// `FAKE_HYPERV_COPY=error` (Copy-VMFile keeps failing → push
         /// scripts exit 51 — the guest never accepts the copy).
+        #[allow(clippy::unwrap_used)]
+        // fixture helper: unwrap mirrors the #[test]-body allowance
+        // Structural debt (r11-s5 inventory): the shim script assembly stays one unit; a behavior-preserving split needs its own reviewed brief.
+        #[allow(clippy::too_many_lines)]
         fn fake_powershell(dir: &Path) -> PathBuf {
             let fake = dir.join("fake");
             fs::create_dir_all(&fake).unwrap();
@@ -1680,6 +1705,7 @@ exit 0
         }
 
         /// The fake vmconnect viewer: logs its argv and exits.
+        #[allow(clippy::unwrap_used)] // fixture helper: unwrap mirrors the #[test]-body allowance
         fn fake_vmconnect(dir: &Path) -> PathBuf {
             let fake = dir.join("fake");
             fs::create_dir_all(&fake).unwrap();
@@ -1695,6 +1721,7 @@ exit 0
         }
 
         /// A local "parent disk" image for clone tests.
+        #[allow(clippy::unwrap_used)] // fixture helper: unwrap mirrors the #[test]-body allowance
         fn parent_disk(dir: &TempDir) -> PathBuf {
             let disk = dir.path().join("base.vhdx");
             fs::write(&disk, b"VHDX-BYTES").unwrap();
@@ -1707,6 +1734,8 @@ exit 0
 
         /// Poll until the log contains `needle` (detached children write a
         /// few ms after spawn — bounded so a broken shim cannot hang a test).
+        // Structural debt (r11-s5 inventory): nested poll dispatch block; extraction deferred to a dedicated brief.
+        #[allow(clippy::excessive_nesting)]
         fn wait_for_log(dir: &TempDir, needle: &str) -> String {
             let deadline = Instant::now() + Duration::from_secs(5);
             let mut log = String::new();
@@ -1720,12 +1749,16 @@ exit 0
             log
         }
 
-        /// Reap a detached child spawned by run_detached (this test process
-        /// is its parent — a zombie still answers kill(0)).
+        /// Reap a detached child spawned by `run_detached` (this test process
+        /// is its parent — a zombie still answers `kill(0)`).
         fn reap(pid: u32) {
             let mut status = 0;
-            let reaped = unsafe { libc::waitpid(pid as i32, &mut status, 0) };
-            assert_eq!(reaped, pid as i32, "the detached child must have exited");
+            let reaped = unsafe { libc::waitpid(pid.cast_signed(), &raw mut status, 0) };
+            assert_eq!(
+                reaped,
+                pid.cast_signed(),
+                "the detached child must have exited"
+            );
         }
 
         fn vm_conf(cfg: &Config, name: &str) -> PathBuf {
@@ -1779,9 +1812,11 @@ exit 0
         }
 
         /// A2.6: the `HYPERV_POWERSHELL` / `HYPERV_VMCONNECT` config keys drive
-        /// the adapter (the legacy VMCRATE_HYPERV_* env switches were removed
+        /// the adapter (the legacy `VMCRATE_HYPERV_*` env switches were removed
         /// with the rc surface).
         #[test]
+        // Structural debt (r11-s5 inventory): nested shim failure-mode dispatch block; extraction deferred to a dedicated brief.
+        #[allow(clippy::excessive_nesting)]
         fn binaries_follow_the_config_keys() {
             let dir = tmpdir("hv-cfg-bin");
             let shim = fake_powershell(dir.path());
@@ -1827,6 +1862,8 @@ exit 0
         }
 
         #[test]
+        // Structural debt (r11-s5 inventory): complex fixture orchestration; extraction deferred to a dedicated brief.
+        #[allow(clippy::cognitive_complexity)]
         fn clone_materializes_a_differencing_disk_and_the_registry() {
             let dir = tmpdir("hv-clone");
             let cfg = new_cfg(&dir);
@@ -1907,6 +1944,8 @@ exit 0
         }
 
         #[test]
+        // Structural debt (r11-s5 inventory): nested refusal-branch dispatch block; extraction deferred to a dedicated brief.
+        #[allow(clippy::excessive_nesting)]
         fn clone_fails_closed_on_bad_images_and_names() {
             let dir = tmpdir("hv-clone-fail");
             let cfg = new_cfg(&dir);
@@ -1962,7 +2001,7 @@ exit 0
             });
         }
 
-        /// Run `f` with FAKE_HYPERV_EXIT=<code> (generic shim failure).
+        /// Run `f` with `FAKE_HYPERV_EXIT=<code>` (generic shim failure).
         fn with_err_exit<T>(dir: &TempDir, code: i32, f: impl FnOnce() -> T) -> T {
             let _ = dir;
             with_env(&[("FAKE_HYPERV_EXIT", code.to_string())], f)
@@ -1977,6 +2016,9 @@ exit 0
         }
 
         #[test]
+        // Structural debt (r11-s5 inventory): long lifecycle sequence whose assertion order stays untouched; a behavior-preserving split needs its own reviewed brief.
+        #[allow(clippy::too_many_lines)]
+        #[allow(clippy::excessive_nesting)]
         fn state_running_and_ip_track_the_getvm_lifecycle() {
             let dir = tmpdir("hv-state");
             fake_powershell(dir.path());
@@ -2059,6 +2101,8 @@ exit 0
         }
 
         #[test]
+        // Structural debt (r11-s5 inventory): nested shim failure-mode dispatch block; extraction deferred to a dedicated brief.
+        #[allow(clippy::excessive_nesting)]
         fn set_resources_updates_the_vm_and_the_registry() {
             let dir = tmpdir("hv-res");
             fake_powershell(dir.path());
@@ -2104,6 +2148,8 @@ exit 0
         }
 
         #[test]
+        // Structural debt (r11-s5 inventory): nested shim failure-mode dispatch block; extraction deferred to a dedicated brief.
+        #[allow(clippy::excessive_nesting)]
         fn set_disk_size_resizes_only_with_the_cmdlet_present() {
             let dir = tmpdir("hv-disk");
             let cfg = new_cfg(&dir);
@@ -2156,6 +2202,8 @@ exit 0
         }
 
         #[test]
+        // Structural debt (r11-s5 inventory): nested spawn-log dispatch block; extraction deferred to a dedicated brief.
+        #[allow(clippy::excessive_nesting)]
         fn run_detached_headless_spawns_startvm_detached() {
             let dir = tmpdir("hv-run");
             fake_powershell(dir.path());
@@ -2207,6 +2255,8 @@ exit 0
         }
 
         #[test]
+        // Structural debt (r11-s5 inventory): nested spawn-log dispatch block; extraction deferred to a dedicated brief.
+        #[allow(clippy::excessive_nesting)]
         fn run_detached_gui_spawns_the_vmconnect_viewer() {
             let dir = tmpdir("hv-gui");
             let cfg = new_cfg(&dir);
@@ -2267,6 +2317,8 @@ exit 0
         }
 
         #[test]
+        // Structural debt (r11-s5 inventory): nested teardown dispatch block; extraction deferred to a dedicated brief.
+        #[allow(clippy::excessive_nesting)]
         fn stop_and_delete_drive_the_powershell_teardown() {
             let dir = tmpdir("hv-teardown");
             fake_powershell(dir.path());
@@ -2361,6 +2413,9 @@ exit 0
         /// mounts push the secret-free copy under the sync root, symlinks
         /// never travel, and destinations land under the Linux push root.
         #[test]
+        // Structural debt (r11-s5 inventory): long push-copy sequence whose assertion order stays untouched; a behavior-preserving split needs its own reviewed brief.
+        #[allow(clippy::too_many_lines)]
+        #[allow(clippy::excessive_nesting)]
         fn start_pushes_mount_copies_into_the_guest() {
             let dir = tmpdir("hv-push");
             fake_powershell(dir.path());
@@ -2481,6 +2536,9 @@ exit 0
         /// the start closed with an actionable message, and a failed enable
         /// surfaces the integration-service root cause.
         #[test]
+        // Structural debt (r11-s5 inventory): long failure-mode sequence whose assertion order stays untouched; a behavior-preserving split needs its own reviewed brief.
+        #[allow(clippy::too_many_lines)]
+        #[allow(clippy::excessive_nesting)]
         fn push_failures_fail_the_start_closed_with_actionable_errors() {
             let dir = tmpdir("hv-push-fail");
             let cfg = new_cfg(&dir);
@@ -2500,7 +2558,7 @@ exit 0
                         .clone(&cfg, parent_disk(&dir).to_str().unwrap(), &name)
                         .unwrap();
                     backend
-                        .run_detached(&cfg, &[marker, name.clone()], &dir.path().join(log))
+                        .run_detached(&cfg, &[marker, name], &dir.path().join(log))
                         .unwrap_err()
                         .to_string()
                 };
