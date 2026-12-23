@@ -25,6 +25,7 @@ pub enum Locale {
 impl Locale {
     /// Parse a locale tag: `en`/`ru` (case-insensitive, a `_%REGION` suffix
     /// is allowed, e.g. `ru_RU`).
+    #[must_use]
     pub fn parse(value: &str) -> Option<Self> {
         let tag = value.split(['.', '@', '_']).next()?.to_ascii_lowercase();
         match tag.as_str() {
@@ -41,6 +42,7 @@ impl Locale {
     }
 
     /// Canonical spelling for logs and error messages.
+    #[must_use]
     pub fn as_str(&self) -> &'static str {
         match self {
             Self::En => "en",
@@ -63,11 +65,13 @@ pub fn current() -> Locale {
 }
 
 /// Translate a message key in the active locale.
+#[must_use]
 pub fn t(key: &str) -> String {
     t_params(key, &[])
 }
 
 /// Translate a message key and substitute `%placeholder%` tokens.
+#[must_use]
 pub fn t_params(key: &str, params: &[(&str, &str)]) -> String {
     let raw = lookup(current(), key)
         .or_else(|| lookup(Locale::En, key))

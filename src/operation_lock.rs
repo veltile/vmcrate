@@ -148,6 +148,7 @@ impl OperationLocks {
     }
 
     /// VM names held by this guard, in the acquisition order.
+    #[must_use]
     pub fn names(&self) -> &[String] {
         &self.names
     }

@@ -131,12 +131,14 @@ pub struct Mount {
 
 impl Mount {
     /// Whether `flag` is among this mount's comma-separated flags.
+    #[must_use]
     pub fn has_flag(&self, flag: &str) -> bool {
         self.flags.split(',').any(|f| f == flag)
     }
 }
 
 /// Parse a `.conf` body: `KEY=value` lines, trimmed, order-preserving.
+#[must_use]
 pub fn parse_conf(src: &str) -> BTreeMap<String, String> {
     src.lines()
         .filter_map(|l| l.split_once('='))
@@ -200,43 +202,51 @@ impl State {
     }
 
     /// `\<name\>.conf`: the VM's persisted settings (0600; holds the SSH password).
+    #[must_use]
     pub fn conf_file(&self, name: &str) -> PathBuf {
         self.dir.join(format!("{name}.conf"))
     }
 
     /// `\<name\>.mounts`: legacy mount-record path (kept for the operation
     /// admission guard's metadata-revision fingerprint).
+    #[must_use]
     pub fn mounts_file(&self, name: &str) -> PathBuf {
         self.dir.join(format!("{name}.mounts"))
     }
 
     /// `logs/`: per-VM run logs and the audit trail.
+    #[must_use]
     pub fn log_dir(&self) -> PathBuf {
         self.dir.join("logs")
     }
 
     /// Directory for persistent advisory operation-lock files.
+    #[must_use]
     pub fn operation_lock_dir(&self) -> PathBuf {
         self.dir.join("locks")
     }
 
     /// `logs/\<name\>.log`: the VM's latest detached-run log.
+    #[must_use]
     pub fn log_file(&self, name: &str) -> PathBuf {
         self.log_dir().join(format!("{name}.log"))
     }
 
     /// The sandbox SSH private key (`id_ed25519_sandbox`, 0600).
+    #[must_use]
     pub fn ssh_key(&self) -> PathBuf {
         self.dir.join("id_ed25519_sandbox")
     }
 
     /// The sandbox SSH public key matching [`State::ssh_key`].
+    #[must_use]
     pub fn ssh_pub_key(&self) -> PathBuf {
         self.dir.join("id_ed25519_sandbox.pub")
     }
 
     /// Host keys learned for vmcrate guests. `HostKeyAlias` scopes each entry
     /// by VM name so DHCP address reuse cannot transfer trust between VMs.
+    #[must_use]
     pub fn ssh_known_hosts(&self) -> PathBuf {
         self.dir.join("ssh_known_hosts")
     }
@@ -311,6 +321,7 @@ impl State {
     /// The canonical "VM not found" error. The declarative surface owns VM
     /// state, so the hint points at the project manifest instead of a removed
     /// imperative command.
+    #[must_use]
     pub fn not_found_error(&self, name: &str) -> anyhow::Error {
         let f = self.conf_file(name);
         let path = f.display();

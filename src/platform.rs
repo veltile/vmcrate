@@ -24,6 +24,7 @@ pub enum GuestOs {
 
 impl GuestOs {
     /// Parse the `OS=` conf value.
+    #[must_use]
     pub fn parse(value: &str) -> Option<Self> {
         match value {
             "macos" | "mac" => Some(Self::Macos),
@@ -34,6 +35,7 @@ impl GuestOs {
     }
 
     /// Canonical conf spelling.
+    #[must_use]
     pub fn as_conf(&self) -> &'static str {
         match self {
             Self::Macos => "macos",
@@ -44,6 +46,7 @@ impl GuestOs {
 
     /// Where the hypervisor attaches shared folders inside the guest.
     /// The Windows value is provisional until a Windows backend lands.
+    #[must_use]
     pub fn mount_root(&self) -> &'static str {
         match self {
             Self::Macos => "/Volumes/My Shared Files",
@@ -53,6 +56,7 @@ impl GuestOs {
     }
 
     /// Full guest-side path of one shared folder.
+    #[must_use]
     pub fn guest_mount_path(&self, alias: &str) -> String {
         match self {
             Self::Windows => format!("Z:\\{alias}"),
@@ -61,11 +65,13 @@ impl GuestOs {
     }
 
     /// Rosetta exists for Linux guests only.
+    #[must_use]
     pub fn supports_rosetta(&self) -> bool {
         matches!(self, Self::Linux)
     }
 
     /// The hosts file inside the guest (the windows value is provisional).
+    #[must_use]
     pub fn guest_hosts_path(&self) -> &'static str {
         match self {
             Self::Macos | Self::Linux | Self::Windows => "/etc/hosts",
@@ -87,6 +93,7 @@ pub enum HostOs {
 }
 
 /// Detect the host OS (compile-time, cheap).
+#[must_use]
 pub fn detect_host() -> HostOs {
     if cfg!(target_os = "macos") {
         HostOs::Macos
@@ -118,6 +125,7 @@ pub struct SystemZones {
 }
 
 /// Return timezone identifiers known for the given host OS.
+#[must_use]
 pub fn system_zones(host: HostOs) -> SystemZones {
     match host {
         HostOs::Macos => SystemZones {
@@ -160,6 +168,7 @@ pub fn home_dir() -> PathBuf {
 /// The `ps` argument style per host OS: BSD (macOS) vs procps (Linux).
 /// Parametrized by host so every style stays testable from any build;
 /// [`ps_cmd_args`] is the current-host wrapper.
+#[must_use]
 pub fn ps_cmd_args_for(host: HostOs) -> &'static [&'static str] {
     match host {
         HostOs::Macos => &["-ww", "-axo", "command="],
@@ -172,6 +181,7 @@ pub fn ps_cmd_args_for(host: HostOs) -> &'static [&'static str] {
 }
 
 /// The `ps` argument style for the host vmcrate runs on (BSD vs procps).
+#[must_use]
 pub fn ps_cmd_args() -> &'static [&'static str] {
     ps_cmd_args_for(detect_host())
 }
@@ -320,6 +330,7 @@ fn ps_probe(args: &[&'static str]) -> ProcessProbe {
 /// The security layer's matching is case-sensitive on every host today; the
 /// Windows host wiring (Hyper-V backend, Track A) applies this fold on both
 /// the path and the zone prefix before matching.
+#[must_use]
 pub fn normalize_zone_path(host: HostOs, path: &str) -> String {
     match host {
         HostOs::Windows => path.to_lowercase(),
@@ -373,6 +384,7 @@ pub fn windows_zone_prefixes() -> Vec<String> {
 
 /// Where the guest keeps vmcrate-delivered secrets (macos/linux now, windows
 /// provisional). Values arrive via scp with 0600 — never via mounts.
+#[must_use]
 pub fn guest_secrets_dir() -> &'static str {
     "~/vmcrate-secrets"
 }

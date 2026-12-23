@@ -62,6 +62,7 @@ pub struct LaunchProgress {
 }
 
 /// Build a status view from recorded evidence. `now_ms` is Unix milliseconds.
+#[must_use]
 pub fn launch_progress(events: &LaunchEvents, now_ms: u64) -> LaunchProgress {
     let stages = [
         (LaunchStage::Admitted, events.admitted_ms),
@@ -162,6 +163,7 @@ pub enum CpuRate {
 
 /// Compute guest CPU utilization only when two samples belong to the same
 /// attempt and are fresh. Counter resets and impossible deltas stay unknown.
+#[must_use]
 pub fn guest_cpu_rate(
     before: CpuCounterSample,
     after: CpuCounterSample,
