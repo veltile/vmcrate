@@ -425,7 +425,7 @@ pub(crate) struct GuestExecStream {
 
 #[cfg(all(test, unix))]
 #[derive(Default)]
-pub(crate) struct TestStderrTail {
+struct TestStderrTail {
     state: Mutex<TestStderrState>,
     ready: std::sync::Condvar,
 }
@@ -439,7 +439,7 @@ struct TestStderrState {
 
 #[cfg(all(test, unix))]
 impl TestStderrTail {
-    pub(crate) fn snapshot(&self, deadline: Instant, wait_for_drain: bool) -> Option<Vec<u8>> {
+    fn snapshot(&self, deadline: Instant, wait_for_drain: bool) -> Option<Vec<u8>> {
         let mut state = self.state.lock().ok()?;
         if wait_for_drain {
             let remaining = deadline.saturating_duration_since(Instant::now());
@@ -451,31 +451,39 @@ impl TestStderrTail {
         Some(state.bytes.iter().copied().collect())
     }
 
-    fn drain(&self, mut stderr: impl Read) -> io::Result<()> {
-        let result = (|| {
-            let mut buffer = [0u8; 256];
-            loop {
-                let count = stderr.read(&mut buffer)?;
-                if count == 0 {
-                    return Ok(());
-                }
-                let mut state = self
-                    .state
-                    .lock()
-                    .map_err(|_| io::Error::other("stderr tail lock poisoned"))?;
-                for byte in &buffer[..count] {
-                    if state.bytes.len() == 500 {
-                        state.bytes.pop_front();
-                    }
-                    state.bytes.push_back(*byte);
-                }
-            }
-        })();
+    fn drain(&self, stderr: impl Read) -> io::Result<()> {
+        let result = self.pump(stderr);
         if let Ok(mut state) = self.state.lock() {
             state.drained = true;
             self.ready.notify_all();
         }
         result
+    }
+
+    fn pump(&self, mut stderr: impl Read) -> io::Result<()> {
+        let mut buffer = [0u8; 256];
+        loop {
+            let count = stderr.read(&mut buffer)?;
+            if count == 0 {
+                return Ok(());
+            }
+            self.append(&buffer[..count])?;
+        }
+    }
+
+    fn append(&self, bytes: &[u8]) -> io::Result<()> {
+        let mut state = self
+            .state
+            .lock()
+            .map_err(|_| io::Error::other("stderr tail lock poisoned"))?;
+        for byte in bytes {
+            if state.bytes.len() == 500 {
+                state.bytes.pop_front();
+            }
+            state.bytes.push_back(*byte);
+        }
+        drop(state);
+        Ok(())
     }
 }
 
@@ -518,7 +526,7 @@ impl GuestExecStream {
     /// Test-only stream constructor that exposes the owned child handle and a
     /// bounded stderr tail to the local broker test transport.
     #[cfg(all(test, unix))]
-    pub(crate) fn from_test_child_with_diagnostics(
+    fn from_test_child_with_diagnostics(
         mut child: Child,
         max_total_bytes: usize,
     ) -> Result<(Self, Arc<Mutex<Child>>, Arc<TestStderrTail>)> {
