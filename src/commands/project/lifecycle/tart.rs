@@ -115,7 +115,7 @@ fn read_record(scope: &ProjectScope, name: &str) -> Result<Option<BTreeMap<Strin
         }
     }
     let text = crate::state::read_vm_metadata(&path)
-        .context("'{name}': Tart record is unreadable")?
+        .with_context(|| format!("'{name}': Tart record is unreadable"))?
         .unwrap_or_default();
     Ok(Some(crate::state::parse_conf(&text)))
 }
@@ -409,7 +409,7 @@ pub(super) fn launch(scope: &ProjectScope, name: &str, run: &MachineRun) -> Resu
         let tart_log = dir.join(TART_LOG);
         let _ = fs::remove_file(&tart_log);
         let config = HolderConfig {
-            tart_bin: tart_bin.clone(),
+            tart_bin,
             vm_name: held.vm_name.clone(),
             log_path: tart_log.clone(),
             home: Some(crate::platform::home_dir()),
@@ -449,7 +449,7 @@ pub(super) fn launch(scope: &ProjectScope, name: &str, run: &MachineRun) -> Resu
             format!("{name}: the holder published an unexpected identity for the running VM"),
         );
     }
-    let mut fields = held.fields.clone();
+    let mut fields = held.fields;
     fields.insert("ATTEMPT_ID".to_owned(), run.attempt_id.clone());
     fields.insert("PID".to_owned(), identity.pid.to_string());
     fields.insert("PROC_START".to_owned(), identity.start_seconds.to_string());

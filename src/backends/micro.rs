@@ -1093,13 +1093,11 @@ fn bind_delegated_runtime(
         None => bail!("runtime status has no attempt binding for project machine '{name}'"),
     }
     let agent = value.get("agent");
-    let capabilities = agent
-        .map(|agent| AgentCapabilities {
-            peer_v2: agent.get("peer").and_then(serde_json::Value::as_str) == Some("v2"),
-            exec2: agent.get("exec2").and_then(serde_json::Value::as_bool) == Some(true),
-            flush: agent.get("flush").and_then(serde_json::Value::as_bool) == Some(true),
-        })
-        .unwrap_or_default();
+    let capabilities = agent.map_or_else(Default::default, |agent| AgentCapabilities {
+        peer_v2: agent.get("peer").and_then(serde_json::Value::as_str) == Some("v2"),
+        exec2: agent.get("exec2").and_then(serde_json::Value::as_bool) == Some(true),
+        flush: agent.get("flush").and_then(serde_json::Value::as_bool) == Some(true),
+    });
     Ok(observed.state.map(|state| DelegatedObservation {
         state,
         capabilities,
@@ -1631,7 +1629,7 @@ impl Backend for MicroBackend {
     /// The `vmicro spawn …` line exactly as it will be executed (`up`
     /// echoes it).
     fn describe_run(&self, cfg: &Config, args: &[String]) -> String {
-        let name = args.last().map(String::as_str).unwrap_or_default();
+        let name = args.last().map_or("", String::as_str);
         format!(
             "{} spawn (JSON spawn spec on stdin; VM name: {name})",
             cfg.micro_bin

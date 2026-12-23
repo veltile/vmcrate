@@ -75,8 +75,7 @@ pub(super) fn status_json(
     source: &str,
 ) -> serde_json::Value {
     let observed_at = jiff::Timestamp::try_from(observed_at)
-        .map(|timestamp| timestamp.to_string())
-        .unwrap_or_else(|_| "unknown".to_owned());
+        .map_or_else(|_| "unknown".to_owned(), |timestamp| timestamp.to_string());
     serde_json::json!({
         "schema": "veltile.dev/status/v1",
         "project": project,

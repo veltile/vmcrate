@@ -201,7 +201,7 @@ pub(crate) fn resolve(
         }
     };
     if let Some(target) = target {
-        let (os, arch) = profile.guest_target();
+        let (os, arch) = Profile::guest_target();
         if target.os != os || target.arch != arch {
             return Err(Unsupported {
                 requested: format!("{requested} target={}/{}", target.os, target.arch),

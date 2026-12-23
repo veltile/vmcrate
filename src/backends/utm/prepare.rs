@@ -142,7 +142,7 @@ fn owned_directory(path: &Path) -> Result<File> {
 fn held_child(parent: &File, name: &CStr, flags: i32) -> Result<File> {
     // SAFETY: descriptor is kept open, name is a static C basename, and
     // O_CREAT is never allowed here.
-    assert!(flags & libc::O_CREAT == 0);
+    assert_eq!(flags & libc::O_CREAT, 0);
     let fd = unsafe {
         libc::openat(
             parent.as_raw_fd(),
@@ -196,7 +196,7 @@ fn content_inventory(bundle: &File, write_to: Option<&Path>) -> Result<String> {
         hash.update(name.as_bytes());
         hash.update(b"\0");
         hash.update(meta.len().to_be_bytes());
-        let mut bytes = [0u8; 32768];
+        let mut bytes = vec![0u8; 32768];
         let mut count = 0u64;
         loop {
             let n = input.read(&mut bytes)?;
@@ -489,6 +489,7 @@ pub(crate) fn stage(
     })
 }
 
+#[derive(Clone, Copy)]
 #[allow(clippy::redundant_pub_crate)]
 pub(crate) struct RunScope<'a> {
     pub owner: &'a str,

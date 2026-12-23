@@ -507,7 +507,7 @@ impl ActionTicket {
     fn finish(self, ctx: &Ctx) -> (Vec<String>, Result<i32>) {
         match self {
             Self::Apply(ticket) => {
-                let outcome = lifecycle::project_apply_confirm(ctx, ticket);
+                let outcome = lifecycle::project_apply_confirm(ctx, &ticket);
                 let rows = outcome
                     .rows
                     .into_iter()
@@ -516,11 +516,11 @@ impl ActionTicket {
                 (rows, outcome.result)
             }
             Self::Stop(ticket) => {
-                let outcome = lifecycle::project_stop_confirm(ctx, ticket);
+                let outcome = lifecycle::project_stop_confirm(ctx, &ticket);
                 (outcome.rows, outcome.result)
             }
             Self::Destroy(ticket) => {
-                let outcome = lifecycle::project_destroy_confirm(ctx, ticket);
+                let outcome = lifecycle::project_destroy_confirm(ctx, &ticket);
                 (outcome.rows, outcome.result)
             }
         }

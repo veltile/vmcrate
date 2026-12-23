@@ -330,8 +330,7 @@ impl State {
         let path = f.display();
         anyhow!(
             "VM '{name}' not found (missing {path}). Apply the owning project manifest first: \
-             vmcrate project apply",
-            path = path
+             vmcrate project apply"
         )
     }
 
@@ -343,7 +342,7 @@ impl State {
     /// value fails the ssh-user policy.
     pub fn conf_value(&self, name: &str, key: &str, default: &str) -> Result<String> {
         let conf = self.read_conf(name)?;
-        let v = conf.get(key).map(String::as_str).unwrap_or("");
+        let v = conf.get(key).map_or("", String::as_str);
         let value = if v.is_empty() {
             default.to_string()
         } else {

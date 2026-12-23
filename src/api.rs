@@ -438,7 +438,7 @@ pub(crate) fn purge_project_run(
 /// Returns an error when the backend cannot be resolved or the detached
 /// spawn fails (for example the log file cannot be opened).
 pub fn run_detached(cfg: &Config, args: &[String], log_file: &Path) -> Result<u32> {
-    let name = args.last().map(String::as_str).unwrap_or_default();
+    let name = args.last().map_or("", String::as_str);
     vm_backend(cfg, name)?.run_detached(cfg, args, log_file)
 }
 

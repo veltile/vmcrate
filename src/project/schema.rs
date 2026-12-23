@@ -90,9 +90,15 @@ pub(crate) struct MachineSpec {
     pub readiness: Option<String>,
     /// Per-machine policy: `Some(None)` is an explicitly empty set,
     /// `None` is absence; each present rule is `allow` or `deny`.
+    // Tri-state schema contract: outer None is absence, Some(None) is an
+    // explicitly empty set. Reshaping it would change the decoded document.
+    #[allow(clippy::option_option)]
     pub policy_network: Option<Option<String>>,
+    #[allow(clippy::option_option)]
     pub policy_transfer: Option<Option<String>>,
+    #[allow(clippy::option_option)]
     pub policy_exec: Option<Option<String>>,
+    #[allow(clippy::option_option)]
     pub policy_tty: Option<Option<String>>,
     pub ttl: Option<String>,
     /// Guest this machine expects; `None` selects the profile's default.
