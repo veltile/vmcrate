@@ -106,12 +106,13 @@ fn beta_has_no_compose_entry_point() {
     let out = env.run(&["compose", "up"], &[]);
     assert_fail(&out, "Compose command removed");
     assert!(out_str(&out).contains("unrecognized subcommand"));
-    assert!(env.calls_log().is_empty());
-    assert!(env.micro_calls_log().is_empty());
+    assert_eq!(env.calls_log(), "");
+    assert_eq!(env.micro_calls_log(), "");
 }
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 #[test]
+#[allow(clippy::too_many_lines, clippy::cognitive_complexity)] // Structural debt (r11-s4d inventory): one pinned end-to-end contract sequence
 fn native_project_binds_runtime_previews_destroy_and_enforces_exec() {
     let env = setup("pj");
     let bundle = env.tmp.join("image");
