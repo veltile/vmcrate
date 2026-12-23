@@ -42,6 +42,7 @@ vmcrate project <validate|plan|prepare|apply|status|exec|stats|tui|logs|stop|des
 | `macos/arm64 full/tart` | Mac на Apple Silicon | [Tart](https://tart.run) 2.42.x | Linux arm64 |
 | `macos/arm64 micro/micro` | Mac на Apple Silicon | пиннированный бинарник `vmicro` (Apple Virtualization) | Linux arm64 |
 | `linux/arm64 micro/micro` | Linux-хост на arm64 | пиннированный бинарник `vmicro` (Firecracker/KVM) | Linux arm64 |
+| `macos/arm64 full/utm` (превью; apply заблокирован) | Mac на Apple Silicon | UTM 5.0.9 в `/Applications/UTM.app` (превью остановленного импорта) | бандл Linux arm64, импортируется остановленным и не запускается |
 
 Всё остальное — хосты Windows, хосты x86-64, `vetu`, Hyper-V (не драйвер проекта),
 любая другая пара
@@ -164,6 +165,7 @@ vmcrate project exec -f veltile.yaml sandbox -- /path/to/program
 |---|---|
 | `vmcrate project validate FILE` | Проверить манифест по схеме; без провайдера и без записи состояния. |
 | `vmcrate project plan` | Показать действия, которые выполнил бы локальный apply. Статичен по контракту. |
+| `vmcrate project prepare` | Только UTM-превью (macOS/arm64): с `--confirm` регистрирует один проверенный, пиннированный по дайджесту, бездисковый UTM-бандл как остановленный импорт; не запускает гостя, не возобновляет его, не повторяет попытки, не усыновляет по имени и не удаляет. `apply` для этого профиля заблокирован. |
 | `vmcrate project apply` | Запустить допущенные машины в порядке `dependsOn`; машины, не зависящие друг от друга, стартуют в порядке имён. |
 | `vmcrate project status` | Наблюдаемое состояние машин проекта. |
 | `vmcrate project exec MACHINE -- ARGV…` | Выполнить argv внутри допущенного гостя. Без shell-интерполяции. |
@@ -173,12 +175,12 @@ vmcrate project exec -f veltile.yaml sandbox -- /path/to/program
 | `vmcrate project stop` | Остановить машины этого проекта; диски сохраняются. |
 | `vmcrate project destroy` | Показать диски остановленных microVM; с `--confirm` удалить их после проверки владения. Для Tart команда недоступна. |
 
-`plan`, `apply`, `status`, `exec`, `stats`, `tui`, `logs`, `stop` и `destroy` принимают
-`-f FILE` (по умолчанию `veltile.yaml`). `exec` принимает `--timeout N` (секунды, 1–300,
-по умолчанию 30) перед `--`. Глобальные флаги: `-v`/`-vv` поднимают уровень логов
-на stderr, `-q` заглушает их. `validate`, `plan`, `status`, `exec` и `stats` принимают
-`-o human` (явный текст) или `-o json`; `apply`, `stop`, `destroy`, `logs` и `tui`
-не принимают `-o`.
+`plan`, `prepare`, `apply`, `status`, `exec`, `stats`, `tui`, `logs`, `stop` и
+`destroy` принимают `-f FILE` (по умолчанию `veltile.yaml`). `exec` принимает
+`--timeout N` (секунды, 1–300, по умолчанию 30) перед `--`. Глобальные флаги:
+`-v`/`-vv` поднимают уровень логов на stderr, `-q` заглушает их. `validate`, `plan`,
+`status`, `exec` и `stats` принимают `-o human` (явный текст) или `-o json`;
+`apply`, `prepare`, `stop`, `destroy`, `logs` и `tui` не принимают `-o`.
 
 ## Вывод: строки или один JSON-документ
 
@@ -246,6 +248,7 @@ vmcrate project exec -f veltile.yaml sandbox -- /path/to/program
 | `macos/arm64 full/tart` | Ранее на живом стенде прошли Plan, первый Apply и штатный Stop через TUI, гостевые Exec/Stats/Logs через CLI. Удаление через CLI прошло только на старой ревизии; сейчас оно намеренно запрещено. Для новых сценариев TUI свежий сквозной прогон не заявлен. |
 | `macos/arm64 micro/micro` | Более ранний CLI E2E на Apple Virtualization прошёл. **Предыдущий TUI-прогон: HOLD.** Apply прошёл, но Stop не подтвердил идентичность процесса (`cannot read process identity`); сквозного PASS для текущего кандидата нет. |
 | `linux/arm64 micro/micro` | **Вложенный стенд PASS:** Linux ARM64 с Firecracker/KVM под root через прямой Apple Virtualization и через UTM. Предыдущий TUI-прогон проверил Plan, отмену, Apply, Stop, возобновление с сохранением данных и подтверждённое удаление с пустым состоянием. Ранее в UTM прошли 26 проверок, включая гостевые Exec/Stats и изоляцию. Отчёт предварительной проверки нативного Linux не доказывает запуск ВМ. Bare metal, запуск без root и x86-64 не подтверждены. |
+| `macos/arm64 full/utm` (превью; apply заблокирован) | Только офлайн-покрытие: `validate`, статический `plan` (`utm-apply-blocked`) и пути остановленного импорта `prepare --confirm` проверяются с фиктивным бинарником `utm`. Записанный отладочный прогон остановленного импорта `04baeed9` (под меткой pre-release-lab-2026-12-23) — смоделированная запись, а не живой импорт. Живая ВМ для этого профиля не заявлена. |
 | Хосты Windows и x86-64 | Не заявлены. CI на Windows проверяет безопасный отказ в неподдерживаемой среде, а не Hyper-V. |
 
 Вложенный Linux-прогон не подтверждает готовность на продакшен-хосте.

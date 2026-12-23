@@ -40,6 +40,7 @@ future Windows work.
 | `macos/arm64 full/tart` | Apple Silicon Mac | [Tart](https://tart.run) 2.42.x | Linux arm64 |
 | `macos/arm64 micro/micro` | Apple Silicon Mac | pinned `vmicro` binary (Apple Virtualization) | Linux arm64 |
 | `linux/arm64 micro/micro` | arm64 Linux host | pinned `vmicro` binary (Firecracker/KVM) | Linux arm64 |
+| `macos/arm64 full/utm` (preview; apply blocked) | Apple Silicon Mac | UTM 5.0.9 in `/Applications/UTM.app` (stopped-import preview) | Linux arm64 bundle, imported stopped and never booted |
 
 Everything else — Windows hosts, x86-64 hosts, `vetu`, Hyper-V (not a project
 driver), any other mode/driver
@@ -159,6 +160,7 @@ producer or publishing record. A micro machine has no network device;
 |---|---|
 | `vmcrate project validate FILE` | Check the manifest against the schema; no provider, no state. |
 | `vmcrate project plan` | Show the actions a local apply would take. Static by contract. |
+| `vmcrate project prepare` | UTM preview only (macOS/arm64): with `--confirm`, register one reviewed, digest-pinned, diskless UTM bundle as a stopped import; never boots, resumes, retries, adopts by name or deletes. `apply` stays blocked for this profile. |
 | `vmcrate project apply` | Start the admitted machines in `dependsOn` order; machines that do not depend on each other start in name order. |
 | `vmcrate project status` | Observed state of the project's machines. |
 | `vmcrate project exec MACHINE -- ARGV…` | Run argv inside an admitted guest. No shell interpolation. |
@@ -168,11 +170,12 @@ producer or publishing record. A micro machine has no network device;
 | `vmcrate project stop` | Stop this project's machines; disks are retained. |
 | `vmcrate project destroy` | Preview owned disks of stopped microVMs; `--confirm` removes them after ownership checks. Tart is refused. |
 
-`plan`, `apply`, `status`, `exec`, `stats`, `tui`, `logs`, `stop` and `destroy` take
-`-f FILE` (default `veltile.yaml`). `exec` takes `--timeout N` (seconds, 1–300, default
-30) before `--`. Global flags: `-v`/`-vv` raise stderr log levels, `-q` silences them.
-`validate`, `plan`, `status`, `exec` and `stats` accept `-o human` (explicit text) or
-`-o json`; `apply`, `stop`, `destroy`, `logs` and `tui` take no `-o`.
+`plan`, `prepare`, `apply`, `status`, `exec`, `stats`, `tui`, `logs`, `stop` and
+`destroy` take `-f FILE` (default `veltile.yaml`). `exec` takes `--timeout N` (seconds,
+1–300, default 30) before `--`. Global flags: `-v`/`-vv` raise stderr log levels, `-q`
+silences them. `validate`, `plan`, `status`, `exec` and `stats` accept `-o human`
+(explicit text) or `-o json`; `apply`, `prepare`, `stop`, `destroy`, `logs` and `tui`
+take no `-o`.
 
 ## Output: rows or one JSON document
 
@@ -240,6 +243,7 @@ them by the status output: [docs/recovery.md](docs/recovery.md).
 | `macos/arm64 full/tart` | Earlier live evidence: TUI Plan, fresh Apply and ordinary Stop; CLI guest Exec/Stats/Logs. CLI Destroy passed on an older revision only and is now intentionally refused. No fresh full E2E is claimed for the new dashboard flows. |
 | `macos/arm64 micro/micro` | An earlier Apple Virtualization CLI E2E passed. **Earlier TUI HOLD:** Apply passed, but Stop could not prove the process identity (`cannot read process identity`); no end-to-end PASS for the current candidate. |
 | `linux/arm64 micro/micro` | **Nested lab PASS:** Firecracker/KVM on Linux ARM64 as root, both with a direct Apple Virtualization lab and in UTM. Earlier TUI checks covered Plan, cancellation, Apply, Stop, resume with data retained, and confirmed Destroy with empty state. An earlier UTM candidate passed 26 checks, including guest Exec/Stats and isolation. A native Linux preflight receipt is not live VM evidence. Native bare metal, non-root and x86-64 remain unverified. |
+| `macos/arm64 full/utm` (preview; apply blocked) | Offline coverage only: `validate`, static `plan` (`utm-apply-blocked`) and the `prepare --confirm` stopped-import paths run against a fake `utm` binary. The recorded stopped-import debug run `04baeed9` (carried by the pre-release-lab-2026-12-23 label) is a mocked record, not a live import. No live VM is claimed for this profile. |
 | Windows and x86-64 hosts | Not claimed. Windows CI tests fail-closed host behavior; it does not exercise Hyper-V. |
 
 These results are not interchangeable: the nested Linux run does not establish
