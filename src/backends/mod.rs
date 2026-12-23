@@ -49,6 +49,7 @@ pub enum BackendKind {
 impl BackendKind {
     /// Parse the `BACKEND` conf value. Reserved kinds parse fine and fail
     /// later in `select` — the same pattern as the reserved `windows` guest OS.
+    #[must_use]
     pub fn parse(value: &str) -> Option<Self> {
         match value {
             "tart" => Some(Self::Tart),
@@ -67,6 +68,7 @@ impl BackendKind {
     }
 
     /// Canonical conf spelling.
+    #[must_use]
     pub fn as_conf(&self) -> &'static str {
         match self {
             Self::Tart => "tart",
@@ -83,6 +85,7 @@ impl BackendKind {
     /// project instead of answering with a generic unknown-backend message.
     /// `None` for every other spelling — callers fall through to their
     /// unknown-backend error.
+    #[must_use]
     pub fn removed_backend_error(value: &str) -> Option<String> {
         match value {
             "openvmm" | "microvm" | "micro-vm" | "microsandbox" => Some(format!(

@@ -15,6 +15,7 @@ use anyhow::Result;
 /// The process exit status for a failed command: the typed project
 /// exit-code contract (`application::exit`), for the binary's single
 /// error printer.
+#[must_use]
 pub fn exit_code(error: &anyhow::Error) -> i32 {
     crate::application::exit::exit_code(error)
 }

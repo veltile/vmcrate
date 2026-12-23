@@ -52,6 +52,7 @@ pub mod theme {
 }
 
 /// Color used to distinguish running VMs from other states.
+#[must_use]
 pub fn state_color(state: &str) -> crossterm::style::Color {
     if state.eq_ignore_ascii_case("running") {
         theme::ACCENT
@@ -60,10 +61,12 @@ pub fn state_color(state: &str) -> crossterm::style::Color {
     }
 }
 /// Prefix marker for the selected row.
+#[must_use]
 pub fn selection_prefix(selected: bool) -> &'static str {
     if selected { "▸ " } else { "  " }
 }
 /// Width reserved for a separator after its content.
+#[must_use]
 pub fn separator_width(content_width: usize) -> usize {
     content_width
 }
@@ -80,6 +83,7 @@ pub struct PaneWidths {
 }
 
 /// Divide a terminal width into VM and detail panes.
+#[must_use]
 pub fn pane_widths(width: usize) -> PaneWidths {
     if width < 80 {
         return PaneWidths {
@@ -114,6 +118,7 @@ pub struct ColumnWidths {
 }
 
 /// Fit VM list columns within the left pane width.
+#[must_use]
 pub fn column_widths(left: usize) -> ColumnWidths {
     // Two marker cells and five separators are part of the pane budget.
     let mut room = left.saturating_sub(2 + 5 + 12);
@@ -138,6 +143,7 @@ pub fn column_widths(left: usize) -> ColumnWidths {
 }
 
 /// Return a moving character window, wrapping the offset within the value.
+#[must_use]
 pub fn sliding_window(value: &str, visible: usize, offset: usize) -> String {
     if visible == 0 {
         return String::new();
@@ -152,6 +158,7 @@ pub fn sliding_window(value: &str, visible: usize, offset: usize) -> String {
 }
 
 /// Truncate text to a character width, using an ellipsis when needed.
+#[must_use]
 pub fn truncate(value: &str, width: usize) -> String {
     if width == 0 {
         return String::new();
@@ -167,6 +174,7 @@ pub fn truncate(value: &str, width: usize) -> String {
 }
 
 /// Center the backdrop horizontally and within the dashboard body vertically.
+#[must_use]
 pub fn backdrop_offset(width: usize, height: usize) -> (usize, usize) {
     if !backdrop_fits(height) {
         return (width.saturating_sub(BACKDROP_WIDTH) / 2, 3);
@@ -177,11 +185,13 @@ pub fn backdrop_offset(width: usize, height: usize) -> (usize, usize) {
 }
 
 /// Whether the terminal is tall enough to show the full backdrop.
+#[must_use]
 pub fn backdrop_fits(height: usize) -> bool {
     height >= BACKDROP_HEIGHT + 4
 }
 
 /// Normalize unknown state labels for display.
+#[must_use]
 pub fn state_text(state: &str) -> &str {
     if state == "?" || state.eq_ignore_ascii_case("unknown") {
         "UNKNOWN"
@@ -191,20 +201,24 @@ pub fn state_text(state: &str) -> &str {
 }
 
 /// Whether the backdrop is visible without a selected VM log or active filter.
+#[must_use]
 pub fn backdrop_visible(has_log: bool, filter: &str) -> bool {
     !has_log && filter.is_empty()
 }
 
 /// Whether the divider is visible at a terminal row.
+#[must_use]
 pub fn divider_visible(log_open: bool, y: usize, height: usize) -> bool {
     log_open && y >= 3 && y < height.saturating_sub(1)
 }
 
 /// Whether the TUI was started inside tmux.
+#[must_use]
 pub fn inside_tmux() -> bool {
     tmux_env_present(std::env::var_os("TMUX").as_deref())
 }
 /// Test the environment value used to detect tmux.
+#[must_use]
 pub fn tmux_env_present(value: Option<&std::ffi::OsStr>) -> bool {
     value.is_some()
 }
