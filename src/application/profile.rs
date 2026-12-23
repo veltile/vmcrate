@@ -12,14 +12,14 @@ use std::fmt;
 use crate::project::TargetSpec;
 
 /// Every profile this candidate claims, in the order used in diagnostics.
-pub(crate) const CLAIMED: &[Profile] = &[
+const CLAIMED: &[Profile] = &[
     Profile::TartFull,
     Profile::VzMicro,
     Profile::FirecrackerMicro,
 ];
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum Host {
+enum Host {
     Macos,
     Linux,
     Windows,
@@ -27,14 +27,14 @@ pub(crate) enum Host {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum Arch {
+enum Arch {
     Aarch64,
     X86_64,
     Other,
 }
 
 /// The host this binary was compiled for.
-pub(crate) fn host() -> Host {
+fn host() -> Host {
     if cfg!(target_os = "macos") {
         Host::Macos
     } else if cfg!(target_os = "linux") {
@@ -46,7 +46,7 @@ pub(crate) fn host() -> Host {
     }
 }
 
-pub(crate) fn arch() -> Arch {
+fn arch() -> Arch {
     if cfg!(target_arch = "aarch64") {
         Arch::Aarch64
     } else if cfg!(target_arch = "x86_64") {
@@ -71,6 +71,7 @@ fn host_label() -> &'static str {
 
 /// An implemented (host, mode, driver) combination.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[allow(clippy::redundant_pub_crate)]
 pub(crate) enum Profile {
     /// Full Linux VM on Apple Silicon macOS through Tart.
     TartFull,
@@ -102,6 +103,7 @@ impl Profile {
 /// the request and a fixed reason so callers never fall back to a string
 /// match on an error message.
 #[derive(Clone, Debug, Eq, PartialEq)]
+#[allow(clippy::redundant_pub_crate)]
 pub(crate) struct Unsupported {
     pub requested: String,
     pub reason: &'static str,
@@ -128,6 +130,7 @@ impl std::error::Error for Unsupported {}
 
 /// Resolve one machine's (mode, driver, target) against the claimed profiles
 /// on this host. `mode`/`driver` are the manifest values verbatim.
+#[allow(clippy::redundant_pub_crate)]
 pub(crate) fn resolve(
     mode: Option<&str>,
     driver: Option<&str>,

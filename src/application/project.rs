@@ -7,11 +7,13 @@ use std::{
 };
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq, serde::Serialize)]
+#[allow(clippy::redundant_pub_crate)]
 pub(crate) struct ProjectScopeKey(pub PathBuf);
 
 /// A static project plan shared by the CLI and dashboard. It neither
 /// contacts the provider nor authorizes a later mutation.
 #[derive(Debug)]
+#[allow(clippy::redundant_pub_crate)]
 pub(crate) struct ProjectPlan {
     pub scope: ProjectScopeKey,
     pub fingerprint: String,
@@ -22,6 +24,7 @@ pub(crate) struct ProjectPlan {
 
 /// A proposed operation, not proof of a runtime state.
 #[derive(Debug)]
+#[allow(clippy::redundant_pub_crate)]
 pub(crate) struct ProjectPlanRow {
     pub machine: String,
     pub action: &'static str,
@@ -30,22 +33,26 @@ pub(crate) struct ProjectPlanRow {
 }
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq, serde::Serialize)]
+#[allow(clippy::redundant_pub_crate)]
 pub(crate) struct MachineKey {
     pub scope: ProjectScopeKey,
     pub machine: String,
 }
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq, serde::Serialize)]
+#[allow(clippy::redundant_pub_crate)]
 pub(crate) struct RunKey {
     pub machine: MachineKey,
     pub generation: String,
     pub attempt: String,
 }
 
+#[allow(clippy::redundant_pub_crate)]
 pub(crate) type VerifiedRunKey = RunKey;
 
 #[derive(Clone, Debug, Eq, PartialEq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
+#[allow(clippy::redundant_pub_crate)]
 pub(crate) enum Binding {
     Verified(RunKey),
     Missing,
@@ -54,23 +61,24 @@ pub(crate) enum Binding {
 }
 
 #[derive(Clone, Copy, Debug)]
+#[allow(clippy::redundant_pub_crate)]
 pub(crate) struct ProbeBudget {
     pub deadline: Instant,
 }
 
 impl ProbeBudget {
-    pub fn remaining(self) -> Duration {
+    pub(crate) fn remaining(self) -> Duration {
         self.deadline.saturating_duration_since(Instant::now())
     }
 
-    pub fn require_remaining(self) -> Result<(), Diagnostic> {
+    pub(crate) fn require_remaining(self) -> Result<(), Diagnostic> {
         if self.remaining().is_zero() {
             return Err(Self::deadline_diagnostic());
         }
         Ok(())
     }
 
-    pub fn deadline_diagnostic() -> Diagnostic {
+    pub(crate) fn deadline_diagnostic() -> Diagnostic {
         Diagnostic {
             code: "runtime_observation_deadline",
             message: "project runtime observation deadline elapsed".into(),
@@ -80,6 +88,7 @@ impl ProbeBudget {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
+#[allow(clippy::redundant_pub_crate)]
 pub(crate) enum RecordedPhase {
     Prepared,
     CreatePending,
@@ -93,6 +102,7 @@ pub(crate) enum RecordedPhase {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
+#[allow(clippy::redundant_pub_crate)]
 pub(crate) enum RuntimePhase {
     Running,
     Stopped,
@@ -100,6 +110,7 @@ pub(crate) enum RuntimePhase {
 
 #[derive(Clone, Debug, Eq, PartialEq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
+#[allow(clippy::redundant_pub_crate)]
 pub(crate) enum Condition {
     Runtime(RuntimePhase),
     AgentReady,
@@ -107,18 +118,21 @@ pub(crate) enum Condition {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, serde::Serialize)]
+#[allow(clippy::redundant_pub_crate)]
 pub(crate) struct Diagnostic {
     pub code: &'static str,
     pub message: String,
 }
 
 #[derive(Clone, Debug, serde::Serialize)]
+#[allow(clippy::redundant_pub_crate)]
 pub(crate) struct Freshness {
     pub observed_at: SystemTime,
     pub source: &'static str,
 }
 
 #[derive(Clone, Debug, serde::Serialize)]
+#[allow(clippy::redundant_pub_crate)]
 pub(crate) struct MachineReport {
     pub key: MachineKey,
     pub phase: RecordedPhase,
@@ -133,6 +147,7 @@ pub(crate) struct MachineReport {
 }
 
 #[derive(Clone, Debug, serde::Serialize)]
+#[allow(clippy::redundant_pub_crate)]
 pub(crate) struct ProjectReport {
     pub scope: ProjectScopeKey,
     pub machines: Vec<MachineReport>,
@@ -142,11 +157,13 @@ pub(crate) struct ProjectReport {
 /// Runtime evidence used while assembling a project report. Compatibility
 /// providers without an observed attempt can still report a runtime state.
 #[derive(Clone, Debug)]
+#[allow(clippy::redundant_pub_crate)]
 pub(crate) struct RuntimeObservation {
     pub state: String,
     pub attempt_id: Option<String>,
 }
 
+#[allow(clippy::redundant_pub_crate)]
 pub(crate) trait ProjectRuntimeObservation: Send + Sync {
     fn observe(
         &self,
@@ -159,12 +176,14 @@ pub(crate) trait ProjectRuntimeObservation: Send + Sync {
 }
 
 #[derive(Clone, Debug)]
+#[allow(clippy::redundant_pub_crate)]
 pub(crate) struct GuestSampleReport {
     pub run: VerifiedRunKey,
     pub binding: Binding,
     pub diagnostics: Vec<Diagnostic>,
 }
 
+#[allow(clippy::redundant_pub_crate)]
 pub(crate) trait ProjectQueries {
     fn project_report(
         &self,
@@ -179,7 +198,7 @@ pub(crate) trait ProjectQueries {
 }
 
 /// Injectable monotonic clock seam for deterministic query adapters and tests.
-pub(crate) trait Clock: Send + Sync {
+trait Clock: Send + Sync {
     fn now(&self) -> Instant;
 }
 
