@@ -250,14 +250,14 @@ impl crate::application::project::ProjectQueries for ProjectScope {
 /// Classification used at lifecycle proof and provider-action boundaries.
 /// Provider errors remain unknown because this layer cannot inspect the
 /// provider's receipt without changing the existing command contract.
-pub(crate) enum ProofVerdict {
+enum ProofVerdict {
     Valid,
     Missing,
     Invalid(String),
     Unknown(String),
 }
 
-pub(crate) fn classify_provider_result(result: Result<()>) -> ProofVerdict {
+fn classify_provider_result(result: Result<()>) -> ProofVerdict {
     match result {
         Ok(()) => ProofVerdict::Valid,
         Err(error) => ProofVerdict::Unknown(format!("{error:#}")),
@@ -272,7 +272,7 @@ fn classify_ownership_result(result: Option<Result<()>>) -> ProofVerdict {
     }
 }
 
-pub(crate) fn require_valid(verdict: ProofVerdict, context: &str) -> Result<()> {
+fn require_valid(verdict: ProofVerdict, context: &str) -> Result<()> {
     match verdict {
         ProofVerdict::Valid => Ok(()),
         ProofVerdict::Missing => bail!("{context}: proof is missing"),
@@ -1277,14 +1277,14 @@ fn apply(scope: &ProjectScope) -> Result<i32> {
 }
 
 #[derive(Debug, Eq, PartialEq)]
-pub(crate) struct ProjectApplyRow {
+pub(in crate::commands) struct ProjectApplyRow {
     pub(crate) machine: String,
     pub(crate) action: &'static str,
 }
 
 /// A single-use approval candidate. The UI must display rows from this value,
 /// then transfer the same value on an explicit confirmation.
-pub(crate) struct ProjectApplyPreview {
+pub(in crate::commands) struct ProjectApplyPreview {
     scope: ProjectScopeKey,
     rows: Vec<ProjectApplyRow>,
     state_dir: PathBuf,
@@ -1305,7 +1305,7 @@ impl ProjectApplyPreview {
     }
 }
 
-pub(crate) struct ProjectApplyOutcome {
+pub(in crate::commands) struct ProjectApplyOutcome {
     /// At most one static-label row per admitted machine, in execution order.
     pub(crate) rows: Vec<ProjectApplyRow>,
     pub(crate) result: Result<i32>,
@@ -1397,7 +1397,10 @@ fn fence_apply_actions(
     Ok((rows, tart_proofs))
 }
 
-pub(crate) fn project_apply_preview(parent: &Ctx, file: &Path) -> Result<ProjectApplyPreview> {
+pub(in crate::commands) fn project_apply_preview(
+    parent: &Ctx,
+    file: &Path,
+) -> Result<ProjectApplyPreview> {
     let scope = ProjectScope::open(parent, file)?;
     let snapshot = manifest_snapshot(&scope)?;
     let root = scope.manifest.parent().context("manifest has no parent")?;
@@ -1444,7 +1447,7 @@ impl ProjectApplyPreview {
     }
 }
 
-pub(crate) fn project_apply_confirm(
+pub(in crate::commands) fn project_apply_confirm(
     parent: &Ctx,
     approval: ProjectApplyPreview,
 ) -> ProjectApplyOutcome {
@@ -2243,7 +2246,7 @@ fn apply_micro_one(
 
 /// Whole-project confirmation created only by the lifecycle adapter.
 #[derive(Debug)]
-pub(crate) struct ProjectStopPreview {
+pub(in crate::commands) struct ProjectStopPreview {
     pub scope: ProjectScopeKey,
     pub targets: Vec<String>,
     proof: StopProof,
@@ -2258,7 +2261,7 @@ struct StopProof {
     targets: Vec<StopTarget>,
 }
 
-pub(crate) struct ProjectStopOutcome {
+pub(in crate::commands) struct ProjectStopOutcome {
     pub rows: Vec<String>,
     pub result: Result<i32>,
 }
@@ -2286,7 +2289,10 @@ fn stale_stop_preview() -> anyhow::Error {
     invalid("project changed after Stop preview; open a new preview".to_owned())
 }
 
-pub(crate) fn project_stop_preview(parent: &Ctx, manifest: &Path) -> Result<ProjectStopPreview> {
+pub(in crate::commands) fn project_stop_preview(
+    parent: &Ctx,
+    manifest: &Path,
+) -> Result<ProjectStopPreview> {
     let scope = ProjectScope::open(parent, manifest)?;
     let key = ProjectScopeKey(scope.manifest.clone());
     let manifest_fingerprint = manifest_fingerprint(&scope)?;
@@ -2309,7 +2315,7 @@ pub(crate) fn project_stop_preview(parent: &Ctx, manifest: &Path) -> Result<Proj
     })
 }
 
-pub(crate) fn project_stop_confirm(
+pub(in crate::commands) fn project_stop_confirm(
     parent: &Ctx,
     preview: ProjectStopPreview,
 ) -> ProjectStopOutcome {
@@ -2654,13 +2660,13 @@ fn destroy(scope: &ProjectScope, confirmed: bool) -> Result<i32> {
 }
 
 /// Single-use capability. Display rows are not used to authorize deletion.
-pub(crate) struct ProjectDestroyPreview {
+pub(in crate::commands) struct ProjectDestroyPreview {
     pub scope: ProjectScopeKey,
     pub targets: Vec<String>,
     proof: DestroyProof,
 }
 
-pub(crate) struct ProjectDestroyOutcome {
+pub(in crate::commands) struct ProjectDestroyOutcome {
     pub rows: Vec<String>,
     pub result: Result<i32>,
 }
@@ -2850,7 +2856,7 @@ fn destroy_admission(scope: &ProjectScope, current: &ProjectState) -> Result<()>
     Ok(())
 }
 
-pub(crate) fn project_destroy_preview(
+pub(in crate::commands) fn project_destroy_preview(
     parent: &Ctx,
     manifest: &Path,
 ) -> Result<ProjectDestroyPreview> {
@@ -2877,7 +2883,7 @@ pub(crate) fn project_destroy_preview(
     })
 }
 
-pub(crate) fn project_destroy_confirm(
+pub(in crate::commands) fn project_destroy_confirm(
     parent: &Ctx,
     preview: ProjectDestroyPreview,
 ) -> ProjectDestroyOutcome {
@@ -3670,7 +3676,7 @@ fn query_project_report(
 
 /// Open a canonical read-only scope and calculate the same static plan
 /// for either frontend. No lifecycle confirmation token is issued.
-pub(crate) fn project_plan(parent: &Ctx, manifest: &Path) -> Result<ProjectPlan> {
+pub(in crate::commands) fn project_plan(parent: &Ctx, manifest: &Path) -> Result<ProjectPlan> {
     static_plan(&ProjectScope::open(parent, manifest)?)
 }
 
