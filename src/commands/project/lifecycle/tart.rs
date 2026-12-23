@@ -256,7 +256,18 @@ pub(super) fn apply_proof(
         }
     }
     let runtime_path = slot(scope, name).join(RUNTIME_FILE);
-    if !fs::symlink_metadata(&runtime_path)?.is_file() {
+    let runtime_meta = match fs::symlink_metadata(&runtime_path) {
+        Ok(meta) => meta,
+        // The holder retracts the published identity once the child exits,
+        // so a proof asked after the attempt ended finds no runtime file.
+        Err(error) if error.kind() == ErrorKind::NotFound => {
+            return Err(invalid(format!(
+                "{name}: the exact Tart attempt is no longer live"
+            )));
+        }
+        Err(error) => return Err(error.into()),
+    };
+    if !runtime_meta.is_file() {
         return Err(invalid(format!(
             "{name}: Tart runtime proof is not a regular file"
         )));
