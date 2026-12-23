@@ -1,5 +1,6 @@
 use super::*;
 
+#[allow(clippy::unwrap_used)] // fixture helper: unwrap mirrors the #[test]-body allowance
 fn vacancy_fixture() -> (crate::testutil::TempDir, Ctx, PathBuf) {
     let fixture = crate::testutil::TempDir::new(&std::env::temp_dir(), "dashboard-destroy");
     let manifest = fixture.join("veltile.yaml");
@@ -52,7 +53,7 @@ fn stale_manifest_never_saves_or_calls_a_provider() {
     fs::write(&fixture.manifest, format!("{}# edit\n", manifest_bytes())).unwrap();
     let result = project_destroy_confirm(&fixture.parent, &preview);
     assert!(result.result.unwrap_err().to_string().contains("stale"));
-    assert!(result.rows.is_empty());
+    assert_eq!(result.rows, [] as [String; 0]);
     assert!(!fixture.purges.exists());
     assert_eq!(fs::read(registry).unwrap(), before);
 }
@@ -81,6 +82,10 @@ struct Populated {
     purges: PathBuf,
 }
 
+#[allow(clippy::unwrap_used)]
+// fixture helper: unwrap mirrors the #[test]-body allowance
+// Structural debt (r11-s5 inventory): fixture assembly sequence whose assertion order stays untouched; a behavior-preserving split needs its own reviewed brief.
+#[allow(clippy::too_many_lines)]
 fn populated_fixture() -> Populated {
     use std::os::unix::fs::PermissionsExt as _;
     let (fixture, mut parent, manifest) = vacancy_fixture();
@@ -151,7 +156,7 @@ exit 2
                 operation: Some("create".into()),
                 phase: Phase::Stopped,
                 utm_import: None,
-                launch_events: Default::default(),
+                launch_events: crate::metrics::LaunchEvents::default(),
             },
         );
     }
@@ -178,7 +183,7 @@ fn second_target_disk_replacement_fences_first_target_before_mutation() {
     fs::rename(replacement, &fixture.disk).unwrap();
     let result = project_destroy_confirm(&fixture.parent, &preview);
     assert!(result.result.unwrap_err().to_string().contains("stale"));
-    assert!(result.rows.is_empty());
+    assert_eq!(result.rows, [] as [String; 0]);
     assert!(!fixture.purges.exists());
     assert_eq!(fs::read(registry).unwrap(), before);
 }

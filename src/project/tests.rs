@@ -17,7 +17,7 @@ fn doc(yaml: &str) -> Result<ProjectDocument, LoadError> {
 /// refused by the strict schema before validation runs.
 #[test]
 fn golden_document_parses_with_every_documented_field() {
-    let parsed = doc(r#"
+    let parsed = doc(r"
 apiVersion: veltile.dev/v1alpha1
 kind: Project
 machines:
@@ -36,7 +36,7 @@ machines:
       network: { mode: deny }
       exec: { mode: allow }
     ttl: 30m
-"#)
+")
     .unwrap();
     assert_eq!(parsed.machines.len(), 1);
     let machine = &parsed.machines[0];
@@ -55,6 +55,7 @@ machines:
 }
 
 #[test]
+#[allow(clippy::panic)] // fixture helper: a wrong decode outcome is the test failure
 fn unknown_fields_and_wrong_headers_are_refused() {
     // Unknown field: the strict decoder refuses the whole document and
     // names the field and its location.
@@ -83,8 +84,9 @@ fn unknown_fields_and_wrong_headers_are_refused() {
 }
 
 #[test]
+#[allow(clippy::panic)] // fixture helper: a wrong decode outcome is the test failure
 fn document_level_violations_name_field_paths_and_codes() {
-    let LoadError::Invalid(violations) = doc(r#"
+    let LoadError::Invalid(violations) = doc(r"
 apiVersion: veltile.dev/v1alpha1
 kind: Project
 machines:
@@ -96,7 +98,7 @@ machines:
     resources:
       cpu: 0
   - name: a
-"#)
+")
     .expect_err("the document must fail") else {
         panic!("expected Invalid");
     };
@@ -139,7 +141,7 @@ fn narrowing_never_widens_the_upper_layer() {
     // Narrowing below the ceiling is accepted.
     let (value, violations) = narrow_scalar(Some(4), Some(2), "cpu", PolicyLayer::Machine);
     assert_eq!(value, Some(2));
-    assert!(violations.is_empty());
+    assert_eq!(violations, [] as [Violation; 0]);
     // Absence composes on either side.
     assert_eq!(
         narrow_scalar(None, Some(2), "cpu", PolicyLayer::Machine).0,
@@ -155,6 +157,7 @@ fn narrowing_never_widens_the_upper_layer() {
     );
 }
 
+#[allow(clippy::panic)] // fixture helper: an undecoded fixture is the test failure
 fn codes_of(yaml: &str) -> Vec<(&'static str, String)> {
     let LoadError::Invalid(violations) = doc(yaml).expect_err("must fail") else {
         panic!("expected Invalid");

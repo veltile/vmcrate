@@ -128,6 +128,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::panic)] // fixture helper: a missing reserved-code mapping is the test failure
     fn guest_statuses_pass_through_and_reserved_codes_are_typed() {
         // Everything up to 125 is the guest's own status by the runtime
         // contract, whatever the runtime itself may have meant by it.

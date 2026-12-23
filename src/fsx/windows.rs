@@ -22,21 +22,27 @@ fn unsupported() -> io::Error {
 }
 
 /// Fail closed: no ACL-aware directory creation yet.
+// The same strict-lint ping-pong as the `fsx` seam records it: the parent chain
+// is not exported, so neither `pub` nor private compiles clean; allowed per site.
+#[allow(clippy::redundant_pub_crate)]
 pub(crate) fn create_dir_all(_dir: &Path, _mode: u32) -> io::Result<()> {
     Err(unsupported())
 }
 
 /// Fail closed: no `O_NOFOLLOW`-equivalent temp-file creation yet.
+#[allow(clippy::redundant_pub_crate)]
 pub(crate) fn create_new_file(_path: &Path, _mode: u32) -> io::Result<fs::File> {
     Err(unsupported())
 }
 
 /// Fail closed: `MoveFileEx`-based atomic replace is not implemented yet.
+#[allow(clippy::redundant_pub_crate)]
 pub(crate) fn rename_over(_from: &Path, _to: &Path) -> io::Result<()> {
     Err(unsupported())
 }
 
 /// Fail closed: directory fsync has no portable Windows equivalent here yet.
+#[allow(clippy::redundant_pub_crate)]
 pub(crate) fn sync_dir(_dir: &Path) -> io::Result<()> {
     Err(unsupported())
 }
@@ -45,6 +51,7 @@ pub(crate) fn sync_dir(_dir: &Path) -> io::Result<()> {
 // Mirror of the Unix seam (same surface on both sides); no platform-neutral
 // caller yet, so silence dead_code on targets where tests don't compile.
 #[allow(dead_code)]
+#[allow(clippy::redundant_pub_crate)]
 pub(crate) fn symlink(_original: &Path, _link: &Path) -> io::Result<()> {
     Err(unsupported())
 }
@@ -53,6 +60,7 @@ pub(crate) fn symlink(_original: &Path, _link: &Path) -> io::Result<()> {
 // Mirror of the Unix seam (same surface on both sides); no platform-neutral
 // caller yet, so silence dead_code on targets where tests don't compile.
 #[allow(dead_code)]
+#[allow(clippy::redundant_pub_crate)]
 pub(crate) fn file_mode(_path: &Path) -> io::Result<u32> {
     Err(unsupported())
 }
@@ -67,7 +75,7 @@ mod tests {
     fn every_seam_operation_fails_closed_with_unsupported() {
         let probe = std::env::temp_dir();
         let results = [
-            create_dir_all(&probe, 0o700).map(|_| ()),
+            create_dir_all(&probe, 0o700),
             create_new_file(&probe.join("vmcrate-seam-probe"), 0o600).map(|_| ()),
             rename_over(&probe.join("a"), &probe.join("b")),
             sync_dir(&probe),

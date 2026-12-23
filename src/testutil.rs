@@ -12,18 +12,21 @@ static COUNTER: AtomicU64 = AtomicU64::new(0);
 ///
 /// Policy-relevant tests must create their directories outside system zones
 /// (under `$HOME/Dev` on macOS); pure filesystem tests may use the OS temp dir.
-pub struct TempDir(PathBuf);
+// The same strict-lint ping-pong as the `fsx` seam records it: `pub` trips
+// `unreachable_pub`, private breaks the crate-wide helper use; allowed per site.
+#[allow(clippy::redundant_pub_crate)]
+pub(crate) struct TempDir(PathBuf);
 
 impl TempDir {
     /// Create `root/tag-pid-N`.
-    pub fn new(root: &Path, tag: &str) -> Self {
+    pub(crate) fn new(root: &Path, tag: &str) -> Self {
         let n = COUNTER.fetch_add(1, Ordering::SeqCst);
         let path = root.join(format!("{tag}-{}-{n}", std::process::id()));
         fs::create_dir_all(&path).expect("create test temp dir");
         Self(path)
     }
 
-    pub fn path(&self) -> &Path {
+    pub(crate) fn path(&self) -> &Path {
         &self.0
     }
 }
