@@ -70,7 +70,7 @@ fn green_filter_key_handles_text_backspace_escape_and_enter() {
     assert_eq!(filter, "A");
     assert_eq!(filter_key(&mut filter, KeyCode::Enter), FilterAction::Apply);
     assert_eq!(filter_key(&mut filter, KeyCode::Esc), FilterAction::Cancel);
-    assert!(filter.is_empty());
+    assert_eq!(filter, "");
 }
 
 #[test]
@@ -219,7 +219,7 @@ fn command_input_escape_cancels_and_history_cycles() {
         command_input_key(&mut input, &history, &mut index, KeyCode::Down),
         CommandInputAction::Next
     );
-    assert!(input.is_empty());
+    assert_eq!(input, "");
     assert_eq!(
         command_input_key(&mut input, &history, &mut index, KeyCode::Esc),
         CommandInputAction::Cancel
@@ -317,64 +317,43 @@ mod project_metrics_lane {
         }
     }
 
-    impl Env {
-        /// One admitted micro machine `demo` in phase `phase`, a registry
-        /// the test writes directly, and a fake vmicro whose answers are
-        /// baked paths; `stats_status` is the optional document status the
-        /// fake answers instead of the ok sample (the FAKE_MICRO_STATS_STATUS
-        /// knob of the shared fake).
-        fn new(tag: &str, phase: &str, stats_status: Option<&str>) -> Self {
-            static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-            let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            let root = std::env::temp_dir().join(format!(
-                "bw-tui-metrics-{}-{}-{tag}-{n}",
-                std::process::id(),
-                SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
+    /// The one-machine manifest the metrics lane reads; returns the manifest
+    /// path and the owner id derived from it.
+    fn write_manifest_and_owner(root: &std::path::Path) -> (PathBuf, String) {
+        let manifest = root.join("veltile.yaml");
+        fs::write(
+            &manifest,
+            "apiVersion: veltile.dev/v1alpha1\nkind: Project\nmachines:\n  - name: demo\n    mode: micro\n    driver: micro\n    image: ./image\n    imageDigest: sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n",
+        )
+        .unwrap();
+        let owner = format!(
+            "p{:x}",
+            sha2::Sha256::digest(
+                manifest
+                    .canonicalize()
                     .unwrap()
-                    .as_nanos(),
-            ));
-            fs::create_dir_all(&root).unwrap();
-            let machine = "demo".to_owned();
-            let generation = "abababababababababababababababab".to_owned();
-            let attempt = "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd".to_owned();
-
-            let manifest = root.join("veltile.yaml");
-            fs::write(
-                &manifest,
-                "apiVersion: veltile.dev/v1alpha1\nkind: Project\nmachines:\n  - name: demo\n    mode: micro\n    driver: micro\n    image: ./image\n    imageDigest: sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n",
+                    .as_os_str()
+                    .as_encoded_bytes()
             )
-            .unwrap();
-            let owner = format!(
-                "p{:x}",
-                sha2::Sha256::digest(
-                    manifest
-                        .canonicalize()
-                        .unwrap()
-                        .as_os_str()
-                        .as_encoded_bytes()
-                )
-            );
+        );
+        (manifest, owner)
+    }
 
-            let state = root.join("state");
-            let scope = state.join("p").join(&owner[..25]);
-            fs::create_dir_all(&scope).unwrap();
-            let registry = serde_json::json!({"owner": owner, "machines": {"demo": {
-                "phase": phase, "generation": generation, "attempt_id": attempt,
-                "desired": {"image": "fixture", "digest": "fixture", "cpu": 1, "memory": 384, "exec": false}
-            }}});
-            fs::write(scope.join("project.json"), registry.to_string()).unwrap();
-
-            // The fake vmicro: status answers the exact baked binding,
-            // stats answers the ok sample or the knob status. Every argv
-            // lands in the calls log the assertions read.
-            let fake = root.join("fake");
-            fs::create_dir_all(&fake).unwrap();
-            let micro = fake.join("vmicro");
-            fs::write(
-                &micro,
-                format!(
-                    r#"#!/bin/sh
+    /// The fake vmicro script: status answers the exact baked binding, stats
+    /// answers the ok sample or the knob status. Every argv lands in the
+    /// calls log the assertions read.
+    fn write_fake_micro(
+        fake: &std::path::Path,
+        generation: &str,
+        attempt: &str,
+        owner: &str,
+    ) -> PathBuf {
+        fs::create_dir_all(fake).unwrap();
+        let micro = fake.join("vmicro");
+        fs::write(
+            &micro,
+            format!(
+                r#"#!/bin/sh
 FAKE="{fake_dir}"
 LOG="$FAKE/vmicro-calls.log"
 printf '%s\n' "$*" >> "$LOG"
@@ -396,14 +375,55 @@ esac
 echo "fake vmicro: unknown verb: $cmd" >&2
 exit 2
 "#,
-                    fake_dir = fake.display(),
-                    generation = generation,
-                    attempt = attempt,
-                    owner = owner,
-                ),
-            )
-            .unwrap();
-            fs::set_permissions(&micro, fs::Permissions::from_mode(0o755)).unwrap();
+                fake_dir = fake.display(),
+                generation = generation,
+                attempt = attempt,
+                owner = owner,
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&micro, fs::Permissions::from_mode(0o755)).unwrap();
+        micro
+    }
+
+    impl Env {
+        /// One admitted micro machine `demo` in phase `phase`, a registry
+        /// the test writes directly, and a fake vmicro whose answers are
+        /// baked paths; `stats_status` is the optional document status the
+        /// fake answers instead of the ok sample (the `FAKE_MICRO_STATS_STATUS`
+        /// knob of the shared fake).
+        fn new(tag: &str, phase: &str, stats_status: Option<&str>) -> Self {
+            static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+            let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let root = std::env::temp_dir().join(format!(
+                "bw-tui-metrics-{}-{}-{tag}-{n}",
+                std::process::id(),
+                SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos(),
+            ));
+            fs::create_dir_all(&root).unwrap();
+            let machine = "demo".to_owned();
+            let generation = "abababababababababababababababab".to_owned();
+            let attempt = "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd".to_owned();
+
+            let (manifest, owner) = write_manifest_and_owner(&root);
+
+            let state = root.join("state");
+            let scope = state.join("p").join(&owner[..25]);
+            fs::create_dir_all(&scope).unwrap();
+            let registry = serde_json::json!({"owner": owner, "machines": {"demo": {
+                "phase": phase, "generation": generation, "attempt_id": attempt,
+                "desired": {"image": "fixture", "digest": "fixture", "cpu": 1, "memory": 384, "exec": false}
+            }}});
+            fs::write(scope.join("project.json"), registry.to_string()).unwrap();
+
+            // The fake vmicro: status answers the exact baked binding,
+            // stats answers the ok sample or the knob status. Every argv
+            // lands in the calls log the assertions read.
+            let fake = root.join("fake");
+            let micro = write_fake_micro(&fake, &generation, &attempt, &owner);
             if let Some(status) = stats_status {
                 fs::write(fake.join("stats-status"), status).unwrap();
             }
