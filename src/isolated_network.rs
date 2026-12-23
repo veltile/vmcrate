@@ -200,12 +200,14 @@ pub struct HolderConfig {
     pub log_path: PathBuf,
     pub home: Option<PathBuf>,
     /// Where the holder publishes `{pid, start_seconds}` of the Tart child
-    /// as soon as it is running (0600, atomic).
+    /// as soon as it is running (0600, atomic) and retracts it once the
+    /// child has exited.
     pub runtime_path: PathBuf,
 }
 
 /// Entry point of the hidden holder process. Returns the Tart child's exit
-/// status code; a launch failure is an error and publishes nothing.
+/// status code; a launch failure is an error and publishes nothing, and the
+/// publication is retracted once the child is gone.
 #[cfg(unix)]
 pub fn serve_holder(config: HolderConfig) -> Result<i32> {
     let mut vm = IsolatedVm::launch(IsolatedNetworkConfig {
@@ -228,6 +230,10 @@ pub fn serve_holder(config: HolderConfig) -> Result<i32> {
     // The holder never kills the VM on exit: Drop only acts while the child
     // is running, and the child has just exited.
     drop(vm);
+    // The child is gone, so the published identity can never be live again:
+    // retract it, so a start doomed after the publication (still alive when
+    // it was written, refusing afterwards) leaves nothing behind.
+    retract_published_identity(&config.runtime_path, &identity)?;
     Ok(status.code().unwrap_or(1))
 }
 
@@ -245,6 +251,24 @@ pub(crate) fn publish_identity(
         bail!("runtime directory must be a real directory with mode 0700");
     }
     crate::fsx::write_atomic(path, &serde_json::to_string(identity)?, 0o600)
+}
+
+/// Retract the holder's publication once its child is gone. The file is
+/// removed only when it still holds exactly the identity this holder
+/// published: a missing or different file belongs to another attempt and is
+/// never touched. This enforces the documented design — a VM that never ran
+/// published nothing — for a child that was alive at publication and exited
+/// right after it, and every reader verifies the kernel's own record anyway.
+#[cfg(unix)]
+fn retract_published_identity(
+    path: &std::path::Path,
+    identity: &crate::backends::tart::ProcessIdentity,
+) -> Result<()> {
+    if read_published_identity(path).as_ref() != Some(identity) {
+        return Ok(());
+    }
+    fs::remove_file(path)
+        .with_context(|| format!("cannot retract the published identity {}", path.display()))
 }
 
 /// Read a published identity; a missing or unreadable file is `None`.
@@ -270,12 +294,45 @@ impl Drop for IsolatedVm {
 #[cfg(all(test, unix))]
 #[allow(clippy::items_after_test_module)] // test module precedes staged helpers; moving them would churn the file
 mod tests {
-    use super::{clear_cloexec, datagram_pair};
+    use super::{clear_cloexec, datagram_pair, retract_published_identity};
+    use crate::backends::tart::ProcessIdentity;
+    use std::fs;
     use std::mem::size_of;
     use std::os::fd::AsRawFd;
     use std::os::unix::process::CommandExt;
     use std::process::Command;
     use std::time::Duration;
+
+    #[test]
+    fn retraction_removes_only_the_identity_the_holder_published() {
+        let dir = std::env::temp_dir().join(format!(
+            "vmcrate-retract-{}-{}",
+            std::process::id(),
+            line!()
+        ));
+        let path = dir.join("runtime.json");
+        let identity = ProcessIdentity {
+            pid: 4242,
+            start_seconds: 7,
+        };
+        fs::create_dir_all(&dir).unwrap();
+        // Nothing published yet: nothing to retract.
+        retract_published_identity(&path, &identity).unwrap();
+        assert!(!path.exists());
+        // Another attempt's publication is never touched.
+        let other = ProcessIdentity {
+            pid: 4243,
+            start_seconds: 7,
+        };
+        fs::write(&path, serde_json::to_string(&other).unwrap()).unwrap();
+        retract_published_identity(&path, &identity).unwrap();
+        assert!(path.exists());
+        // The holder's own publication goes.
+        fs::write(&path, serde_json::to_string(&identity).unwrap()).unwrap();
+        retract_published_identity(&path, &identity).unwrap();
+        assert!(!path.exists());
+        fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn selected_datagram_fd_stays_connected_across_exec() {
