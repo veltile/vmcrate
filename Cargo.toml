@@ -1,6 +1,6 @@
 [package]
 name = "vmcrate"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2024"
 description = "vmcrate — declarative VM projects for safe AI agent work"
 repository = "https://github.com/veltile/vmcrate"

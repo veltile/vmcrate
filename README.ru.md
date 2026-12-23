@@ -12,7 +12,7 @@ vmcrate project <validate|plan|prepare|apply|status|exec|stats|tui|logs|stop|des
 
 > [English version](README.md) · [Вики пользователя](wiki/README.md) · [Оглавление документации](docs/README.md)
 
-Релиз (0.1.1) поставляет только эту поверхность. Прежний императивный
+Релиз (0.1.2) поставляет только эту поверхность. Прежний императивный
 менеджер VM и его команды (`create`, `start`, `rm`, `compose`, `run`, `init`, …),
 режим GUI-десктопа, хост-маунты, секреты, OAuth, песочницы, Sandboxfile, а также
 драйвер vetu удалены; история релизов живёт в Git. Hyper-V — не драйвер проекта:
@@ -251,7 +251,7 @@ vmcrate project exec -f veltile.yaml sandbox -- /path/to/program
 Вложенный Linux-прогон не подтверждает готовность на продакшен-хосте.
 Маршруты между гостями пока не реализованы. Подробнее:
 [матрица поддержки](docs/support-matrix.md), [E2E-рецепт](docs/e2e.md) и
-[заметки о релизе](docs/releases/0.1.1.md).
+[заметки о релизе](docs/releases/0.1.2.md).
 
 ## Разработка
 
