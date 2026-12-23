@@ -53,6 +53,50 @@ const REMOVED: &[&[&str]] = &[
     &["stack", "up"],
 ];
 
+/// Subcommand names the `--help` output must never advertise (the word may
+/// still occur inside help prose, so the assertions anchor on the line start).
+const FORBIDDEN_HELP_NAMES: &[&str] = &[
+    "run",
+    "attach",
+    "create",
+    "start",
+    "exec",
+    "ssh",
+    "delegate",
+    "compose",
+    "ps",
+    "utm",
+    "docker",
+    "build",
+    "init",
+    "info",
+    "stats",
+    "doctor",
+    "tui",
+    "sandboxes",
+    "kits",
+    "skills",
+    "runs",
+    "policy",
+    "oauth",
+    "secret",
+    "mount",
+    "net",
+    "os",
+    "provider",
+    "pull",
+    "provision",
+    "cp",
+    "sync",
+    "events",
+    "logs",
+    "restart",
+    "rm",
+    "stop",
+    "ip",
+    "keyinstall",
+];
+
 struct Fixture(PathBuf);
 
 /// Per-call sequence number: the clock ticks behind the parallel test
@@ -130,18 +174,16 @@ fn removed_subcommands_are_rejected_by_the_parser_without_touching_state() {
     for args in REMOVED {
         let output = fixture.command(args).output().unwrap();
         let code = output.status.code().unwrap_or_default();
-        assert_ne!(code, 0, "'{:?}' must exit non-zero", args);
+        assert_ne!(code, 0, "'{args:?}' must exit non-zero");
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(
             stderr.contains("unrecognized subcommand"),
-            "'{:?}' must be a clap parse error, got: {stderr}",
-            args
+            "'{args:?}' must be a clap parse error, got: {stderr}"
         );
         // nothing leaked onto stdout either
         assert!(
             String::from_utf8_lossy(&output.stdout).trim().is_empty(),
-            "'{:?}' must not produce output before the parse error",
-            args
+            "'{args:?}' must not produce output before the parse error"
         );
     }
 
@@ -165,17 +207,15 @@ fn removed_subcommands_never_create_a_state_dir() {
     let fixture = Fixture::new(false);
     for args in REMOVED {
         let output = fixture.command(args).output().unwrap();
-        assert_ne!(output.status.code(), Some(0), "'{:?}'", args);
+        assert_ne!(output.status.code(), Some(0), "'{args:?}'");
         assert!(
             String::from_utf8_lossy(&output.stderr).contains("unrecognized subcommand"),
-            "'{:?}': {stderr}",
-            args,
+            "'{args:?}': {stderr}",
             stderr = String::from_utf8_lossy(&output.stderr)
         );
         assert!(
             !fixture.state_dir().exists(),
-            "'{:?}' created the state directory",
-            args
+            "'{args:?}' created the state directory"
         );
     }
 }
@@ -206,49 +246,8 @@ fn help_lists_only_the_project_surface() {
     assert_eq!(listed.len(), 1, "exactly one subcommand listed: {help:?}");
     assert!(listed[0].trim().starts_with("project"), "{help}");
 
-    // no removed subcommand name appears as a command (the word may still
-    // occur inside help prose, so anchor on the line start)
-    for name in [
-        "run",
-        "attach",
-        "create",
-        "start",
-        "exec",
-        "ssh",
-        "delegate",
-        "compose",
-        "ps",
-        "utm",
-        "docker",
-        "build",
-        "init",
-        "info",
-        "stats",
-        "doctor",
-        "tui",
-        "sandboxes",
-        "kits",
-        "skills",
-        "runs",
-        "policy",
-        "oauth",
-        "secret",
-        "mount",
-        "net",
-        "os",
-        "provider",
-        "pull",
-        "provision",
-        "cp",
-        "sync",
-        "events",
-        "logs",
-        "restart",
-        "rm",
-        "stop",
-        "ip",
-        "keyinstall",
-    ] {
+    // no removed subcommand name appears as a command
+    for &name in FORBIDDEN_HELP_NAMES {
         assert!(
             !commands
                 .lines()

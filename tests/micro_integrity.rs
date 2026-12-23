@@ -5,9 +5,10 @@
 
 mod common;
 
-use common::{assert_fail, assert_success, setup};
+use common::{Env, assert_fail, assert_success, setup};
 use sha2::{Digest, Sha256};
 use std::fs;
+use std::path::Path;
 
 #[test]
 fn project_runs_only_a_vmicro_matching_the_configured_digest() {
@@ -144,12 +145,65 @@ fn image_digest_refusal_names_the_machine_the_bundle_and_both_digests() {
 /// The documented socket-path rule (`docs/e2e.md`, `docs/support-matrix.md`):
 /// the control socket is
 /// `<VMCRATE_STATE_DIR>/p/<owner, 25 chars>/micro/<machine>/rpc.sock` and an
-/// AF_UNIX path is capped at 104 bytes, so
+/// `AF_UNIX` path is capped at 104 bytes, so
 /// `len(VMCRATE_STATE_DIR) <= 59 - len(longest micro machine name)`. One byte
 /// past the boundary is refused with the typed message before any effect —
 /// the fake vmicro is never invoked and nothing is created under the state
 /// directory — while the boundary itself (`len(state) + len(name) == 59`) is
 /// accepted.
+/// An over-long state directory must be refused by `plan` and `apply`
+/// before any effect: nothing is created and the fake vmicro is never
+/// invoked beyond the read-only identity probes.
+fn assert_over_long_state_dir_refused_before_any_effect(
+    env: &Env,
+    name: &str,
+    file: &str,
+    overlong: &Path,
+) {
+    let plan = env.run(
+        &["project", "plan", "-f", file],
+        &[("VMCRATE_STATE_DIR", overlong.to_str().unwrap())],
+    );
+    assert_fail(&plan, "an over-long state dir must be refused by plan");
+    let text = common::out_str(&plan);
+    assert!(
+        text.contains(&format!(
+            "'{name}': project socket path is too long; choose a shorter VMCRATE_STATE_DIR"
+        )),
+        "{text}"
+    );
+    assert!(
+        !overlong.exists(),
+        "the refused plan still created the state directory"
+    );
+    assert!(
+        env.micro_calls_log().is_empty(),
+        "the refused plan still invoked vmicro: {}",
+        env.micro_calls_log()
+    );
+
+    // apply repeats the same check under the project lock, still before the
+    // first effect (the identity probes it runs are read-only).
+    let bin = env.micro_shim.to_str().unwrap();
+    let trusted = format!("{:x}", Sha256::digest(fs::read(bin).unwrap()));
+    let apply = env.run(
+        &["project", "apply", "-f", file],
+        &[
+            ("VMCRATE_STATE_DIR", overlong.to_str().unwrap()),
+            ("VMCRATE_MICRO_BIN", bin),
+            ("VMCRATE_MICRO_SHA256", trusted.as_str()),
+        ],
+    );
+    assert_fail(&apply, "an over-long state dir must be refused by apply");
+    let text = common::out_str(&apply);
+    assert!(text.contains("project socket path is too long"), "{text}");
+    assert!(
+        !env.micro_calls_log().contains("spawn"),
+        "the refused apply still spawned a machine: {}",
+        env.micro_calls_log()
+    );
+}
+
 #[test]
 fn state_dir_longer_than_59_minus_machine_name_refuses_before_any_effect_boundary_accepted() {
     let env = setup("sl");
@@ -183,49 +237,7 @@ fn state_dir_longer_than_59_minus_machine_name_refuses_before_any_effect_boundar
     };
     let boundary = state_dir(59 - name.len()); // accepted: sum == 59
     let overlong = state_dir(60 - name.len()); // refused: sum == 60
-
-    let plan = env.run(
-        &["project", "plan", "-f", &file],
-        &[("VMCRATE_STATE_DIR", overlong.to_str().unwrap())],
-    );
-    assert_fail(&plan, "an over-long state dir must be refused by plan");
-    let text = common::out_str(&plan);
-    assert!(
-        text.contains(&format!(
-            "'{name}': project socket path is too long; choose a shorter VMCRATE_STATE_DIR"
-        )),
-        "{text}"
-    );
-    assert!(
-        !overlong.exists(),
-        "the refused plan still created the state directory"
-    );
-    assert!(
-        env.micro_calls_log().is_empty(),
-        "the refused plan still invoked vmicro: {}",
-        env.micro_calls_log()
-    );
-
-    // apply repeats the same check under the project lock, still before the
-    // first effect (the identity probes it runs are read-only).
-    let bin = env.micro_shim.to_str().unwrap();
-    let trusted = format!("{:x}", Sha256::digest(fs::read(bin).unwrap()));
-    let apply = env.run(
-        &["project", "apply", "-f", &file],
-        &[
-            ("VMCRATE_STATE_DIR", overlong.to_str().unwrap()),
-            ("VMCRATE_MICRO_BIN", bin),
-            ("VMCRATE_MICRO_SHA256", trusted.as_str()),
-        ],
-    );
-    assert_fail(&apply, "an over-long state dir must be refused by apply");
-    let text = common::out_str(&apply);
-    assert!(text.contains("project socket path is too long"), "{text}");
-    assert!(
-        !env.micro_calls_log().contains("spawn"),
-        "the refused apply still spawned a machine: {}",
-        env.micro_calls_log()
-    );
+    assert_over_long_state_dir_refused_before_any_effect(&env, name, &file, &overlong);
 
     let ok = env.run(
         &["project", "plan", "-f", &file],

@@ -117,7 +117,7 @@ fn lock_directory_and_files_are_private_and_symlinks_fail_closed() {
     fs::create_dir_all(&root).unwrap();
     let state = State::new(root.join("state"));
     fs::create_dir_all(&state.dir).unwrap();
-    let _locks = OperationLocks::acquire(
+    let locks = OperationLocks::acquire(
         &state,
         AdmissionMode::Shared,
         &["worker".to_string()],
@@ -141,7 +141,7 @@ fn lock_directory_and_files_are_private_and_symlinks_fail_closed() {
         0o600
     );
 
-    drop(_locks);
+    drop(locks);
     let unsafe_state = State::new(root.join("unsafe-state"));
     fs::create_dir_all(&unsafe_state.dir).unwrap();
     let outside = root.join("outside");
@@ -174,6 +174,7 @@ fn spawn_lock_child(state: &State, ready: &std::path::Path, release: &std::path:
 }
 
 #[cfg(unix)]
+#[allow(clippy::panic)] // fixture helper: a broken child protocol is the test's refusal path
 fn wait_for_file(path: &std::path::Path, child: &mut Child) {
     let deadline = Instant::now() + Duration::from_secs(10);
     while !path.exists() && Instant::now() < deadline {
