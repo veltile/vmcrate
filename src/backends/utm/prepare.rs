@@ -37,10 +37,10 @@ fn app_process(deadline: Instant) -> Result<AppIdentity> {
         .strip_suffix('\n')
         .and_then(|pid| pid.parse::<i32>().ok())
         .filter(|pid| *pid > 1);
-    if !response.status.success() || !response.stderr.is_empty() || id.is_none() {
+    if !response.status.success() || !response.stderr.is_empty() {
         bail!("open exactly one reviewed UTM installation before prepare");
     }
-    let pid = id.expect("checked above");
+    let pid = id.context("open exactly one reviewed UTM installation before prepare")?;
     let mut exe = [0u8; 4096];
     // SAFETY: the buffer is valid for the length provided to libproc.
     let written = unsafe { libc::proc_pidpath(pid, exe.as_mut_ptr().cast(), exe.len() as u32) };
