@@ -7,7 +7,7 @@
 в котором перечислены нужные машины. Одна командная поверхность управляет всем:
 
 ```
-vmcrate project <validate|plan|apply|status|exec|stats|tui|logs|stop|destroy>
+vmcrate project <validate|plan|prepare|apply|status|exec|stats|tui|logs|stop|destroy>
 ```
 
 > [English version](README.md) · [Вики пользователя](wiki/README.md) · [Оглавление документации](docs/README.md)
@@ -256,16 +256,16 @@ vmcrate project exec -f veltile.yaml sandbox -- /path/to/program
 ## Разработка
 
 ```bash
-set -o pipefail
-cargo fmt --all -- --check
-cargo clippy --workspace --locked --all-targets --all-features -- -D warnings
-cargo test --workspace --locked --all-targets --no-fail-fast 2>&1 | tee test-log.txt
-python3 -I scripts/check-test-inventory.py tests/inventory.txt < test-log.txt
+./scripts/check.sh --baseline
 cargo check --locked --all-targets --target x86_64-pc-windows-msvc
-python3 -I scripts/check-docs.py
 ```
 
-Это локальный гейт, который должно проходить каждое изменение; каждая строка объяснена в
+Базовый прогон выполняет проверку форматирования, Clippy с предупреждениями как ошибками,
+тесты воркспейса и их inventory, doctests, проверки документации и доступные инструменты
+зависимостей. Для Windows-кросс-проверки нужен таргет `x86_64-pc-windows-msvc`
+(`rustup target add x86_64-pc-windows-msvc`); именно она ловит код, доступный только под Unix,
+в общих путях, поэтому она входит в гейт и не является опциональной. Это локальный гейт,
+который должно проходить каждое изменение; каждый шаг объяснён в
 [CONTRIBUTING.md](CONTRIBUTING.md). CI ([.github/workflows/ci.yml](.github/workflows/ci.yml))
 запускает все его строки, кроме Windows-кросс-проверки (она остаётся только локальной), и
 добавляет: clippy и `cargo check` для кросс-целей Linux `aarch64-unknown-linux-musl` и

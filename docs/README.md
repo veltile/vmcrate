@@ -14,6 +14,8 @@ Current documentation for the release — one product surface:
 - [support-matrix.md](support-matrix.md) — the claimed profiles and exactly what
   evidence backs each.
 - [e2e.md](e2e.md) — the end-to-end recipe a verifier follows for a live run.
+- [utm-project.md](utm-project.md) — the experimental UTM preview profile:
+  the `project prepare` stopped import, and what apply refuses.
 
 ## Reference
 

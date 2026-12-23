@@ -17,6 +17,8 @@ Primary documents outside the wiki:
 - [Support matrix](../docs/support-matrix.md) — claimed profiles and their evidence.
 - [E2E recipe](../docs/e2e.md) — how a verifier performs and records a live run.
 - [Project schema](../docs/project-schema.md) — the field-level manifest reference.
+- [UTM project profile](../docs/utm-project.md) — the experimental UTM
+  preview and the `project prepare` stopped import.
 - [Documentation index](../docs/README.md) — everything else, current only.
 
 This wiki describes the released surface only. Pages about the removed imperative VM

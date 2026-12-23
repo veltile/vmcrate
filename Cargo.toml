@@ -36,7 +36,7 @@ all = { level = "warn", priority = -1 }
 dbg_macro = "deny"
 todo = "deny"
 unimplemented = "deny"
-# Migration lints run separately in scripts/check.sh --strict.
+# Migration lints run separately in scripts/check.sh --lint-audit.
 # Do not suppress them globally or change runtime semantics to clear style debt.
 
 [dev-dependencies]

@@ -8,7 +8,7 @@ pub(crate) const API_VERSION: &str = "veltile.dev/v1alpha1";
 /// immutable host denials → profile ceilings → narrowing project rules →
 /// narrowing per-VM/launch overrides. A lower layer may only narrow.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(dead_code)] // Profile/Machine/Invocation arm the guarded apply path (PR 11)
+#[allow(dead_code)] // test-pinned layering; the guarded apply path that arms Profile/Machine/Invocation is planned, not yet present
 pub(crate) enum PolicyLayer {
     Host,
     Profile,

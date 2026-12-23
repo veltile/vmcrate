@@ -7,7 +7,7 @@ manifest — `apiVersion: veltile.dev/v1alpha1`, `kind: Project` — listing the
 wants. One command surface drives it:
 
 ```
-vmcrate project <validate|plan|apply|status|exec|stats|tui|logs|stop|destroy>
+vmcrate project <validate|plan|prepare|apply|status|exec|stats|tui|logs|stop|destroy>
 ```
 
 > [Русская версия](README.ru.md) · [User wiki](wiki/README.md) · [Documentation index](docs/README.md)
@@ -249,17 +249,17 @@ production-host support, and no live route between guests is implemented. See th
 ## Development
 
 ```bash
-set -o pipefail
-cargo fmt --all -- --check
-cargo clippy --workspace --locked --all-targets --all-features -- -D warnings
-cargo test --workspace --locked --all-targets --no-fail-fast 2>&1 | tee test-log.txt
-python3 -I scripts/check-test-inventory.py tests/inventory.txt < test-log.txt
+./scripts/check.sh --baseline
 cargo check --locked --all-targets --target x86_64-pc-windows-msvc
-python3 -I scripts/check-docs.py
 ```
 
-This is the local gate every change must pass; [CONTRIBUTING.md](CONTRIBUTING.md) explains each
-line. CI ([.github/workflows/ci.yml](.github/workflows/ci.yml)) runs every lane of it except the
+The baseline runs format, Clippy with warnings as errors, the workspace tests and their
+inventory, doctests, the documentation checks and the available dependency tools. The Windows
+cross-check needs the `x86_64-pc-windows-msvc` target (`rustup target add
+x86_64-pc-windows-msvc`); it is what catches Unix-only code leaking into a shared path, so it is
+part of the gate and not optional. This is the local gate every change must pass;
+[CONTRIBUTING.md](CONTRIBUTING.md) explains each step. CI
+([.github/workflows/ci.yml](.github/workflows/ci.yml)) runs every lane of it except the
 Windows cross-check, which stays local-only, and adds: clippy and `cargo check` against the Linux
 cross targets `aarch64-unknown-linux-musl` and `x86_64-unknown-linux-gnu`, the SBOM generator
 tests, a second full test + inventory lane on ubuntu, rustdoc with `-D warnings`,

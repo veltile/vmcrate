@@ -10,7 +10,12 @@ names use `veltile-p…`, and native bundles use Veltile identifiers and
 `VELTILE_ALLOW_UNPINNED_KERNEL`. Older manifests must be addressed at
 their original path with the original state directory. Existing Tart
 records remain valid after owner, generation and exact name checks.
-The identifiers below describe the shipped 0.1.1 release.
+After 0.1.1 the surface also gained `project prepare`, which registers
+one reviewed UTM diskless bundle, stopped, and never boots it — the
+preview profile `macos/arm64 full/utm` (`driver: utm`; apply blocked),
+documented in [../utm-project.md](../utm-project.md). The verb list in
+the Decision below predates this amendment. The identifiers below
+describe the shipped 0.1.1 release.
 
 Amendment (0.1.1): the surface described here was released as 0.1.1 on
 2026-12-20 ([release notes](../releases/0.1.1.md)). Since rc.1 the dead

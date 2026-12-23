@@ -7,7 +7,7 @@ use super::Violation;
 /// lower a value; raising above an upper-layer ceiling is a violation and
 /// the ceiling wins. This is the property the apply path must reuse — a
 /// lower layer never widens a higher one.
-#[allow(dead_code)] // consumed by the guarded apply path (PR 11)
+#[allow(dead_code)] // test-pinned pure rule; the guarded apply path that must reuse it is planned, not yet present
 pub(super) fn narrow_scalar(
     upper: Option<u32>,
     lower: Option<u32>,
