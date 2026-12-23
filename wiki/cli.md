@@ -1,6 +1,6 @@
 # CLI reference
 
-The whole surface is `vmcrate project` plus ten actions. `vmcrate --help` and
+The whole surface is `vmcrate project` plus eleven actions. `vmcrate --help` and
 `vmcrate project --help` show what the installed build accepts. Global flags `-v`
 (debug logs on stderr), `-vv` (trace) and `-q` (errors only) go before the
 subcommand. All exit codes are in the [troubleshooting page](troubleshooting.md).
@@ -9,6 +9,7 @@ subcommand. All exit codes are in the [troubleshooting page](troubleshooting.md)
 |---|---|---|
 | `validate` | `vmcrate project validate FILE [-o human\|json]` | Read-only schema check. The file is a positional argument. No provider, no state. |
 | `plan` | `vmcrate project plan [-f FILE] [-o human\|json]` | Static: what an apply would do. `-f` defaults to `veltile.yaml`. |
+| `prepare` | `vmcrate project prepare [-f FILE] [--confirm]` | macOS/arm64 UTM preview: register one reviewed, digest-pinned, diskless UTM bundle as a **stopped** import. Requires `--confirm`; without it nothing is imported. Never boots, resumes, retries, adopts by name or deletes. `plan` on this profile reports `utm-apply-blocked`; `apply` stays blocked. |
 | `apply` | `vmcrate project apply [-f FILE]` | Start the admitted machines in `dependsOn` order. Never downloads. |
 | `status` | `vmcrate project status [-f FILE] [-o human\|json]` | Observed machine state. Exit 0 only when the project is steady. |
 | `exec` | `vmcrate project exec [-f FILE] MACHINE [--timeout N] [-o human\|json] -- ARGV…` | Run argv in a guest. `--timeout` is 1–300 seconds, default 30. No shell interpolation. |

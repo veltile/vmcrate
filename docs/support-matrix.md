@@ -3,7 +3,10 @@
 One matrix for the release. Evidence labels are used precisely; nothing is
 "supported" beyond what the evidence column states. The implemented tuples come from
 `src/application/profile.rs`; everything else is refused with a typed `unsupported`
-result (exit 3) before any provider is contacted.
+result (exit 3) before any provider is contacted. The `macos/arm64 full/utm` preview
+below is the boundary case: `validate`, static `plan` and `prepare --confirm`
+recognize `driver: utm` and only `prepare --confirm` creates state, while admission
+still refuses the profile — `apply` is blocked.
 
 ## Implemented profiles
 
@@ -17,6 +20,7 @@ only to the stated revision pairs, not to newly introduced dashboard flows.
 | `macos/arm64 full/tart` | macOS on Apple Silicon | `tart` (Tart 2.42.x) | `linux/arm64` only | `validate`, static `plan`, `apply` (fresh clone from the local Tart cache, start, readiness; verified running identity can be reported unchanged), `status`, `exec` over the held channel, `stats`, `logs`, `tui`, ordinary `stop`; stopped-VM resume and Destroy are refused in both CLI and TUI; `policy.network: allow` rides Tart's shared NAT | **live-run 2026-12-19: PASS** — `vmcrate project` on a real VM (macOS 27.0, Apple M3 Max, Tart 2.42.0, bare metal), pair vmcrate `dbc9e7e` / vmicro `391b320`: `validate`, `plan`, `apply`, `status`, `exec` (fresh nonce marker and passed-through statuses), `stats`, `stop`, `stop --force`, `destroy` (historical CLI behavior, unavailable now), receipts recorded — `logs` and `tui` were not exercised; plus the offline end-to-end test with a FAKE tart (`tests/project_tart.rs`) |
 | `macos/arm64 micro/micro` | macOS on Apple Silicon | `micro` (pinned `vmicro`, Apple Virtualization) | `linux/arm64` only | full CLI/TUI lifecycle including stopped-VM resume and confirmed Destroy; no network device — `policy.network: allow` is refused; image is a local `vmlinux` + `rootfs.ext4` bundle pinned by `imageDigest` | **live-run 2026-12-19: PASS (lifecycle)** and **live-run 2026-12-20: PASS (full recipe, nonce marker included)** — same host and pair (vmcrate `dbc9e7e` / vmicro `391b320`), Apple Virtualization through an ad hoc signed helper built from vmicro `391b320`: on 2026-12-19, `validate`, `plan`, `apply` (4 s), `status`, `exec` (guest output and exit statuses carried), `stats`, `stop`, `destroy` with receipts — `logs` and `tui` were not exercised; on 2026-12-20 the whole [e2e recipe](e2e.md) passed in one attempt with a disposable end-to-end bundle (the official kernel and rootfs plus one static `/busybox`, digest `sha256:da7182b9…`): `validate`, static `plan`, `apply` (2 s), `status`, nonce `exec` with stdout byte-exact `e2e-<nonce>` (exit 0), statuses passed through (`exit 42` → 42), `stats`, `stop` (`flush: confirmed`), `destroy` preview and `destroy --confirm` with receipts; plus offline tests with a FAKE vmicro. **Pre-release lab 2026-12-23: PASS (clean-profile install of the release bundle)** — fresh `HOME` and dedicated state root, install of `veltile-0.1.2-macos-arm64.tar.gz` (SHA-256 `2ff5336…`), pair vmcrate `0.1.2` / vmicro `0.1.2` (vmicro binary SHA-256 `8f63818b…`, ad-hoc signed `vz-micro` helper, Apple Virtualization), guest image `sha256:f25dd0c9…`: `validate`/`plan`, `apply`, nonce `exec` with the witness stored in the guest (`SMOKE_STORED`), `stats`, `logs`, the scripted-PTY TUI smoke (passed on its corrected second attempt; the first attempt's scenario defect is on record), graceful `stop`, resume with the witness read back (`SMOKE_RETAINED`), graceful `stop`, `destroy` preview and `destroy --confirm` with generation- and disk-scoped purge receipts, and an identical CLI/TUI stats cross-check — records in `~/Dev/Infra/bewray/release-inputs/zcode-rc-20261219/r7-lab-macos/` |
 | `linux/arm64 micro/micro` | arm64 Linux host | `micro` (pinned `vmicro`, Firecracker/KVM) | `linux/arm64` only | same command set as `macos/arm64 micro/micro` | **Nested lab PASS (2026-12-20)** — vmcrate `8a1e111` / vmicro `5af85b6`, Linux ARM64 in UTM on macOS, nested KVM, run as root with Firecracker/jailer v1.19.0. Two consecutive product cycles preserved guest data across stop/reapply; the Linux run recorded 26 E2E checks. A separate live TUI check exercised the read-only project view on the same revision pair. This does not verify a production bare-metal host, a rootless profile, or Linux x86-64. Older history without completion still blocks recreation (`retained_history`). **Pre-release lab 2026-12-23: PASS incl. Destroy (0.1.2 bundle bytes, corrected scenario)** — disposable direct Apple VZ L1 with nested `/dev/kvm`, run as root, pair vmcrate `0.1.2` / vmicro `0.1.2` (linux-arm64 vmicro binary SHA-256 `261960e6…`), guest image `sha256:f25dd0c9…` digest-verified (negative control refused): two full cycles with the smoke witness retained across resume (`RESUME_DATA_RETAINED` 1 and 2), four graceful stops every receipt `flush: "confirmed"`, live `destroy --confirm` with an independent in-guest shell diff proving exactly the jail directory, the instance directory and the workspace file removed (image object store kept), and the live flush-`0x40` ack (`features: "0x7d"` from the running agent during both cycles). CLI-only scope — the Linux TUI set was not exercised. Two earlier attempts died on recorded harness (scenario) defects before the pass. Records in `~/Dev/Infra/bewray/release-inputs/zcode-rc-20261219/r7-lab-linux/` |
+| `macos/arm64 full/utm` (preview; apply blocked) | macOS on Apple Silicon | `utm` (UTM 5.0.9 in `/Applications/UTM.app`, stopped-import preview) | `linux/arm64` only | `validate`; static `plan` reporting `utm-apply-blocked`; `prepare --confirm` registers one reviewed, digest-pinned, diskless UTM bundle as a **stopped** import — search-only custody of UTM's Documents directory before any Apple Event, fresh UUID and exact config, independent exact stopped-state readback, a different UUID or any uncertain outcome preserved as pending; never boots, resumes, retries, adopts by name or deletes; shared `status`/`tui` can display the owned provider observation; no `apply` startup, guest exec/stats/log retrieval, `stop` or `destroy` | **pre-release-lab-2026-12-23** — the UTM stopped-import debug run `04baeed9` recorded by the requirements catalog (stopped import with independent UUID, path and stopped-state verification; a mocked debug record, not a live import of the current archive); plus **offline-fake** orchestration tests against a fake `utm` binary (`tests/utm_project_preview.rs`) |
 
 ## Not verified in this release
 
@@ -31,7 +35,7 @@ lab. Still not verified:
 No profile may carry a "passed" label beyond what a recorded verdict supports
 (see [e2e.md](e2e.md)).
 
-Everything outside the three tuples above is refused with exit 3 before any effect
+Everything outside the four tuples above is refused with exit 3 before any effect
 and is **not claimed by this release**:
 
 - Windows hosts (any mode/driver) — not claimed. Windows CI covers fail-closed host
@@ -61,7 +65,10 @@ and is **not claimed by this release**:
   bytes (one macOS 27.0 arm64 host): the `macos/arm64 micro/micro` clean-profile
   install is a live run on real hardware; the `linux/arm64 micro/micro` run is
   laboratory evidence in the disposable nested lane (direct Apple VZ L1, nested KVM,
-  run as root), CLI-only. Step records live outside the repository; see the Evidence
+  run as root), CLI-only. The same label carries the UTM stopped-import debug run
+  `04baeed9` recorded by the requirements catalog outside this repository — a mocked
+  debug record of the stopped import only, not a live import of the current archive.
+  Step records live outside the repository; see the Evidence
   column and the [release notes](releases/0.1.2.md).
 - **cross-compile-only** — the target was compiled for the host OS/architecture and
   never executed.
