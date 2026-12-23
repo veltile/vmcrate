@@ -7,7 +7,7 @@
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
-use std::process::{Command, Output, Stdio};
+use std::process::{Child, Command, Output, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 
 pub static COUNTER: AtomicU32 = AtomicU32::new(0);
@@ -37,9 +37,11 @@ pub struct Env {
 /// launch reports a VM that never ran. The holder starts `tart run` with a
 /// cleared environment, so the directory is derived from this script's own
 /// path. `$FAKE/run-refuses` makes `run` exit at once (a VM that fails to
-/// start); `$FAKE/run-crashes` is a hung VM whose process dies two seconds in
-/// while its agent never answers; `$FAKE/procfs` is the guest's `/proc`
-/// sample the metrics probe answers.
+/// start); `$FAKE/run-holds` keeps `run` alive until the harness writes
+/// `$FAKE/run-gate.<name>` and then refuses exactly like `run-refuses` (a
+/// start doomed after the holder has published); `$FAKE/run-crashes` is a
+/// hung VM whose process dies two seconds in while its agent never answers;
+/// `$FAKE/procfs` is the guest's `/proc` sample the metrics probe answers.
 const SHIM: &str = r#"#!/bin/bash
 FAKE="$(cd "$(dirname "$0")" && pwd -P)"
 LOG="$FAKE/calls.log"
@@ -90,6 +92,13 @@ case "$cmd" in
     name="${@: -1}"; count=$#; set -- "${@:1:count - 1}"
     log "run-options[$name] $*"
     [ -f "$FAKE/run-refuses" ] && { echo "fake tart: refusing to run $name" >&2; exit 1; }
+    # a start doomed after publication: hold until the harness opens the
+    # gate, then refuse — the holder must see a live child when it publishes
+    if [ -f "$FAKE/run-holds" ]; then
+      while [ ! -f "$FAKE/run-gate.$name" ]; do sleep 0.05 & wait "$!"; done
+      echo "fake tart: refusing to run $name" >&2
+      exit 1
+    fi
     [ "$(state_of "$name")" = stopped ] || { echo "fake tart: VM $name is already running" >&2; exit 1; }
     for a in "$@"; do
       case "$a" in
@@ -426,6 +435,17 @@ impl Env {
         cmd.stdin(Stdio::null())
             .output()
             .expect("vmcrate invocation")
+    }
+
+    /// Start vmcrate without waiting for it: the holder-publish regression
+    /// fixture coordinates with the detached holder through files while the
+    /// command runs, then collects the output.
+    pub fn run_detached(&self, args: &[&str]) -> Child {
+        let mut cmd = self.base_cmd(args);
+        cmd.stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        cmd.spawn().expect("vmcrate invocation")
     }
 
     /// The shared command assembly — one isolated environment for every
