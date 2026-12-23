@@ -58,6 +58,7 @@ impl std::error::Error for Busy {}
 /// Locks are acquired in lexical order, so callers holding multiple VM locks
 /// cannot deadlock if they use this API. Drop releases the kernel locks by
 /// closing the files; persistent lock files are deliberately left in place.
+#[derive(Debug)]
 pub struct OperationLocks {
     // Retaining the descriptors retains the kernel locks.
     _files: Vec<File>,

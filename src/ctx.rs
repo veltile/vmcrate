@@ -5,6 +5,7 @@ use crate::state::State;
 use anyhow::Result;
 
 /// Shared resolved configuration and state for a command invocation.
+#[derive(Debug)]
 pub struct Ctx {
     /// Loaded user and environment configuration.
     pub cfg: Config,

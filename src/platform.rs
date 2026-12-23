@@ -117,6 +117,7 @@ pub const fn detect_host() -> HostOs {
 /// where NTFS compares names case-insensitively — callers must run both sides
 /// through [`normalize_zone_path`] first; the static `C:\` defaults here are
 /// also refined per machine by `windows_zone_prefixes_from_env`.
+#[derive(Debug)]
 pub struct SystemZones {
     /// Exact timezone identifiers.
     pub exact: &'static [&'static str],
