@@ -69,6 +69,8 @@ pub(crate) fn line(text: impl AsRef<str>) -> anyhow::Result<()> {
 
 /// Report the outcome of a mutating command on stderr, but only once the
 /// stdout reader is gone: a closed pipe must never hide what happened.
+// CLI console contract: this function writes the pinned stderr protocol line.
+#[allow(clippy::print_stderr)]
 #[allow(clippy::redundant_pub_crate)]
 pub(crate) fn rescue(text: impl AsRef<str>) {
     if reader_closed() {

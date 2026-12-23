@@ -104,6 +104,8 @@ fn json_requested(action: &ProjectAction) -> bool {
 /// `project exec`, whose guest statuses occupy the ordinary range: its
 /// management failures are `EXIT_MANAGEMENT`, with the typed message on
 /// stderr, so a guest status can never be read as one of them.
+// CLI console contract: this function writes the pinned stderr protocol line.
+#[allow(clippy::print_stderr)]
 fn report_failure(error: anyhow::Error, json: bool, exec: bool) -> Result<i32> {
     let code = exit::exit_code(&error);
     if json {
