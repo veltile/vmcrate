@@ -48,7 +48,7 @@ pub(super) struct View {
 }
 
 impl View {
-    pub(super) fn new(manifest: PathBuf) -> Self {
+    pub(super) const fn new(manifest: PathBuf) -> Self {
         Self {
             manifest,
             epoch: 0,

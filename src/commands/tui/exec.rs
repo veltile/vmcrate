@@ -49,7 +49,7 @@ enum State {
 }
 
 impl ExecPanel {
-    pub(super) fn showing(&self) -> bool {
+    pub(super) const fn showing(&self) -> bool {
         !matches!(self.state, State::Hidden)
     }
 

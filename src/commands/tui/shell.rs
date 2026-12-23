@@ -93,7 +93,7 @@ impl RowsLane {
         self.pending = true;
     }
 
-    fn busy(&self) -> bool {
+    const fn busy(&self) -> bool {
         self.pending || self.active.is_some()
     }
 
@@ -469,7 +469,7 @@ enum ProjectAction {
 }
 
 impl ProjectAction {
-    fn name(self) -> &'static str {
+    const fn name(self) -> &'static str {
         match self {
             Self::Apply => "Apply",
             Self::Stop => "Stop",
@@ -477,7 +477,7 @@ impl ProjectAction {
         }
     }
 
-    fn confirm_key(self) -> char {
+    const fn confirm_key(self) -> char {
         match self {
             Self::Apply | Self::Stop => 'y',
             Self::Destroy => 'Y',

@@ -787,7 +787,7 @@ enum Action {
 }
 
 impl Action {
-    fn label(self) -> &'static str {
+    const fn label(self) -> &'static str {
         match self {
             Self::Create => "create",
             Self::Start => "start",
@@ -1311,7 +1311,7 @@ pub(in crate::commands) struct ProjectApplyPreview {
 }
 
 impl ProjectApplyPreview {
-    pub(crate) fn scope(&self) -> &ProjectScopeKey {
+    pub(crate) const fn scope(&self) -> &ProjectScopeKey {
         &self.scope
     }
 

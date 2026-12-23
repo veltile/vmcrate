@@ -65,7 +65,7 @@ impl Failure {
     }
 
     /// Stable machine-readable spelling used in `-o json` error documents.
-    pub(crate) fn as_str(self) -> &'static str {
+    pub(crate) const fn as_str(self) -> &'static str {
         match self {
             Self::Invalid => "invalid",
             Self::Unsupported => "unsupported",

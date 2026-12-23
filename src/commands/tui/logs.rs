@@ -19,7 +19,7 @@ pub(super) struct LogsPanel {
 }
 
 impl LogsPanel {
-    pub(super) fn showing(&self) -> bool {
+    pub(super) const fn showing(&self) -> bool {
         self.title.is_some()
     }
 
@@ -99,7 +99,7 @@ impl LogsPanel {
         false
     }
 
-    pub(super) fn scroll(&mut self, down: bool) {
+    pub(super) const fn scroll(&mut self, down: bool) {
         self.scroll = if down {
             self.scroll.saturating_add(1)
         } else {
