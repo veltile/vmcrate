@@ -5,7 +5,7 @@ mod common;
 
 use std::{
     fs,
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::Command,
     sync::atomic::{AtomicUsize, Ordering},
     time::{SystemTime, UNIX_EPOCH},
@@ -15,10 +15,10 @@ struct Fixture(PathBuf);
 
 impl Fixture {
     fn new() -> Self {
-        Self::under(std::env::temp_dir())
+        Self::under(&std::env::temp_dir())
     }
 
-    fn under(parent: PathBuf) -> Self {
+    fn under(parent: &Path) -> Self {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         let path = parent.join(format!(
             "bw-tui-{}-{}-{}",
@@ -127,6 +127,44 @@ mod pty {
         unsafe { attrs.assume_init() }
     }
 
+    /// Poll the PTY until the output after `offset` contains `expected`,
+    /// failing on the five-second budget.
+    fn wait_until_output_contains(
+        terminal: &mut Terminal,
+        expected: &str,
+        offset: usize,
+        started: &Instant,
+    ) {
+        loop {
+            terminal.read();
+            if String::from_utf8_lossy(&terminal.output[offset..]).contains(expected) {
+                return;
+            }
+            assert!(
+                started.elapsed() < Duration::from_secs(5),
+                "missing {expected:?}: {}",
+                String::from_utf8_lossy(&terminal.output)
+            );
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// Poll the PTY until the dashboard child exits within the five-second
+    /// budget.
+    fn wait_for_dashboard_exit(terminal: &mut Terminal, started: &Instant) -> ExitStatus {
+        loop {
+            terminal.read();
+            if let Some(status) = terminal.child.try_wait().unwrap() {
+                return status;
+            }
+            assert!(
+                started.elapsed() < Duration::from_secs(5),
+                "dashboard did not exit"
+            );
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+
     impl Terminal {
         fn start(mut command: Command, cols: u16, rows: u16) -> Self {
             let (mut master, mut slave) = (-1, -1);
@@ -139,8 +177,8 @@ mod pty {
             // openpty creates a private master/slave pair; all out-pointers below are writable.
             let result = unsafe {
                 libc::openpty(
-                    &mut master,
-                    &mut slave,
+                    &raw mut master,
+                    &raw mut slave,
                     ptr::null_mut(),
                     ptr::null_mut(),
                     &raw mut window,
@@ -179,6 +217,7 @@ mod pty {
 
         fn read(&mut self) {
             let mut buffer = [0; 4096];
+            #[allow(clippy::panic)] // fixture helper: a failed PTY read is the test failure
             loop {
                 match self.master.read(&mut buffer) {
                     Ok(0) => break,
@@ -195,18 +234,7 @@ mod pty {
 
         fn until_after(&mut self, expected: &str, offset: usize) {
             let started = Instant::now();
-            loop {
-                self.read();
-                if String::from_utf8_lossy(&self.output[offset..]).contains(expected) {
-                    return;
-                }
-                assert!(
-                    started.elapsed() < Duration::from_secs(5),
-                    "missing {expected:?}: {}",
-                    String::from_utf8_lossy(&self.output)
-                );
-                thread::sleep(Duration::from_millis(20));
-            }
+            wait_until_output_contains(self, expected, offset, &started);
         }
 
         fn send(&mut self, keys: &[u8]) {
@@ -215,17 +243,7 @@ mod pty {
 
         fn finish(mut self) -> (ExitStatus, String) {
             let start = Instant::now();
-            let status = loop {
-                self.read();
-                if let Some(status) = self.child.try_wait().unwrap() {
-                    break status;
-                }
-                assert!(
-                    start.elapsed() < Duration::from_secs(5),
-                    "dashboard did not exit"
-                );
-                thread::sleep(Duration::from_millis(20));
-            };
+            let status = wait_for_dashboard_exit(&mut self, &start);
             self.read();
             let after = attributes(&self.slave);
             assert_eq!(after.c_iflag, self.initial.c_iflag);
@@ -273,7 +291,7 @@ mod pty {
     fn project_plan_preview_can_return_to_dashboard_without_writes() {
         // Project plan validates the eventual Unix socket path as well as the
         // manifest; the macOS per-user TMPDIR can be too long for either.
-        let fixture = Fixture::under(PathBuf::from("/tmp"));
+        let fixture = Fixture::under(Path::new("/tmp"));
         let image = fixture.0.join("image");
         fs::create_dir(&image).unwrap();
         fs::write(image.join("vmlinux"), b"kernel").unwrap();
@@ -366,6 +384,7 @@ esac
     }
 
     #[test]
+    #[allow(clippy::too_many_lines)] // Structural debt (r11-s4d inventory): one pinned terminal-interaction sequence
     fn project_reads_provider_once_and_does_not_dial_guest_for_unconfirmed_binding() {
         let fixture = Fixture::new();
         let manifest = fixture.0.join("veltile.yaml");
@@ -470,12 +489,12 @@ esac
         fs::create_dir_all(&slot).unwrap();
         let attempt = "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd";
         let generation = "abababababababababababababababab";
-        let state = scope.join("project.json");
+        let journal = scope.join("project.json");
         let original = serde_json::json!({"owner": owner, "machines": {"demo": {
             "phase":"ready", "generation": generation, "attempt_id": attempt,
             "desired": {"image": "fixture", "digest": "fixture", "cpu": 1, "memory": 384, "exec": false}
         }}}).to_string();
-        fs::write(&state, &original).unwrap();
+        fs::write(&journal, &original).unwrap();
         fs::write(
             slot.join("instance.conf"),
             format!("ATTEMPT_ID={attempt}\n"),
@@ -493,11 +512,12 @@ case "$1" in
 esac
 "#)).unwrap();
         fs::set_permissions(&fake, fs::Permissions::from_mode(0o700)).unwrap();
-        (fixture, state, original, attempt)
+        (fixture, journal, original, attempt)
     }
 
     #[cfg(any(all(target_os = "macos", target_arch = "aarch64"), target_os = "linux"))]
     #[test]
+    #[allow(clippy::too_many_lines)] // Structural debt (r11-s4d inventory): one pinned terminal-interaction sequence
     fn exec_reviews_arguments_then_runs_only_the_confirmed_guest() {
         let (fixture, state, original, attempt) = verified_sample_fixture("exit 2");
         let mut registry: serde_json::Value = serde_json::from_str(&original).unwrap();
@@ -642,6 +662,7 @@ machines:
     }
 
     #[test]
+    #[allow(clippy::too_many_lines)] // Structural debt (r11-s4d inventory): one pinned terminal-interaction sequence
     fn delayed_metrics_coalesce_to_latest_without_overlapping_provider_calls() {
         let (fixture, state, original, _) = verified_sample_fixture(&format!(
             r#"
@@ -721,6 +742,7 @@ machines:
     /// line must fall back to "sampling", never show the old sample again,
     /// and fetch the replacement without another key press.
     #[test]
+    #[allow(clippy::too_many_lines)] // Structural debt (r11-s4d inventory): one pinned terminal-interaction sequence
     fn a_replaced_run_never_inherits_the_previous_sample() {
         let fixture = Fixture::new();
         let manifest = fixture.0.join("veltile.yaml");
@@ -762,7 +784,7 @@ case "$1" in
     printf '{{"schema_version":1,"name":"demo","source":"guest","status":"ok","sample":{{"cpu_total_ticks":10,"cpu_busy_ticks":4,"uptime_ms":%s,"mem_total_bytes":2048,"mem_available_bytes":null}}}}\n' "$up" ;;
   *) exit 2 ;;
 esac
-"#, owner = owner, gen2 = gen2)).unwrap();
+"#)).unwrap();
         fs::set_permissions(&provider, fs::Permissions::from_mode(0o700)).unwrap();
         let mut terminal = Terminal::start(
             fixture.command(&["project", "tui", "-f", "veltile.yaml", "--refresh", "1"]),
@@ -797,6 +819,7 @@ esac
     }
 
     #[test]
+    #[allow(clippy::too_many_lines)] // Structural debt (r11-s4d inventory): one pinned terminal-interaction sequence
     fn slow_probe_keeps_navigation_responsive_and_next_viewport_starts_with_selected() {
         let fixture = Fixture::new();
         let owner = format!(
