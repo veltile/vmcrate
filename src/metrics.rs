@@ -232,10 +232,10 @@ impl GuestStats {
                         Some(total.checked_sub(idle).context("invalid CPU totals")?);
                 }
                 "MemTotal:" if sample.mem_total_bytes.is_none() => {
-                    sample.mem_total_bytes = Some(parse_guest_kib(body)?)
+                    sample.mem_total_bytes = Some(parse_guest_kib(body)?);
                 }
                 "MemAvailable:" if sample.mem_available_bytes.is_none() => {
-                    sample.mem_available_bytes = Some(parse_guest_kib(body)?)
+                    sample.mem_available_bytes = Some(parse_guest_kib(body)?);
                 }
                 "uptime" if sample.uptime_ms.is_none() => {
                     let (whole, frac) = body.split_once('.').context("invalid guest uptime")?;

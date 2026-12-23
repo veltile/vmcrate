@@ -48,10 +48,7 @@ pub fn redact(text: &str) -> Cow<'_, str> {
             out = Some(haystack.replace(value.as_str(), "***"));
         }
     }
-    match out {
-        Some(s) => Cow::Owned(s),
-        None => Cow::Borrowed(text),
-    }
+    out.map_or(Cow::Borrowed(text), Cow::Owned)
 }
 
 #[cfg(test)]

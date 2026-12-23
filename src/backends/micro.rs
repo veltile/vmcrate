@@ -1203,8 +1203,7 @@ pub(crate) fn stop_bound(
     match observe_project_attempt(cfg, name, owner, generation, attempt_id, QUERY_TIMEOUT)?
         .as_deref()
     {
-        None => {}
-        Some("running" | "stopped" | "agent_unreachable") => {}
+        None | Some("running" | "stopped" | "agent_unreachable") => {}
         other => bail!("runtime state is unconfirmed for lease '{name}': {other:?}"),
     }
     let mut command = vmicro_command(cfg)?;

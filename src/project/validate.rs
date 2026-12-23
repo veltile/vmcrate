@@ -264,7 +264,7 @@ fn validate_routes(machines: &[MachineRaw], routes: &[RouteRaw], violations: &mu
 fn parse_ttl(raw: &str) -> Option<u64> {
     // Manual digit-prefix split: std's split_once with a closure pattern
     // matched the string end instead of the first unit character.
-    let digits_end = raw.chars().take_while(|c| c.is_ascii_digit()).count();
+    let digits_end = raw.chars().take_while(char::is_ascii_digit).count();
     if digits_end == 0 || digits_end == raw.len() {
         return None;
     }

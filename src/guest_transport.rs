@@ -190,15 +190,12 @@ impl TartAgentStdio {
             .command(argv, input.is_some())
             .spawn()
             .context("cannot start Tart guest command")?;
-        let deadline = match Instant::now().checked_add(limits.timeout) {
-            Some(deadline) => deadline,
-            None => {
-                // `Instant + Duration` panics on overflow; the timeout is
-                // caller-supplied, so fail the command instead.
-                let _ = child.kill();
-                let _ = child.wait();
-                bail!("guest command timeout is out of range");
-            }
+        let Some(deadline) = Instant::now().checked_add(limits.timeout) else {
+            // `Instant + Duration` panics on overflow; the timeout is
+            // caller-supplied, so fail the command instead.
+            let _ = child.kill();
+            let _ = child.wait();
+            bail!("guest command timeout is out of range");
         };
         let mut stdin = child.stdin.take();
         let mut out = child
@@ -340,14 +337,14 @@ impl GuestStreamFactory for TartAgentStdio {
             .context("cannot start Tart guest stream")?;
         let started = Instant::now();
         let stderr_deadline = match limits.total_timeout {
-            Some(timeout) => match started.checked_add(timeout) {
-                Some(deadline) => Some(deadline),
-                None => {
+            Some(timeout) => {
+                let Some(deadline) = started.checked_add(timeout) else {
                     let _ = child.kill();
                     let _ = child.wait();
                     bail!("guest stream total timeout is out of range");
-                }
-            },
+                };
+                Some(deadline)
+            }
             None => None,
         };
         let stdin = child
@@ -609,7 +606,7 @@ impl GuestExecStream {
                     Ok(0) => return Ok(0),
                     Ok(_) => return Err(GuestStreamError::QuotaExceeded),
                     Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                        self.wait_stdout_readable(deadline)?
+                        self.wait_stdout_readable(deadline)?;
                     }
                     Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
                     Err(error) => return Err(GuestStreamError::Io(error)),
@@ -626,7 +623,7 @@ impl GuestExecStream {
                     return Ok(n);
                 }
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                    self.wait_stdout_readable(deadline)?
+                    self.wait_stdout_readable(deadline)?;
                 }
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
                 Err(error) => return Err(GuestStreamError::Io(error)),
@@ -642,16 +639,13 @@ impl GuestExecStream {
     /// while the pipe is non-blocking, which is a Unix-only setup (`set_nonblocking`); non-Unix
     /// hosts fail closed — streams cannot be constructed there at all (see `spawn_stream`).
     #[cfg(unix)]
-    fn wait_stdout_readable(
-        &mut self,
-        deadline: Instant,
-    ) -> std::result::Result<(), GuestStreamError> {
+    fn wait_stdout_readable(&self, deadline: Instant) -> std::result::Result<(), GuestStreamError> {
         poll_readable(self.stdout.as_raw_fd(), deadline, &self.cancellation)
     }
 
     #[cfg(not(unix))]
     fn wait_stdout_readable(
-        &mut self,
+        &self,
         _deadline: Instant,
     ) -> std::result::Result<(), GuestStreamError> {
         Err(GuestStreamError::Io(io::Error::other(
@@ -817,7 +811,7 @@ fn drain_stderr(
                     events: libc::POLLIN,
                     revents: 0,
                 };
-                if unsafe { libc::poll(&mut polled, 1, timeout) } < 0 {
+                if unsafe { libc::poll(&raw mut polled, 1, timeout) } < 0 {
                     let error = io::Error::last_os_error();
                     if error.kind() != io::ErrorKind::Interrupted {
                         return Err(error);
@@ -894,7 +888,7 @@ fn write_deadline(
             }
             Ok(n) => offset += n,
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                poll_writable(fd, deadline, cancellation)?
+                poll_writable(fd, deadline, cancellation)?;
             }
             Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
             Err(e) => return Err(GuestStreamError::Io(e)),
@@ -971,7 +965,7 @@ fn poll_fd(
             return Err(GuestStreamError::Cancelled);
         }
         let timeout = remaining.as_millis().clamp(1, 100) as i32;
-        let result = unsafe { libc::poll(&mut pfd, 1, timeout) };
+        let result = unsafe { libc::poll(&raw mut pfd, 1, timeout) };
         if result > 0 {
             return Ok(());
         }
@@ -994,14 +988,14 @@ impl GuestTransport for TartAgentStdio {
     ) -> Result<ExecOutput> {
         // Inherent method (same behavior the tests pin); the trait form adds
         // only backend-neutral dispatch.
-        TartAgentStdio::exec(self, argv, input, limits)
+        Self::exec(self, argv, input, limits)
     }
 
     /// The agent channel answers only when the guest agent is up: probe with
     /// a trivial bounded exec and fail closed on timeout or non-zero exit.
     fn probe(&self, budget: Duration) -> Result<()> {
         let argv = [OsString::from("true")];
-        let output = TartAgentStdio::exec(
+        let output = Self::exec(
             self,
             &argv,
             None,

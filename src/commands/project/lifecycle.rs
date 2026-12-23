@@ -555,28 +555,27 @@ fn decide_machine(root: &Path, spec: MachineSpec) -> Result<(String, DesiredMach
     let exec = rule(spec.policy_exec, "exec", false)?;
     let requested = spec.image.context("image is required")?;
     let digest = spec.image_digest.context("imageDigest is required")?;
-    let (image, digest) = match profile {
-        Profile::TartFull => (
+    let (image, digest) = if profile == Profile::TartFull {
+        (
             tart_backend::pinned_image_reference(&requested, &digest)?,
             digest,
-        ),
-        _ => {
-            let image = root
-                .join(&requested)
-                .canonicalize()
-                .with_context(|| format!("{}: local image bundle required", spec.name))?;
-            let image = image
-                .to_str()
-                .filter(|path| !path.contains(['\r', '\n']))
-                .context("unsupported local image path")?
-                .to_owned();
-            for file in ["vmlinux", "rootfs.ext4"] {
-                if !fs::metadata(Path::new(&image).join(file))?.is_file() {
-                    bail!("image requires regular files vmlinux and rootfs.ext4");
-                }
+        )
+    } else {
+        let image = root
+            .join(&requested)
+            .canonicalize()
+            .with_context(|| format!("{}: local image bundle required", spec.name))?;
+        let image = image
+            .to_str()
+            .filter(|path| !path.contains(['\r', '\n']))
+            .context("unsupported local image path")?
+            .to_owned();
+        for file in ["vmlinux", "rootfs.ext4"] {
+            if !fs::metadata(Path::new(&image).join(file))?.is_file() {
+                bail!("image requires regular files vmlinux and rootfs.ext4");
             }
-            (image, digest)
         }
+        (image, digest)
     };
     let cpu = spec.cpu.unwrap_or(1);
     let memory = spec.memory_mib.unwrap_or(512);
@@ -2084,7 +2083,7 @@ fn apply_micro_one(
             )));
         }
         current.machines.insert(
-            name.to_owned(),
+            name.clone(),
             MachineRun {
                 desired: spec.clone(),
                 generation: generation()?,
@@ -2180,7 +2179,7 @@ fn apply_micro_one(
         &current.machines[&name].generation,
     )?;
     let mut args = api::build_run_args(cfg, false, "linux", "no", &[], &scope.ctx.state.dir)?;
-    args.push(name.to_owned());
+    args.push(name.clone());
     current.machines.get_mut(&name).unwrap().phase = Phase::Starting;
     scope.save(current)?;
     // The spawn is the first effect. Everything from the spawn call on runs
@@ -2371,7 +2370,7 @@ impl StopOutput {
         }
     }
 
-    fn rescue(&mut self, summary: String) {
+    fn rescue(&self, summary: String) {
         if matches!(self, Self::Cli) {
             out::rescue(summary);
         }
@@ -2424,12 +2423,13 @@ fn stop_targets(
         };
         let stop_runtime = if tart::is_tart(run) {
             match (run.phase, observed.as_deref()) {
-                (Phase::Stopped, Some("stopped")) => false,
                 // Kernel and provider agree nothing is there (a VM removed
-                // outside vmcrate): no process to stop and no provider stop
-                // to spend. Recording `Stopped` is what lets destroy retire
-                // the record through the ordinary admission.
-                (
+                // outside vmcrate, or a stopped runtime on a stopped phase):
+                // no process to stop and no provider stop to spend. Recording
+                // `Stopped` is what lets destroy retire the record through
+                // the ordinary admission.
+                (Phase::Stopped, Some("stopped"))
+                | (
                     Phase::Starting | Phase::Ready | Phase::Stopping | Phase::Stopped,
                     Some("unlisted"),
                 ) => false,
@@ -2444,8 +2444,6 @@ fn stop_targets(
             }
         } else {
             match (run.phase, observed.as_deref()) {
-                (Phase::Stopped, None) => false,
-                (Phase::Stopping, None) => true,
                 (Phase::Starting, None)
                     if run.disk_id.as_deref().is_some_and(|id| !id.is_empty()) =>
                 {
@@ -2461,11 +2459,17 @@ fn stop_targets(
                         "{name}: the runtime has no record of start attempt {attempt}; no stop receipt can prove it ended, so stop cannot confirm it. Nothing was changed. See docs/recovery.md, \"Unrecorded start\"."
                     )
                 }
-                (Phase::Prepared | Phase::CreatePending, None) => false,
+                // No runtime record and no live phase can require a stop:
+                // a stopped/prepared record and a stopped-phase record both
+                // need no provider stop to be spent.
+                (Phase::Prepared | Phase::CreatePending | Phase::Stopped, None) => false,
+                // A stopping phase and a runtime-recorded live state both
+                // mean a stop is provably still required.
                 (
                     Phase::Ready | Phase::Starting | Phase::Stopping,
                     Some("running" | "stopped" | "agent_unreachable"),
-                ) => true,
+                )
+                | (Phase::Stopping, None) => true,
                 _ => {
                     bail!(
                         "{name}: cannot safely confirm the runtime binding; retained disk and state"
@@ -2695,6 +2699,7 @@ fn destroy_file(
 ) -> Result<DestroyFile> {
     use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
 
+    const MAX_DESTROY_RECORD: u64 = 1024 * 1024;
     let signature = |m: fs::Metadata| -> Result<Vec<u64>> {
         if !m.is_file()
             || m.len() == 0
@@ -2732,7 +2737,6 @@ fn destroy_file(
         bail!("destroy file changed while opening");
     }
     let mut content = Vec::new();
-    const MAX_DESTROY_RECORD: u64 = 1024 * 1024;
     (&mut file)
         .take(MAX_DESTROY_RECORD + 1)
         .read_to_end(&mut content)?;

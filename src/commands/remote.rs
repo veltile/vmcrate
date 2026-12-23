@@ -181,22 +181,20 @@ fn signal(_status: ExitStatus) -> Option<i32> {
 /// command may still be running, so nothing here is retried.
 fn wait_bounded(child: &mut Child, deadline: &Deadline, name: &str) -> Result<ExitStatus> {
     loop {
-        match child
+        let status = child
             .try_wait()
-            .with_context(|| format!("failed to wait for the vmicro exec of '{name}'"))?
-        {
-            Some(status) => return Ok(status),
-            // A bounded poll: the loop re-reads the deadline every pass, so
-            // no waiter can outlive it by more than one tick.
-            None => match deadline.remaining() {
-                Some(left) => thread::sleep(left.min(Duration::from_millis(50))),
-                None => {
-                    let _ = child.kill();
-                    reap(child);
-                    return Err(deadline.exhausted(name));
-                }
-            },
+            .with_context(|| format!("failed to wait for the vmicro exec of '{name}'"))?;
+        if let Some(status) = status {
+            return Ok(status);
         }
+        // A bounded poll: the loop re-reads the deadline every pass, so
+        // no waiter can outlive it by more than one tick.
+        let Some(left) = deadline.remaining() else {
+            let _ = child.kill();
+            reap(child);
+            return Err(deadline.exhausted(name));
+        };
+        thread::sleep(left.min(Duration::from_millis(50)));
     }
 }
 

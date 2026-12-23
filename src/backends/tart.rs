@@ -406,7 +406,7 @@ pub(crate) fn process_identity(pid: u32) -> Option<ProcessIdentity> {
             pid as i32,
             libc::PROC_PIDTBSDINFO,
             0,
-            &mut info as *mut _ as *mut libc::c_void,
+            (&raw mut info).cast::<libc::c_void>(),
             size,
         )
     };

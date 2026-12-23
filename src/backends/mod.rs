@@ -254,10 +254,10 @@ impl std::error::Error for BackendQueryTimeout {}
 
 impl BackendQueryTimeout {
     fn elapsed(operation: &str, timeout: Option<Duration>) -> Self {
-        Self(match timeout {
-            Some(timeout) => format!("{operation} timed out after {}s", timeout.as_secs()),
-            None => format!("{operation} timed out (deadline elapsed)"),
-        })
+        Self(timeout.map_or_else(
+            || format!("{operation} timed out (deadline elapsed)"),
+            |timeout| format!("{operation} timed out after {}s", timeout.as_secs()),
+        ))
     }
 }
 
@@ -395,7 +395,7 @@ fn temp_output(kind: &str, operation: &str) -> Result<(PathBuf, fs::File)> {
         }
         match options.open(&path) {
             Ok(file) => return Ok((path, file)),
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
             Err(error) => {
                 return Err(anyhow::anyhow!(
                     "cannot create private output for {operation}: {error}"

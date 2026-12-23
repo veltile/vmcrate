@@ -64,9 +64,7 @@ fn host_label() -> &'static str {
         (Host::Linux, Arch::X86_64) => "linux/x86_64",
         (Host::Windows, Arch::Aarch64) => "windows/arm64",
         (Host::Windows, Arch::X86_64) => "windows/x86_64",
-        (Host::Windows, Arch::Other) | (Host::Macos, Arch::Other) | (Host::Linux, Arch::Other) => {
-            "unknown-arch"
-        }
+        (Host::Windows | Host::Macos | Host::Linux, Arch::Other) => "unknown-arch",
         (Host::Other, _) => "unknown-os",
     }
 }
@@ -180,7 +178,7 @@ pub(crate) fn resolve(
                 "full VMs on Linux have no release driver in this candidate (vetu was removed)",
             ));
         }
-        (_, _, "micro", "hyperv") | (_, _, "full", "hyperv") => {
+        (_, _, "micro" | "full", "hyperv") => {
             return Err(refuse(
                 "Hyper-V is experimental in this release and is not a project driver",
             ));

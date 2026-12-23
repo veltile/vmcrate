@@ -46,7 +46,7 @@ pub(super) fn decode_services(value: &Yaml, index: usize) -> Result<Vec<ServiceR
                         })?;
                     }
                     "protocol" => {
-                        service.protocol = scalar_string(value, &format!("{field}.protocol"))?
+                        service.protocol = scalar_string(value, &format!("{field}.protocol"))?;
                     }
                     _ => unreachable!("allowed-key list checked above"),
                 }
