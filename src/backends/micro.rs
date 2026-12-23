@@ -62,9 +62,11 @@ use std::process::Command;
 use std::time::Duration;
 
 /// The singleton micro backend (stateless — the configuration carries settings).
+#[allow(clippy::redundant_pub_crate)]
 pub(crate) static MICRO: MicroBackend = MicroBackend;
 
 /// The vmicro adapter: shells out to the pinned external `vmicro` binary.
+#[allow(clippy::redundant_pub_crate)]
 pub(crate) struct MicroBackend;
 
 fn clone_record(
@@ -117,6 +119,7 @@ fn clone_record(
     Ok(())
 }
 
+#[allow(clippy::redundant_pub_crate)]
 pub(crate) fn clone_with_digest(
     cfg: &Config,
     image: &str,
@@ -257,6 +260,7 @@ fn vmicro_digest_expectation() -> Option<OsString> {
 }
 
 /// Build every vmicro command from the locally resolved executable.
+#[allow(clippy::redundant_pub_crate)]
 pub(crate) fn vmicro_command(cfg: &Config) -> Result<Command> {
     let mut command = Command::new(resolve_vmicro(cfg, vmicro_digest_expectation().as_deref())?);
     command.env("VMICRO_STATE_DIR", instance_root(cfg));
@@ -314,6 +318,7 @@ fn registry_exists(cfg: &Config, name: &str) -> Result<bool> {
 
 /// An incomplete registry entry is not evidence that a name is free.
 /// A non-directory or symlink is never a usable registered instance.
+#[allow(clippy::redundant_pub_crate)]
 pub(crate) fn registry_slot_vacant(cfg: &Config, name: &str) -> Result<bool> {
     validate_instance_name(name)?;
     for path in [instance_root(cfg), instance_dir(cfg, name)] {
@@ -329,6 +334,7 @@ pub(crate) fn registry_slot_vacant(cfg: &Config, name: &str) -> Result<bool> {
 
 /// A read-only project admission veto, not an authorization to start. Rust
 /// vmicro and the VZ helper own the marker and enforce their own lifecycle lock.
+#[allow(clippy::redundant_pub_crate)]
 pub(crate) fn require_project_purge_marker_absent(cfg: &Config, name: &str) -> Result<()> {
     crate::security::check_vm_name(name)?;
     let root = instance_root(cfg);
@@ -362,6 +368,7 @@ pub(crate) fn require_project_purge_marker_absent(cfg: &Config, name: &str) -> R
 
 /// What the runtime's local history says about a fresh create for a name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(clippy::redundant_pub_crate)]
 pub(crate) enum CreateHistory {
     /// No artifact for this name exists in the history namespaces.
     Clear,
@@ -373,6 +380,7 @@ pub(crate) enum CreateHistory {
 
 /// Inspect the runtime's history namespace for a name. Read-only snapshot;
 /// an unusable namespace is an error, never an empty history.
+#[allow(clippy::redundant_pub_crate)]
 pub(crate) fn inspect_project_create_history(cfg: &Config, name: &str) -> Result<CreateHistory> {
     crate::security::check_vm_name(name)?;
     let root = instance_root(cfg);
@@ -419,6 +427,7 @@ pub(crate) fn inspect_project_create_history(cfg: &Config, name: &str) -> Result
 /// contains an artifact for the name that is not the verified retirement of
 /// this very owner. Read-only; never authority to replace the runtime's own
 /// create checks.
+#[allow(clippy::redundant_pub_crate)]
 pub(crate) fn require_project_create_history_absent(
     cfg: &Config,
     name: &str,
@@ -461,6 +470,7 @@ pub(crate) fn require_project_create_history_absent(
     Ok(())
 }
 
+#[allow(clippy::redundant_pub_crate)]
 pub(crate) fn validate_project_disk(
     cfg: &Config,
     name: &str,
@@ -483,6 +493,7 @@ pub(crate) fn validate_project_disk(
     Ok(())
 }
 
+#[allow(clippy::redundant_pub_crate)]
 pub(crate) fn set_project_spawn_intent(cfg: &Config, name: &str, intent: &str) -> Result<()> {
     if !matches!(intent, "create" | "resume") {
         bail!("invalid project spawn intent");
@@ -497,6 +508,7 @@ pub(crate) fn set_project_spawn_intent(cfg: &Config, name: &str, intent: &str) -
     Ok(())
 }
 
+#[allow(clippy::redundant_pub_crate)]
 pub(crate) fn set_project_attempt(cfg: &Config, name: &str, attempt: &str) -> Result<()> {
     let mut inst = read_instance(cfg, name)?;
     inst.insert("ATTEMPT_ID".into(), attempt.into());
@@ -505,6 +517,7 @@ pub(crate) fn set_project_attempt(cfg: &Config, name: &str, attempt: &str) -> Re
     Ok(())
 }
 
+#[allow(clippy::redundant_pub_crate)]
 pub(crate) fn set_expected_disk_id(cfg: &Config, name: &str, disk_id: &str) -> Result<()> {
     let mut inst = read_instance(cfg, name)?;
     inst.insert("EXPECTED_DISK_ID".into(), disk_id.into());
@@ -513,6 +526,7 @@ pub(crate) fn set_expected_disk_id(cfg: &Config, name: &str, disk_id: &str) -> R
     Ok(())
 }
 
+#[allow(clippy::redundant_pub_crate)]
 pub(crate) fn purge_bound(
     cfg: &Config,
     name: &str,
@@ -558,6 +572,7 @@ pub(crate) fn purge_bound(
     Ok(())
 }
 
+#[allow(clippy::redundant_pub_crate)]
 pub(crate) fn require_project_disk(
     cfg: &Config,
     name: &str,
@@ -871,6 +886,7 @@ struct DelegationMeta {
     cmd: Vec<String>,
 }
 
+#[allow(clippy::redundant_pub_crate)]
 pub(crate) fn set_delegation(
     cfg: &Config,
     name: &str,
@@ -888,6 +904,7 @@ pub(crate) fn set_delegation(
         .with_context(|| format!("cannot update {}", path.display()))
 }
 
+#[allow(clippy::redundant_pub_crate)]
 pub(crate) fn require_project_capabilities(cfg: &Config) -> Result<()> {
     require_bound_spawn(cfg, true)
 }
@@ -944,6 +961,7 @@ fn require_bound_spawn(cfg: &Config, project: bool) -> Result<()> {
 /// unrelated provider, incarnation, or attempt is an error, not a stopped
 /// instance; a status record without an attempt binding is refused (the
 /// deliberate dead marker below is the only exception).
+#[allow(clippy::redundant_pub_crate)]
 pub(crate) fn observe_project_attempt(
     cfg: &Config,
     name: &str,
@@ -956,6 +974,7 @@ pub(crate) fn observe_project_attempt(
     bind_delegated_runtime(name, owner, generation, attempt_id, observed)
 }
 
+#[allow(clippy::redundant_pub_crate)]
 pub(crate) fn observe_project_attempt_until(
     cfg: &Config,
     name: &str,
@@ -1139,6 +1158,7 @@ fn exact_pending_spawn(
     Ok(true)
 }
 
+#[allow(clippy::redundant_pub_crate)]
 pub(crate) fn observe_starting_project_run(
     cfg: &Config,
     expected: &crate::api::StartingProjectRun<'_>,
@@ -1172,12 +1192,14 @@ pub(crate) fn observe_starting_project_run(
 }
 
 #[derive(Clone, Copy, Default)]
+#[allow(clippy::redundant_pub_crate)]
 pub(crate) struct AgentCapabilities {
     pub peer_v2: bool,
     pub exec2: bool,
     pub flush: bool,
 }
 
+#[allow(clippy::redundant_pub_crate)]
 pub(crate) struct DelegatedObservation {
     pub state: String,
     pub capabilities: AgentCapabilities,
@@ -1192,6 +1214,7 @@ impl std::ops::Deref for DelegatedObservation {
     }
 }
 
+#[allow(clippy::redundant_pub_crate)]
 pub(crate) fn stop_bound(
     cfg: &Config,
     name: &str,

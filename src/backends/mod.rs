@@ -15,10 +15,14 @@ use std::thread;
 use std::time::{Duration, Instant};
 use std::{fs, io::Read};
 
+#[allow(clippy::redundant_pub_crate)]
 pub(crate) mod hyperv;
+#[allow(clippy::redundant_pub_crate)]
 pub(crate) mod micro;
 mod roster_table;
+#[allow(clippy::redundant_pub_crate)]
 pub(crate) mod tart;
+#[allow(clippy::redundant_pub_crate)]
 pub(crate) mod utm;
 
 /// Which hypervisor backend drives the VMs (the `BACKEND` config key).
@@ -99,7 +103,8 @@ impl BackendKind {
 
 /// Select the backend that matches this host when the user has not configured
 /// one explicitly.
-pub fn default_backend() -> BackendKind {
+#[allow(clippy::redundant_pub_crate)]
+pub(crate) fn default_backend() -> BackendKind {
     match crate::platform::detect_host() {
         crate::platform::HostOs::Macos => BackendKind::Tart,
         // No backend is released for Linux or Windows hosts in this candidate
@@ -113,6 +118,7 @@ pub fn default_backend() -> BackendKind {
 /// Map the configured kind to the implementation. Reserved kinds fail closed
 /// here — the single decision point for backend admission (the same pattern
 /// as the "Windows guests are not supported yet" message).
+#[allow(clippy::redundant_pub_crate)]
 pub(crate) fn select(kind: BackendKind) -> Result<&'static dyn Backend> {
     match kind {
         BackendKind::Tart => Ok(&tart::TART),
@@ -142,6 +148,7 @@ pub(crate) fn select(kind: BackendKind) -> Result<&'static dyn Backend> {
 /// lead-owned in this branch) implement every method, and several are
 /// legacy-only until the lead's provider rewrite lands — hence the allowance.
 #[allow(dead_code)]
+#[allow(clippy::redundant_pub_crate)]
 pub(crate) trait Backend {
     /// The kind tag (the thin interop surface, like hal's `BackendKind`).
     fn kind(&self) -> BackendKind;
@@ -236,12 +243,13 @@ pub(crate) trait Backend {
 
 const BOUNDED_OUTPUT_LIMIT: u64 = 4 * 1024 * 1024;
 /// Deadline for one bounded backend query.
-pub(crate) const QUERY_TIMEOUT: Duration = Duration::from_secs(30);
+const QUERY_TIMEOUT: Duration = Duration::from_secs(30);
 /// Deadline for one bounded backend mutation.
-pub(crate) const MUTATE_TIMEOUT: Duration = Duration::from_secs(120);
+const MUTATE_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// Deadline elapsed while running the child process.
 #[derive(Debug)]
+#[allow(clippy::redundant_pub_crate)]
 pub(crate) struct BackendQueryTimeout(String);
 
 impl std::fmt::Display for BackendQueryTimeout {
@@ -264,6 +272,7 @@ impl BackendQueryTimeout {
 /// Run a backend query/stop command with a hard deadline and bounded captured
 /// stdout. Output goes to a private temporary file, so a full pipe cannot
 /// deadlock the child while the caller polls its status.
+#[allow(clippy::redundant_pub_crate)]
 pub(crate) fn run_bounded(
     command: &mut Command,
     timeout: Duration,
@@ -273,7 +282,7 @@ pub(crate) fn run_bounded(
 }
 
 /// Bounded command variant for CLIs that require a small confirmation response.
-pub(crate) fn run_bounded_input(
+fn run_bounded_input(
     command: &mut Command,
     timeout: Duration,
     operation: &str,
@@ -457,7 +466,8 @@ fn terminate_group(child: &mut std::process::Child) {
 /// temporarily write-only — kept because the Backend trait carries it.
 #[allow(dead_code)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RunMode {
+#[allow(clippy::redundant_pub_crate)]
+pub(crate) enum RunMode {
     /// Start the VM with its graphical console attached.
     Gui,
     /// Start the VM without opening a graphical console.

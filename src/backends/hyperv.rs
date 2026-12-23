@@ -79,11 +79,11 @@
 //!   failed push — the error points at `vmcrate stop`.
 
 /// The singleton Hyper-V backend (stateless — the configuration carries settings).
-pub(crate) static HYPERV: HyperVBackend = HyperVBackend;
+pub(super) static HYPERV: HyperVBackend = HyperVBackend;
 
 /// Microsoft Hyper-V via its PowerShell management surface (Windows hosts,
 /// Windows/Linux guests).
-pub(crate) struct HyperVBackend;
+pub(super) struct HyperVBackend;
 
 /// The PowerShell adapter. Compiled on Windows hosts and for test builds
 /// everywhere (`fsx::windows` seam posture), so the shim suite below runs in
