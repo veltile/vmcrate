@@ -16,6 +16,8 @@ fn main() {
 /// Returns the process exit code; errors are printed in exactly one place.
 /// Rust ignores `SIGPIPE`, so a closed pipe is a write error the project
 /// commands handle themselves (`application::out`); nothing resets it.
+// CLI console contract: this function writes the pinned stderr protocol line.
+#[allow(clippy::print_stderr)]
 fn run() -> i32 {
     let cli = cli::Cli::parse();
     match execute_command(cli.cmd) {
