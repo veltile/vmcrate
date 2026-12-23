@@ -28,12 +28,10 @@ struct Fixture {
     attempt: String,
 }
 
-/// Apply a micro machine whose spawn succeeds but whose guest agent never
-/// answers: exit 6, phase Starting, attempt recorded, disk recorded only by
-/// the provider's `disk.json`. The readiness wait runs its whole 35 s budget.
+/// Seed the image bundle and the one-machine micro manifest; return the
+/// manifest path and the canonical bundle digest.
 #[cfg(all(unix, target_os = "macos", target_arch = "aarch64"))]
-fn fixture(tag: &str) -> Fixture {
-    let env = setup(tag);
+fn seeded_micro_bundle(env: &common::Env) -> (std::path::PathBuf, String) {
     let bundle = env.tmp.join("image");
     fs::create_dir_all(&bundle).unwrap();
     fs::write(bundle.join("vmlinux"), b"kernel").unwrap();
@@ -47,6 +45,16 @@ fn fixture(tag: &str) -> Fixture {
         ),
     )
     .unwrap();
+    (manifest, digest)
+}
+
+/// Apply a micro machine whose spawn succeeds but whose guest agent never
+/// answers: exit 6, phase Starting, attempt recorded, disk recorded only by
+/// the provider's `disk.json`. The readiness wait runs its whole 35 s budget.
+#[cfg(all(unix, target_os = "macos", target_arch = "aarch64"))]
+fn fixture(tag: &str) -> Fixture {
+    let env = setup(tag);
+    let (manifest, _digest) = seeded_micro_bundle(&env);
     let file = manifest.to_string_lossy().into_owned();
     let bin = env.micro_shim.to_str().unwrap();
     let owner = format!(
@@ -116,6 +124,36 @@ fn run(f: &Fixture, args: &[&str], extra: &[(&str, &str)]) -> std::process::Outp
     f.env.run(args, &vars)
 }
 
+/// The purge was bound to the recorded generation, the recorded attempt and
+/// the disk identity the provider wrote before the VM started, and it was
+/// the only purge this fixture produced.
+#[cfg(all(unix, target_os = "macos", target_arch = "aarch64"))]
+fn assert_purge_was_bound_to_the_recorded_attempt(
+    f: &Fixture,
+    disk_id: &str,
+    purges_before: usize,
+) {
+    let calls = f.env.micro_calls_log();
+    assert_eq!(
+        calls.matches("purge ").count(),
+        purges_before + 1,
+        "{calls}"
+    );
+    let purge = calls
+        .lines()
+        .find(|line| line.starts_with("purge "))
+        .expect("the fake runtime received the purge call");
+    assert!(
+        purge.contains(&format!("--generation {}", f.generation)),
+        "{purge}"
+    );
+    assert!(
+        purge.contains(&format!("--attempt {}", f.attempt)),
+        "{purge}"
+    );
+    assert!(purge.contains(&format!("--disk-id {disk_id}")), "{purge}");
+}
+
 /// The full recorded-attempt sequence with exact exit codes: stop refuses the
 /// unconfirmed flush (6), stop --force records Stopped (0), the destroy
 /// preview lists (0), destroy --confirm purges bound to the recorded
@@ -147,7 +185,7 @@ fn an_agent_unreachable_start_stops_force_stops_and_destroys() {
         common::out_str(&status)
     );
     let report: serde_json::Value = serde_json::from_slice(&status.stdout).unwrap();
-    assert_eq!(report["machines"][0]["phase"], "stopped", "{}", report);
+    assert_eq!(report["machines"][0]["phase"], "stopped", "{report}");
 
     let preview = run(&f, &["project", "destroy", "-f", &f.file], &[]);
     assert_eq!(
@@ -185,28 +223,13 @@ fn an_agent_unreachable_start_stops_force_stops_and_destroys() {
 
     // The purge was bound to the recorded generation, the recorded attempt
     // and the disk identity the provider wrote before the VM started.
-    let calls = f.env.micro_calls_log();
-    assert_eq!(calls.matches("purge ").count(), calls_before + 1, "{calls}");
-    let purge = calls
-        .lines()
-        .find(|line| line.starts_with("purge "))
-        .expect("the fake runtime received the purge call");
-    assert!(
-        purge.contains(&format!("--generation {}", f.generation)),
-        "{purge}"
-    );
-    assert!(
-        purge.contains(&format!("--attempt {}", f.attempt)),
-        "{purge}"
-    );
-    assert!(purge.contains(&format!("--disk-id {disk_id}")), "{purge}");
+    assert_purge_was_bound_to_the_recorded_attempt(&f, &disk_id, calls_before);
 
     let state: serde_json::Value = serde_json::from_slice(&fs::read(&f.project).unwrap()).unwrap();
     assert_eq!(
         state["machines"].as_object().unwrap().len(),
         0,
-        "a machine survived destroy: {}",
-        state
+        "a machine survived destroy: {state}"
     );
 }
 
@@ -239,6 +262,6 @@ fn destroy_without_disk_json_refuses_before_any_effect() {
 
         let status = run(&f, &["project", "status", "-f", &f.file, "-o", "json"], &[]);
         let report: serde_json::Value = serde_json::from_slice(&status.stdout).unwrap();
-        assert_eq!(report["machines"][0]["phase"], "stopped", "{}", report);
+        assert_eq!(report["machines"][0]["phase"], "stopped", "{report}");
     }
 }

@@ -19,7 +19,7 @@ mod mac {
             ));
             fs::create_dir(&path).unwrap();
             fs::write(path.join("veltile.yaml"), yaml).unwrap();
-            Project(path)
+            Self(path)
         }
         fn run(&self, args: &[&str]) -> std::process::Output {
             let output = Command::new(env!("CARGO_BIN_EXE_vmcrate"))
@@ -44,6 +44,7 @@ mod mac {
         }
     }
     const PROJECT: &str = "apiVersion: veltile.dev/v1alpha1\nkind: Project\nmachines:\n  - name: demo\n    mode: full\n    driver: utm\n    image: missing.utm\n    imageDigest: sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n";
+    #[allow(clippy::panic)] // fixture helper: an unparseable report is the test failure
     fn json(output: &std::process::Output) -> Value {
         serde_json::from_slice(&output.stdout).unwrap_or_else(|err| panic!("{err}: {output:?}"))
     }

@@ -177,7 +177,7 @@ printf '{"schema_version":2,"name":"%s","pid":123,"image":"fixture","state":"%s"
             .collect()
     }
 
-    fn report(output: Output) -> Value {
+    fn report(output: &Output) -> Value {
         assert_eq!(
             output.status.code(),
             Some(1),
@@ -193,7 +193,7 @@ printf '{"schema_version":2,"name":"%s","pid":123,"image":"fixture","state":"%s"
     fn status_keeps_unavailable_agent_and_legacy_binding_unknown_without_writing_state() {
         let fixture = Fixture::new(&[("running", "ready"), ("unavailable", "ready")]);
         let before = state_contents(&fixture.state);
-        let report = report(fixture.status());
+        let report = report(&fixture.status());
         assert_eq!(
             fixture.calls(),
             [
@@ -233,7 +233,7 @@ printf '{"schema_version":2,"name":"%s","pid":123,"image":"fixture","state":"%s"
     fn status_reports_exact_provider_attempt_and_refuses_foreign_attempt() {
         let fixture = Fixture::new(&[("exact", "ready"), ("foreign", "ready")]);
         let before = state_contents(&fixture.state);
-        let report = report(fixture.status());
+        let report = report(&fixture.status());
         let rows = report["machines"].as_array().unwrap();
         assert_eq!(rows[0]["machine_id"], "exact");
         assert_eq!(rows[0]["binding"], "verified");
@@ -258,7 +258,7 @@ printf '{"schema_version":2,"name":"%s","pid":123,"image":"fixture","state":"%s"
         ]);
         let before = state_contents(&fixture.state);
         let started = Instant::now();
-        let report = report(fixture.status());
+        let report = report(&fixture.status());
         let elapsed = started.elapsed();
         // The report allows 2s total, not 2s on top of the first probe's 1.25s.
         assert!(elapsed < Duration::from_secs(3), "status took {elapsed:?}");
