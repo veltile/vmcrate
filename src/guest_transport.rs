@@ -33,7 +33,11 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone)]
-pub struct TartAgentStdio {
+// The strict-lint ping-pong pair: clippy's `redundant_pub_crate` rejects this
+// `pub(crate)` (the parent chain is not exported) while the `pub` it suggests
+// trips rustc's `unreachable_pub`; the item is allowed, one per site.
+#[allow(clippy::redundant_pub_crate)]
+pub(crate) struct TartAgentStdio {
     tart_bin: PathBuf,
     vm_name: String,
 }
@@ -41,7 +45,8 @@ pub struct TartAgentStdio {
 /// Back-compat alias: the implementation was refactored under the
 /// backend-neutral [`GuestTransport`] trait (task B2.1); existing call sites
 /// keep the old name.
-pub type TartGuestTransport = TartAgentStdio;
+#[allow(clippy::redundant_pub_crate)]
+pub(crate) type TartGuestTransport = TartAgentStdio;
 
 /// Backend-neutral guest control channel: bounded exec, a health/ready probe
 /// and channel teardown.
@@ -59,7 +64,8 @@ pub type TartGuestTransport = TartAgentStdio;
 /// Teardown ([`GuestTransport::shutdown`]) releases only the transport's own
 /// channel resources; it never stops the guest VM — VM lifecycle stays with
 /// the backend.
-pub trait GuestTransport: Send + Sync {
+#[allow(clippy::redundant_pub_crate)]
+pub(crate) trait GuestTransport: Send + Sync {
     /// Run `argv` in the guest with stdin/stdout/stderr bounded by `limits`.
     fn exec(
         &self,
@@ -78,7 +84,8 @@ pub trait GuestTransport: Send + Sync {
 }
 
 #[derive(Debug, Clone, Copy)]
-pub struct ExecLimits {
+#[allow(clippy::redundant_pub_crate)]
+pub(crate) struct ExecLimits {
     pub timeout: Duration,
     pub max_stdin_bytes: usize,
     pub max_stdout_bytes: usize,
@@ -86,19 +93,20 @@ pub struct ExecLimits {
 }
 
 #[derive(Debug, Clone, Copy)]
-pub struct StreamLimits {
+#[allow(clippy::redundant_pub_crate)]
+pub(crate) struct StreamLimits {
     pub total_timeout: Option<Duration>,
     pub max_total_bytes: usize,
 }
 
 /// Bound for one host-to-guest artifact copy over the same agent stdio path.
-pub const BULK_TRANSFER_LIMITS: StreamLimits = StreamLimits {
+const BULK_TRANSFER_LIMITS: StreamLimits = StreamLimits {
     total_timeout: Some(Duration::from_secs(300)),
     max_total_bytes: 512 * 1024 * 1024,
 };
 
 #[allow(dead_code)] // used by the bulk guest-transfer stage
-pub const BULK_EXEC_LIMITS: ExecLimits = ExecLimits {
+const BULK_EXEC_LIMITS: ExecLimits = ExecLimits {
     timeout: Duration::from_secs(300),
     max_stdin_bytes: 512 * 1024 * 1024,
     max_stdout_bytes: 64 * 1024,
@@ -112,19 +120,21 @@ const STDERR_DRAIN_LIMIT: usize = 64 * 1024;
 const STDERR_DRAIN_POLL: Duration = Duration::from_millis(100);
 
 #[derive(Debug, Clone, Default)]
-pub struct CancellationToken(Arc<AtomicBool>);
+#[allow(clippy::redundant_pub_crate)]
+pub(crate) struct CancellationToken(Arc<AtomicBool>);
 
 impl CancellationToken {
-    pub fn cancel(&self) {
+    pub(crate) fn cancel(&self) {
         self.0.store(true, Ordering::Release);
     }
-    pub fn is_cancelled(&self) -> bool {
+    pub(crate) fn is_cancelled(&self) -> bool {
         self.0.load(Ordering::Acquire)
     }
 }
 
 #[derive(Debug)]
-pub enum GuestStreamError {
+#[allow(clippy::redundant_pub_crate)]
+pub(crate) enum GuestStreamError {
     Timeout,
     Cancelled,
     Io(io::Error),
@@ -144,14 +154,16 @@ impl std::fmt::Display for GuestStreamError {
 impl std::error::Error for GuestStreamError {}
 
 #[derive(Debug)]
-pub struct ExecOutput {
+#[allow(clippy::redundant_pub_crate)]
+pub(crate) struct ExecOutput {
     pub status: ExitStatus,
     pub stdout: Vec<u8>,
     pub stderr: Vec<u8>,
 }
 
 /// Minimal adapter boundary for a persistent broker connection.
-pub trait GuestStreamFactory: Send + Sync {
+#[allow(clippy::redundant_pub_crate)]
+pub(crate) trait GuestStreamFactory: Send + Sync {
     fn spawn_stream(&self, argv: &[OsString], limits: StreamLimits) -> Result<GuestExecStream>;
 
     /// Optional host-side startup details for transports that launch a local
@@ -162,7 +174,7 @@ pub trait GuestStreamFactory: Send + Sync {
 }
 
 impl TartAgentStdio {
-    pub fn new(tart_bin: impl Into<PathBuf>, vm_name: impl Into<String>) -> Result<Self> {
+    pub(crate) fn new(tart_bin: impl Into<PathBuf>, vm_name: impl Into<String>) -> Result<Self> {
         let tart_bin = tart_bin.into();
         let vm_name = vm_name.into();
         if vm_name.is_empty()
@@ -177,7 +189,7 @@ impl TartAgentStdio {
         Ok(Self { tart_bin, vm_name })
     }
 
-    pub fn exec(
+    pub(crate) fn exec(
         &self,
         argv: &[OsString],
         input: Option<&[u8]>,
@@ -246,7 +258,7 @@ impl TartAgentStdio {
     /// Run an interactive command attached to the caller's controlling terminal; Tart owns
     /// PTY allocation and SIGWINCH resize forwarding; deliberately no background process group.
     #[cfg(unix)]
-    pub fn exec_interactive_tty(&self, argv: &[OsString]) -> Result<ExitStatus> {
+    pub(crate) fn exec_interactive_tty(&self, argv: &[OsString]) -> Result<ExitStatus> {
         if argv.is_empty() {
             bail!("interactive guest argv must not be empty");
         }
@@ -396,7 +408,8 @@ impl GuestStreamFactory for TartAgentStdio {
     }
 }
 
-pub struct GuestExecStream {
+#[allow(clippy::redundant_pub_crate)]
+pub(crate) struct GuestExecStream {
     child: Arc<Mutex<Child>>,
     stdin: Option<ChildStdin>,
     stdout: ChildStdout,
@@ -548,7 +561,7 @@ impl GuestExecStream {
 
     /// Write all bytes before this operation's deadline. A timeout does not
     /// kill the process or discard already written bytes.
-    pub fn write_all(
+    pub(crate) fn write_all(
         &mut self,
         bytes: &[u8],
         deadline: Instant,
@@ -583,7 +596,7 @@ impl GuestExecStream {
 
     /// Read some bytes. A timeout returns an error without discarding bytes
     /// already copied to the caller's buffer.
-    pub fn read_some(
+    pub(crate) fn read_some(
         &mut self,
         buffer: &mut [u8],
         deadline: Instant,
@@ -631,7 +644,7 @@ impl GuestExecStream {
         }
     }
 
-    pub fn close_stdin(&mut self) {
+    pub(crate) fn close_stdin(&mut self) {
         self.stdin.take();
     }
 
@@ -654,7 +667,10 @@ impl GuestExecStream {
         )))
     }
 
-    pub fn wait(&mut self, deadline: Instant) -> std::result::Result<ExitStatus, GuestStreamError> {
+    pub(crate) fn wait(
+        &mut self,
+        deadline: Instant,
+    ) -> std::result::Result<ExitStatus, GuestStreamError> {
         if let Some(status) = self.exited {
             return Ok(status);
         }
@@ -685,7 +701,7 @@ impl GuestExecStream {
 
     /// Terminate only the Tart exec child owned by this stream.
     #[allow(dead_code)] // used by the runtime termination path
-    pub fn terminate(&mut self) -> Result<()> {
+    pub(crate) fn terminate(&mut self) -> Result<()> {
         if self.exited.is_some() {
             return Ok(());
         }
@@ -705,7 +721,7 @@ impl GuestExecStream {
         Ok(())
     }
 
-    pub fn cancellation_token(&self) -> CancellationToken {
+    pub(crate) fn cancellation_token(&self) -> CancellationToken {
         self.cancellation.clone()
     }
 
@@ -828,6 +844,7 @@ fn drain_stderr(
 /// became of it: the guest process may still be running, so callers report
 /// this as an uncertain outcome and never retry the command.
 #[derive(Debug)]
+#[allow(clippy::redundant_pub_crate)]
 pub(crate) struct DeadlineExceeded;
 
 impl std::fmt::Display for DeadlineExceeded {
