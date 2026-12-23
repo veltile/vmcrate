@@ -1,6 +1,6 @@
 //! Shared integration-test harness: the fake `tart` and `vmicro` shims plus
 //! the isolated per-test environment. The test binaries that include this
-//! module use different subsets, hence the dead_code allowance.
+//! module use different subsets, hence the `dead_code` allowance.
 
 #![allow(dead_code)]
 
@@ -10,17 +10,25 @@ use std::path::PathBuf;
 use std::process::{Child, Command, Output, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 
-pub static COUNTER: AtomicU32 = AtomicU32::new(0);
+// The strict-lint ping-pong pair: clippy's `redundant_pub_crate` rejects this
+// `pub(crate)` (the parent chain is not exported) while the `pub` it suggests
+// trips rustc's `unreachable_pub`; the item is allowed, one per site.
+#[allow(clippy::redundant_pub_crate)]
+pub(crate) static COUNTER: AtomicU32 = AtomicU32::new(0);
 
-pub struct Env {
-    pub tmp: PathBuf,
-    /// The fake tart binary (VMCRATE_TART_BIN points here).
-    pub shim: PathBuf,
-    /// The fake vmicro binary (VMCRATE_MICRO_BIN points here).
-    pub micro_shim: PathBuf,
+// The strict-lint ping-pong pair: clippy's `redundant_pub_crate` rejects this
+// `pub(crate)` (the parent chain is not exported) while the `pub` it suggests
+// trips rustc's `unreachable_pub`; the item is allowed, one per site.
+#[allow(clippy::redundant_pub_crate)]
+pub(crate) struct Env {
+    pub(crate) tmp: PathBuf,
+    /// The fake tart binary (`VMCRATE_TART_BIN` points here).
+    pub(crate) shim: PathBuf,
+    /// The fake vmicro binary (`VMCRATE_MICRO_BIN` points here).
+    pub(crate) micro_shim: PathBuf,
     /// A unique VM name per test — parallel tests must not see each other's
-    /// processes in ps (vm_run_mode matches by name).
-    pub vm: String,
+    /// processes in ps (`vm_run_mode` matches by name).
+    pub(crate) vm: String,
 }
 
 /// The fake `tart`: the 2.42 CLI surface the project driver relies on. Every
@@ -156,8 +164,8 @@ esac
 /// `$FAKE/vmicro-calls.log`, keeps per-VM state files (`$FAKE/state.<name>`
 /// = running; a missing file answers the contract's 129 unknown-instance
 /// exit), dumps the spawn stdin spec into `$FAKE/spawn-spec.json`, and
-/// honors the FAKE_MICRO_EXIT (generic), FAKE_MICRO_SPAWN_EXIT,
-/// FAKE_MICRO_STATUS_EXIT and FAKE_MICRO_STOP_EXIT failure modes. `--version`
+/// honors the `FAKE_MICRO_EXIT` (generic), `FAKE_MICRO_SPAWN_EXIT`,
+/// `FAKE_MICRO_STATUS_EXIT` and `FAKE_MICRO_STOP_EXIT` failure modes. `--version`
 /// answers the pinned `vmicro <semver> sha256-<hex>` shape.
 const MICRO_SHIM: &str = r#"#!/bin/bash
 # Fake vmicro for the vmcrate integration tests.
@@ -384,7 +392,11 @@ echo "fake vmicro: unknown verb: $cmd" >&2
 exit 2
 "#;
 
-pub fn setup(tag: &str) -> Env {
+// The strict-lint ping-pong pair: clippy's `redundant_pub_crate` rejects this
+// `pub(crate)` (the parent chain is not exported) while the `pub` it suggests
+// trips rustc's `unreachable_pub`; the item is allowed, one per site.
+#[allow(clippy::redundant_pub_crate)]
+pub(crate) fn setup(tag: &str) -> Env {
     let n = COUNTER.fetch_add(1, Ordering::SeqCst);
     // IMPORTANT: never std::env::temp_dir() — on macOS it is /var/folders →
     // /private/var → a system zone. Keep the root directly under HOME to
@@ -422,12 +434,12 @@ impl Drop for Env {
 }
 
 impl Env {
-    pub fn state_dir(&self) -> PathBuf {
+    pub(crate) fn state_dir(&self) -> PathBuf {
         self.tmp.join("state")
     }
 
     /// Run vmcrate with an environment isolated to this test.
-    pub fn run(&self, args: &[&str], extra: &[(&str, &str)]) -> Output {
+    pub(crate) fn run(&self, args: &[&str], extra: &[(&str, &str)]) -> Output {
         let mut cmd = self.base_cmd(args);
         for (k, v) in extra {
             cmd.env(k, v);
@@ -440,7 +452,7 @@ impl Env {
     /// Start vmcrate without waiting for it: the holder-publish regression
     /// fixture coordinates with the detached holder through files while the
     /// command runs, then collects the output.
-    pub fn run_detached(&self, args: &[&str]) -> Child {
+    pub(crate) fn run_detached(&self, args: &[&str]) -> Child {
         let mut cmd = self.base_cmd(args);
         cmd.stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -463,17 +475,17 @@ impl Env {
         cmd
     }
 
-    pub fn calls_log(&self) -> String {
+    pub(crate) fn calls_log(&self) -> String {
         fs::read_to_string(self.tmp.join("fake/calls.log")).unwrap_or_default()
     }
 
     /// Every fake tart argv, in order.
-    pub fn tart_calls(&self) -> Vec<String> {
+    pub(crate) fn tart_calls(&self) -> Vec<String> {
         self.calls_log().lines().map(str::to_owned).collect()
     }
 
     /// The local VMs the fake Tart registry lists, in order.
-    pub fn tart_registry(&self) -> Vec<String> {
+    pub(crate) fn tart_registry(&self) -> Vec<String> {
         fs::read_to_string(self.tmp.join("fake/names"))
             .unwrap_or_default()
             .lines()
@@ -483,7 +495,7 @@ impl Env {
     }
 
     /// List local VMs in the fake registry, as if the user had created them.
-    pub fn tart_register(&self, names: &[&str]) {
+    pub(crate) fn tart_register(&self, names: &[&str]) {
         let path = self.tmp.join("fake/names");
         let mut text = fs::read_to_string(&path).unwrap_or_default();
         for name in names {
@@ -494,27 +506,28 @@ impl Env {
     }
 
     /// The cached OCI references `tart clone` accepts (apply never downloads).
-    pub fn tart_cache(&self, references: &[&str]) {
-        let text: String = references
-            .iter()
-            .map(|reference| format!("{reference}\n"))
-            .collect();
+    pub(crate) fn tart_cache(&self, references: &[&str]) {
+        let mut text = String::new();
+        for reference in references {
+            text.push_str(reference);
+            text.push('\n');
+        }
         fs::write(self.tmp.join("fake/images"), text).unwrap();
     }
 
     /// The fake vmicro argv log — the micro backend analogue of `calls_log`.
-    pub fn micro_calls_log(&self) -> String {
+    pub(crate) fn micro_calls_log(&self) -> String {
         fs::read_to_string(self.tmp.join("fake/vmicro-calls.log")).unwrap_or_default()
     }
     /// The JSON spawn spec the fake vmicro received on stdin (the contract:
     /// the spec never travels on argv).
-    pub fn micro_spawn_spec(&self) -> String {
+    pub(crate) fn micro_spawn_spec(&self) -> String {
         fs::read_to_string(self.tmp.join("fake/spawn-spec.json")).unwrap_or_default()
     }
 
     /// Kill the "running" fake VMs of this test: every `tart run` shim
     /// process hosts its VM inline, so the run argv is the kill pattern.
-    pub fn kill_runners(&self) {
+    pub(crate) fn kill_runners(&self) {
         let _ = Command::new("pkill")
             .arg("-f")
             .arg(format!("{}/fake/tart run", self.tmp.display()))
@@ -527,7 +540,11 @@ impl Env {
 /// `sha256("vmicro-image-v1" || u64le(len) || vmlinux || u64le(len) ||
 /// rootfs.ext4)`). Tests pin real digests — an allowlisted digest string is
 /// authorization, the bundle bytes are the proof.
-pub fn canonical_bundle_digest(bundle: &std::path::Path) -> String {
+// The strict-lint ping-pong pair: clippy's `redundant_pub_crate` rejects this
+// `pub(crate)` (the parent chain is not exported) while the `pub` it suggests
+// trips rustc's `unreachable_pub`; the item is allowed, one per site.
+#[allow(clippy::redundant_pub_crate)]
+pub(crate) fn canonical_bundle_digest(bundle: &std::path::Path) -> String {
     use sha2::Digest as _;
     let mut hasher = sha2::Sha256::new();
     hasher.update(b"vmicro-image-v1");
@@ -539,22 +556,33 @@ pub fn canonical_bundle_digest(bundle: &std::path::Path) -> String {
     format!("sha256:{:x}", hasher.finalize())
 }
 
-pub fn out_str(o: &Output) -> String {
+// The strict-lint ping-pong pair: clippy's `redundant_pub_crate` rejects this
+// `pub(crate)` (the parent chain is not exported) while the `pub` it suggests
+// trips rustc's `unreachable_pub`; the item is allowed, one per site.
+#[allow(clippy::redundant_pub_crate)]
+pub(crate) fn out_str(o: &Output) -> String {
     format!(
         "exit={}\n--stdout--\n{}--stderr--\n{}",
         o.status
             .code()
-            .map(|c| c.to_string())
-            .unwrap_or_else(|| "signal".into()),
+            .map_or_else(|| "signal".into(), |c| c.to_string()),
         String::from_utf8_lossy(&o.stdout),
         String::from_utf8_lossy(&o.stderr)
     )
 }
 
-pub fn assert_success(o: &Output, ctx: &str) {
+// The strict-lint ping-pong pair: clippy's `redundant_pub_crate` rejects this
+// `pub(crate)` (the parent chain is not exported) while the `pub` it suggests
+// trips rustc's `unreachable_pub`; the item is allowed, one per site.
+#[allow(clippy::redundant_pub_crate)]
+pub(crate) fn assert_success(o: &Output, ctx: &str) {
     assert!(o.status.success(), "{ctx} must succeed:\n{}", out_str(o));
 }
 
-pub fn assert_fail(o: &Output, ctx: &str) {
+// The strict-lint ping-pong pair: clippy's `redundant_pub_crate` rejects this
+// `pub(crate)` (the parent chain is not exported) while the `pub` it suggests
+// trips rustc's `unreachable_pub`; the item is allowed, one per site.
+#[allow(clippy::redundant_pub_crate)]
+pub(crate) fn assert_fail(o: &Output, ctx: &str) {
     assert!(!o.status.success(), "{ctx} must fail:\n{}", out_str(o));
 }
