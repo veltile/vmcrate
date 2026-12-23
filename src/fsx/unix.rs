@@ -12,13 +12,13 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 
 /// Create `dir` and any missing parents with `mode` permissions.
-pub(crate) fn create_dir_all(dir: &Path, mode: u32) -> io::Result<()> {
+pub(super) fn create_dir_all(dir: &Path, mode: u32) -> io::Result<()> {
     fs::DirBuilder::new().recursive(true).mode(mode).create(dir)
 }
 
 /// Create a new file at `path` with `mode` permissions, refusing to follow a
 /// symlink planted at `path` (`O_NOFOLLOW` — the temp-name attack guard).
-pub(crate) fn create_new_file(path: &Path, mode: u32) -> io::Result<fs::File> {
+pub(super) fn create_new_file(path: &Path, mode: u32) -> io::Result<fs::File> {
     fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -29,12 +29,12 @@ pub(crate) fn create_new_file(path: &Path, mode: u32) -> io::Result<fs::File> {
 
 /// Atomically move `from` over `to` (POSIX rename: same filesystem, replaces
 /// the destination whole — readers never observe a partial file).
-pub(crate) fn rename_over(from: &Path, to: &Path) -> io::Result<()> {
+pub(super) fn rename_over(from: &Path, to: &Path) -> io::Result<()> {
     fs::rename(from, to)
 }
 
 /// Flush a directory entry so a completed rename survives power loss.
-pub(crate) fn sync_dir(dir: &Path) -> io::Result<()> {
+pub(super) fn sync_dir(dir: &Path) -> io::Result<()> {
     fs::File::open(dir)?.sync_all()
 }
 
@@ -43,7 +43,7 @@ pub(crate) fn sync_dir(dir: &Path) -> io::Result<()> {
 // No platform-neutral caller yet (Track A mount work will use it); kept so
 // both seams expose the same surface and stay unit-testable on every host.
 #[allow(dead_code)]
-pub(crate) fn symlink(original: &Path, link: &Path) -> io::Result<()> {
+pub(super) fn symlink(original: &Path, link: &Path) -> io::Result<()> {
     std::os::unix::fs::symlink(original, link)
 }
 
@@ -52,7 +52,7 @@ pub(crate) fn symlink(original: &Path, link: &Path) -> io::Result<()> {
 // No platform-neutral caller yet; kept so both seams expose the same surface
 // and stay unit-testable on every host.
 #[allow(dead_code)]
-pub(crate) fn file_mode(path: &Path) -> io::Result<u32> {
+pub(super) fn file_mode(path: &Path) -> io::Result<u32> {
     Ok(fs::metadata(path)?.permissions().mode())
 }
 
