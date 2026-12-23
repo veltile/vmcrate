@@ -115,6 +115,16 @@ struct ProjectState {
     machines: BTreeMap<String, MachineRun>,
 }
 
+/// Borrow one admitted machine record for mutation. The apply/stop/destroy
+/// flows only address records that the manifest admission just listed, so a
+/// missing entry is corrupt state: refuse, never panic.
+fn machine_mut<'a>(current: &'a mut ProjectState, name: &str) -> Result<&'a mut MachineRun> {
+    current
+        .machines
+        .get_mut(name)
+        .with_context(|| format!("{name}: machine record is missing from the project state"))
+}
+
 pub(in crate::commands) struct ProjectScope {
     ctx: Ctx,
     manifest: PathBuf,
@@ -313,7 +323,12 @@ impl ProjectScope {
         let mut cfg = parent.cfg.clone();
         cfg.backend = BackendKind::Micro;
         cfg.state_dir = cfg.state_dir.join("p").join(&owner[..25]);
-        for path in [cfg.state_dir.parent().unwrap(), cfg.state_dir.as_path()] {
+        for path in [
+            cfg.state_dir
+                .parent()
+                .context("project state path has no parent directory")?,
+            cfg.state_dir.as_path(),
+        ] {
             match fs::symlink_metadata(path) {
                 Ok(metadata) if metadata.is_dir() => {}
                 Ok(_) => bail!("project state path must be a directory, not a link"),
@@ -1928,7 +1943,7 @@ fn apply_tart_one(
             let run = &current.machines[name];
             tart::wait_ready(scope, name, run)?;
         }
-        let run = current.machines.get_mut(name).unwrap();
+        let run = machine_mut(current, name)?;
         run.phase = Phase::Ready;
         run.desired.exec = spec.exec;
         run.launch_events.agent_negotiated_ms = event_time_ms();
@@ -1957,7 +1972,7 @@ fn apply_tart_one(
     scope.save(current)?;
     let run = &current.machines[name];
     tart::create(scope, name, run)?;
-    let run = current.machines.get_mut(name).unwrap();
+    let run = machine_mut(current, name)?;
     run.launch_events = crate::metrics::LaunchEvents {
         admitted_ms: event_time_ms(),
         image_verified_ms: event_time_ms(),
@@ -1969,16 +1984,13 @@ fn apply_tart_one(
     scope.save(current)?;
     let run = &current.machines[name];
     tart::launch(scope, name, run)?;
-    current
-        .machines
-        .get_mut(name)
-        .unwrap()
+    machine_mut(current, name)?
         .launch_events
         .provider_started_ms = event_time_ms();
     scope.save(current)?;
     let run = &current.machines[name];
     tart::wait_ready(scope, name, run)?;
-    let run = current.machines.get_mut(name).unwrap();
+    let run = machine_mut(current, name)?;
     run.launch_events.agent_negotiated_ms = event_time_ms();
     run.launch_events.ready_ms = event_time_ms();
     run.phase = Phase::Ready;
@@ -2005,15 +2017,21 @@ fn apply_micro_one(
             &run_snapshot.generation,
             &run_snapshot.attempt_id,
         )?;
-        if !observation.as_ref().is_some_and(|o| o.state == "running") {
+        let Some(observation) = observation else {
+            bail!(
+                "{name}: guest is not running; state remains {:?}",
+                run_snapshot.phase
+            );
+        };
+        if observation.state != "running" {
             bail!(
                 "{name}: guest is not running; state remains {:?}",
                 run_snapshot.phase
             );
         }
-        guest_ready(observation.unwrap().capabilities, spec.exec)
+        guest_ready(observation.capabilities, spec.exec)
             .map_err(|reason| anyhow::anyhow!("{name}: {reason}; state remains Ready"))?;
-        let run = current.machines.get_mut(&name).unwrap();
+        let run = machine_mut(current, &name)?;
         run.phase = Phase::Ready;
         run.desired.exec = spec.exec;
         scope.save(current)?;
@@ -2065,7 +2083,7 @@ fn apply_micro_one(
         {
             bail!("{name}: recovery disk identity mismatch; state remains Starting");
         }
-        let run = current.machines.get_mut(&name).unwrap();
+        let run = machine_mut(current, &name)?;
         run.disk_id = Some(disk_id);
         run.phase = Phase::Ready;
         run.launch_events
@@ -2130,7 +2148,7 @@ fn apply_micro_one(
             bail!("{name}: disk identity mismatch; state preserved");
         }
     }
-    let run = current.machines.get_mut(&name).unwrap();
+    let run = machine_mut(current, &name)?;
     run.desired.exec = spec.exec;
     if !matches!(action, Action::Create) {
         run.attempt_id = attempt_id()?;
@@ -2183,7 +2201,7 @@ fn apply_micro_one(
     )?;
     let mut args = api::build_run_args(cfg, false, "linux", "no", &[], &scope.ctx.state.dir)?;
     args.push(name.clone());
-    current.machines.get_mut(&name).unwrap().phase = Phase::Starting;
+    machine_mut(current, &name)?.phase = Phase::Starting;
     scope.save(current)?;
     // The spawn is the first effect. Everything from the spawn call on runs
     // with the machine possibly starting: an unconfirmed outcome there is
@@ -2194,10 +2212,7 @@ fn apply_micro_one(
             .kind_with(Failure::Uncertain, || {
                 format!("{name}: start not confirmed; inspect project status and its log")
             })?;
-        current
-            .machines
-            .get_mut(&name)
-            .unwrap()
+        machine_mut(current, &name)?
             .launch_events
             .provider_started_ms = event_time_ms();
         scope.save(current)?;
@@ -2221,7 +2236,7 @@ fn apply_micro_one(
             std::thread::sleep,
         )?;
         complete_start_after_agent(
-            current.machines.get_mut(&name).unwrap(),
+            machine_mut(current, &name)?,
             || {
                 if resuming {
                     return Ok(None);
@@ -2553,7 +2568,7 @@ fn stop_one(
 ) -> Result<()> {
     if stop_runtime {
         if current.machines[name].phase != Phase::Stopping {
-            current.machines.get_mut(name).unwrap().phase = Phase::Stopping;
+            machine_mut(current, name)?.phase = Phase::Stopping;
             scope.save(current)?;
         }
         let run = &current.machines[name];
@@ -2577,7 +2592,7 @@ fn stop_one(
             .kind_with(Failure::Uncertain, String::new)?;
         }
     }
-    current.machines.get_mut(name).unwrap().phase = Phase::Stopped;
+    machine_mut(current, name)?.phase = Phase::Stopped;
     scope.save(current)
 }
 
@@ -2985,34 +3000,31 @@ fn destroy_one_with_disk(
             ));
         }
         Some(expected.disk_id.clone())
+    } else if let Some(disk_id) = run.disk_id.clone() {
+        Some(disk_id)
     } else {
-        Some(match run.disk_id.clone() {
-            Some(disk_id) => disk_id,
-            None => {
-                let disk_path = scope
-                    .ctx
-                    .state
-                    .dir
-                    .join("micro")
-                    .join(name)
-                    .join("disk.json");
-                match read_created_disk_id(&disk_path, name) {
-                    Ok(disk_id) => disk_id,
-                    Err(error) => {
-                        return Err(exit::error(
-                            Failure::Invalid,
-                            format!(
-                                "{name}: destroy could not read the disk identity from {}: {error:#}; nothing was changed",
-                                disk_path.display()
-                            ),
-                        ));
-                    }
-                }
+        let disk_path = scope
+            .ctx
+            .state
+            .dir
+            .join("micro")
+            .join(name)
+            .join("disk.json");
+        match read_created_disk_id(&disk_path, name) {
+            Ok(disk_id) => Some(disk_id),
+            Err(error) => {
+                return Err(exit::error(
+                    Failure::Invalid,
+                    format!(
+                        "{name}: destroy could not read the disk identity from {}: {error:#}; nothing was changed",
+                        disk_path.display()
+                    ),
+                ));
             }
-        })
+        }
     };
     if current.machines[name].phase != Phase::Destroying {
-        current.machines.get_mut(name).unwrap().phase = Phase::Destroying;
+        machine_mut(current, name)?.phase = Phase::Destroying;
         scope.save(current)?;
     }
     let run = &current.machines[name];
@@ -3022,7 +3034,7 @@ fn destroy_one_with_disk(
     // Record a resolved identity before the purge: a crash mid-destroy
     // leaves the binding the retry needs.
     if current.machines[name].disk_id.is_none() {
-        current.machines.get_mut(name).unwrap().disk_id = Some(disk_id.clone());
+        machine_mut(current, name)?.disk_id = Some(disk_id.clone());
         scope.save(current)?;
     }
     let purge = api::purge_project_run(

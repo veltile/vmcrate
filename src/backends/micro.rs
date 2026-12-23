@@ -606,7 +606,7 @@ fn require_retained_project_disk(
     firecracker: bool,
 ) -> Result<()> {
     validate_instance_name(name)?;
-    let path = if firecracker {
+    let (path, filename) = if firecracker {
         if generation.len() != 32
             || !generation
                 .bytes()
@@ -614,14 +614,14 @@ fn require_retained_project_disk(
         {
             bail!("DiskMissing: invalid workspace generation for '{name}'");
         }
-        root.join(format!("workspace-{name}-{generation}.ext4"))
+        let filename = format!("workspace-{name}-{generation}.ext4");
+        (root.join(&filename), filename)
     } else {
-        root.join(name).join("overlay.img")
+        (
+            root.join(name).join("overlay.img"),
+            "overlay.img".to_owned(),
+        )
     };
-    let filename = path
-        .file_name()
-        .expect("fixed disk filename")
-        .to_string_lossy();
     let metadata = fs::symlink_metadata(&path)
         .with_context(|| format!("DiskMissing: {filename} missing for '{name}'"))?;
     if !metadata.is_file() || metadata.len() == 0 {
