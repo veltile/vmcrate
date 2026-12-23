@@ -29,7 +29,7 @@ impl Backend for TartBackend {
         BackendKind::Tart
     }
 
-    /// require_tart() analogue: the binary must exist (in PATH or by explicit path).
+    /// `require_tart()` analogue: the binary must exist (in PATH or by explicit path).
     fn require(&self, cfg: &Config) -> Result<()> {
         if which(&cfg.tart_bin).is_none() {
             bail!("Tart not found. Install it: brew install openai/tools/tart");
@@ -48,7 +48,7 @@ impl Backend for TartBackend {
             .unwrap_or_else(|| "ok".to_string())
     }
 
-    /// vm_exists_tart() analogue: `tart list --quiet | grep -qx NAME`.
+    /// `vm_exists_tart()` analogue: `tart list --quiet | grep -qx NAME`.
     fn exists(&self, cfg: &Config, name: &str) -> Result<bool> {
         Ok(self.list(cfg)?.iter().any(|n| n == name))
     }
@@ -73,7 +73,7 @@ impl Backend for TartBackend {
             .collect())
     }
 
-    /// vm_state() analogue: the honest status from `tart list` — `tart ip` may
+    /// `vm_state()` analogue: the honest status from `tart list` — `tart ip` may
     /// return a stale DHCP lease after stop. 2.x format: Source Name … State (last column).
     fn state(&self, cfg: &Config, name: &str) -> Option<String> {
         let out = super::run_bounded(
@@ -136,7 +136,7 @@ impl Backend for TartBackend {
         (!s.is_empty()).then_some(s)
     }
 
-    /// require_running(): the VM must be running and have an IP; returns the IP.
+    /// `require_running()`: the VM must be running and have an IP; returns the IP.
     fn require_running(&self, cfg: &Config, name: &str) -> Result<String> {
         if self.state_checked(cfg, name)?.as_deref() != Some("running") {
             bail!("VM '{name}' is not running. Try: vmcrate start {name}");
@@ -300,7 +300,7 @@ impl Backend for TartBackend {
         )
     }
 
-    /// vm_run_mode() analogue: gui | headless from the live `tart run … NAME`
+    /// `vm_run_mode()` analogue: gui | headless from the live `tart run … NAME`
     /// cmdline. More reliable than guessing from the pid file.
     fn run_mode_from_ps(&self, ps: &[String], name: &str) -> Option<RunMode> {
         let mut found = None;
@@ -317,7 +317,7 @@ impl Backend for TartBackend {
     }
 
     /// Pure assembly of the `tart run` arguments (security checks happen
-    /// before this). tart format: --dir=NAME:HOST_PATH[:ro]; the last argument
+    /// before this). tart format: `--dir=NAME:HOST_PATH[:ro]`; the last argument
     /// is the VM name.
     fn build_run_args(
         &self,

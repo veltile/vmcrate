@@ -326,16 +326,17 @@ pub(super) fn run_project(ctx: &Ctx, path: &std::path::Path, refresh: Option<u64
     shell::run_dashboard(ctx, path.to_owned(), refresh)
 }
 
-/// One bounded guest-metrics fetch for the dashboard's background lane: the
-/// same observation and sample `project stats` reads, pinned to the exact
-/// recorded run (`generation`, `attempt_id`) the report verified. The
-/// render path never calls this — the shell runs it on the lane only, and
-/// a reply for a superseded request is dropped by ticket identity. `Ok`
-/// carries a guest document with a sample; `Err` carries the typed reason
-/// (`select a machine first` and `exact current run is not verified` are
-/// decided on the render path from stored report state, so the lane itself
-/// answers `not ready`, `unreachable`, the document's own status word, or a
-/// failure message). Public so the integration suite drives the fake
+/// One bounded guest-metrics fetch for the dashboard's background lane.
+///
+/// The lane reads the same observation and sample `project stats` reads,
+/// pinned to the exact recorded run (`generation`, `attempt_id`) the report
+/// verified. The render path never calls this — the shell runs it on the lane
+/// only, and a reply for a superseded request is dropped by ticket identity.
+/// `Ok` carries a guest document with a sample; `Err` carries the typed
+/// reason (`select a machine first` and `exact current run is not verified`
+/// are decided on the render path from stored report state, so the lane
+/// itself answers `not ready`, `unreachable`, the document's own status word,
+/// or a failure message). Public so the integration suite drives the fake
 /// provider against the lane directly.
 pub fn project_guest_metrics(
     ctx: &Ctx,
@@ -356,10 +357,11 @@ pub fn project_guest_metrics(
     )
 }
 
-/// Compact one-line rendering of a guest sample document: the cpu tick
-/// counters, uptime and memory the `veltile.dev/stats/v1` observation
-/// carries, present fields only. `None` when the document carries no
-/// sample.
+/// Compact one-line rendering of a guest sample document.
+///
+/// The rendering covers the cpu tick counters, uptime and memory the
+/// `veltile.dev/stats/v1` observation carries, present fields only. `None`
+/// when the document carries no sample.
 pub fn guest_metrics_summary(document: &serde_json::Value) -> Option<String> {
     let sample = document.get("sample")?;
     let mut parts: Vec<String> = Vec::new();

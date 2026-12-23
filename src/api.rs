@@ -471,6 +471,7 @@ pub fn validate_features(
 }
 
 /// The guest OS policy per backend (fail closed before any state is created).
+///
 /// tart runs macOS and Linux guests; hyperv runs Windows and Linux guests;
 /// micro VMs run Linux guests only (the vmicro guest artifacts are Linux
 /// init/relay images).

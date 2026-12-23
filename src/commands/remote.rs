@@ -1,8 +1,10 @@
 //! `project exec` for the microVM profiles: the pinned `vmicro` binary owns
-//! the guest channel. This module admits nothing itself (the lifecycle
-//! did, under the project lock); it runs the child under one monotonic
-//! deadline and maps the runtime's reserved statuses to typed failures, so a
-//! guest exit status is never mistaken for a management result.
+//! the guest channel.
+//!
+//! This module admits nothing itself (the lifecycle did, under the project
+//! lock); it runs the child under one monotonic deadline and maps the
+//! runtime's reserved statuses to typed failures, so a guest exit status is
+//! never mistaken for a management result.
 
 use crate::api;
 use crate::application::exec::{ExecResult, GuestExit, reserved_failure};

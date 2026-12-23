@@ -11,7 +11,7 @@
 //! Contract (`docs/micro/contract.md` is a byte-identical copy of vmicro's
 //! `docs/contract.md` at vmicro `5b7caa4`, resynced by copying):
 //! - `vmicro spawn` takes the JSON spawn spec on **stdin**
-//!   (image, cpu, memory_mb, vsock endpoint) — never argv, so
+//!   (image, cpu, `memory_mb`, vsock endpoint) — never argv, so
 //!   parameters do not appear in process listings;
 //! - `vmicro status --name <vm>` prints a JSON record (`schema_version`,
 //!   `name`, `state`, `pid`, `image`, agent capabilities, optional
@@ -33,7 +33,7 @@
 //! channel, never SSH.
 //!
 //! Per-VM layout: `$STATE_DIR/micro/<vm>/instance.conf` (0600 marker:
-//! BINARY, PID, CPU, MEMORY_MB, IMAGE) and vmicro's
+//! BINARY, PID, CPU, `MEMORY_MB`, IMAGE) and vmicro's
 //! `$VMICRO_STATE_DIR/<vm>/instance.json`, where `VMICRO_STATE_DIR` is set to
 //! `$STATE_DIR/micro`. The control-socket path `<dir>/rpc.sock` is handed to
 //! vmicro through the spawn spec. The vmcrate marker is the source of truth
@@ -1383,7 +1383,7 @@ impl Backend for MicroBackend {
 
     /// vmicro owns the disk layer: there is no adapter-level disk to resize.
     /// `create` surfaces this as a warning (the honest state: the recorded
-    /// DISK_GB wish is vmicro's business at spawn time).
+    /// `DISK_GB` wish is vmicro's business at spawn time).
     fn set_disk_size(&self, _cfg: &Config, name: &str, _disk_gb: &str) -> Result<()> {
         bail!(
             "disk resizing is not available for micro instance '{name}': vmicro owns the \

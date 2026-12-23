@@ -192,10 +192,12 @@ pub struct ProcessProbe {
     pub args: Vec<String>,
 }
 
-/// Full command lines of every host process, one line per process — the input
-/// run-mode detection (`Backend::run_mode_from_ps`) consumes. macOS: BSD `ps`;
-/// Linux: procps `ps`; Windows: `Get-CimInstance Win32_Process` (WMI) —
-/// there is no procps and no `/proc` on Windows. Other hosts fail closed.
+/// Full command lines of every host process, one line per process.
+///
+/// The run-mode detection (`Backend::run_mode_from_ps`) consumes them.
+/// macOS: BSD `ps`; Linux: procps `ps`; Windows: `Get-CimInstance
+/// Win32_Process` (WMI) — there is no procps and no `/proc` on Windows.
+/// Other hosts fail closed.
 pub fn cmdline_list_probe(host: HostOs) -> Result<ProcessProbe> {
     match host {
         HostOs::Windows => Ok(ProcessProbe {
@@ -293,10 +295,12 @@ fn ps_probe(args: &[&'static str]) -> ProcessProbe {
     }
 }
 
-/// Fold a path for system-zone comparison on this host OS. Windows volumes
-/// are case-insensitive (NTFS stores the case but compares it away), so zone
-/// prefix checks on a Windows host must compare case-folded strings; Unix
-/// paths stay byte-exact. Pure string handling — no filesystem access.
+/// Fold a path for system-zone comparison on this host OS.
+///
+/// Windows volumes are case-insensitive (NTFS stores the case but compares
+/// it away), so zone prefix checks on a Windows host must compare
+/// case-folded strings; Unix paths stay byte-exact. Pure string handling —
+/// no filesystem access.
 ///
 /// The security layer's matching is case-sensitive on every host today; the
 /// Windows host wiring (Hyper-V backend, Track A) applies this fold on both

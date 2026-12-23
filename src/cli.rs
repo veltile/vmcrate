@@ -46,9 +46,11 @@ pub enum Cmd {
 }
 
 #[derive(Subcommand)]
-/// Actions for a native Veltile project. Read-only actions take no operation
-/// lock and write nothing; with `-o json` stdout carries exactly one versioned
-/// document and a failure is reported as `veltile.dev/error/v1`.
+/// Actions for a native Veltile project.
+///
+/// Read-only actions take no operation lock and write nothing; with `-o json`
+/// stdout carries exactly one versioned document and a failure is reported as
+/// `veltile.dev/error/v1`.
 pub enum ProjectAction {
     /// Validate `apiVersion: veltile.dev/v1alpha1` / `kind: Project`; no provider is contacted.
     Validate {

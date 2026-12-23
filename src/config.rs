@@ -4,15 +4,15 @@
 //! variables over built-in defaults. `~/.config/vmcrate/config.toml`, the
 //! configuration file of the removed imperative manager, is not read.
 //!
-//! Config keys are UPPER_SNAKE internally and every key is addressable as
-//! `VMCRATE_<KEY>` (VMCRATE_BACKEND, VMCRATE_STATE_DIR, VMCRATE_LOCALE, …).
-//! The state dir is `~/.vmcrate` (overridable via VMCRATE_STATE_DIR).
+//! Config keys are `UPPER_SNAKE` internally and every key is addressable as
+//! `VMCRATE_<KEY>` (`VMCRATE_BACKEND`, `VMCRATE_STATE_DIR`, `VMCRATE_LOCALE`, …).
+//! The state dir is `~/.vmcrate` (overridable via `VMCRATE_STATE_DIR`).
 //!
 //! The release keeps the keys the declarative `project` surface and
-//! the adapters honour: STATE_DIR, BACKEND, LOCALE, TART_BIN, MICRO_BIN and
+//! the adapters honour: `STATE_DIR`, BACKEND, LOCALE, `TART_BIN`, `MICRO_BIN` and
 //! the Hyper-V tool paths. The legacy feature keys (OAuth providers, mount
 //! whitelist, secret-scan policy, SSH config sync, IP wait, per-OS creation
-//! defaults, VM_NAME_PREFIX, VETU_BIN) have no reader anymore: their dead
+//! defaults, `VM_NAME_PREFIX`, `VETU_BIN`) have no reader anymore: their dead
 //! config layer is gone and any unknown `VMCRATE_*` name is ignored.
 
 use crate::backends::BackendKind;
@@ -36,14 +36,14 @@ const DEF_MEMORY_MB: &str = "4096";
 pub struct Config {
     /// Tart executable path or name.
     pub tart_bin: String,
-    /// The micro backend binary (MICRO_BIN; only meaningful with
+    /// The micro backend binary (`MICRO_BIN`; only meaningful with
     /// BACKEND=micro): the pinned external `vmicro` binary the adapter
     /// shells out to (ADR-0001 pattern; docs/micro/contract.md).
     pub micro_bin: String,
-    /// The Hyper-V PowerShell binary (HYPERV_POWERSHELL; only meaningful with
+    /// The Hyper-V PowerShell binary (`HYPERV_POWERSHELL`; only meaningful with
     /// BACKEND=hyperv).
     pub hyperv_powershell: String,
-    /// The Hyper-V Enhanced Session viewer (HYPERV_VMCONNECT; only meaningful
+    /// The Hyper-V Enhanced Session viewer (`HYPERV_VMCONNECT`; only meaningful
     /// with BACKEND=hyperv).
     pub hyperv_vmconnect: String,
     /// Which hypervisor backend drives the VMs (BACKEND). Reserved kinds
@@ -51,7 +51,7 @@ pub struct Config {
     /// The persisted config key stays `backend` so old configs keep parsing
     /// unchanged.
     pub backend: BackendKind,
-    /// Interface language for user-facing output (LOCALE; VMCRATE_LOCALE).
+    /// Interface language for user-facing output (LOCALE; `VMCRATE_LOCALE`).
     pub locale: Locale,
     /// Per-VM CPU count recorded at clone time; the project surface
     /// overwrites it with the manifest value via `api::clone_with_digest`.

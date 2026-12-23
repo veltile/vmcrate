@@ -5,7 +5,7 @@
 //! alphanumerics plus `_`, `-`, `.`; the first character may not be `.` or
 //! `-` (no dotfiles, no option-like names). Fail closed at the boundary.
 //!
-//! The legacy host-mount admission policy (ALLOWED_MOUNT_ROOTS, secret
+//! The legacy host-mount admission policy (`ALLOWED_MOUNT_ROOTS`, secret
 //! scanning, sanitized copies) was removed together with the legacy mount
 //! surface; the declarative `project` path never mounts host directories.
 
@@ -41,7 +41,7 @@ pub fn check_vm_name(name: &str) -> Result<()> {
     Ok(())
 }
 
-/// SSH_USER becomes the ssh target (`user@ip`) and is interpolated into the
+/// `SSH_USER` becomes the ssh target (`user@ip`) and is interpolated into the
 /// expect script on the host — the same whitelist as VM names.
 pub fn check_ssh_user(user: &str) -> Result<()> {
     if user.is_empty() {
