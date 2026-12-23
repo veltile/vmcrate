@@ -76,7 +76,7 @@ impl BackendKind {
 
     /// Canonical conf spelling.
     #[must_use]
-    pub fn as_conf(&self) -> &'static str {
+    pub const fn as_conf(&self) -> &'static str {
         match self {
             Self::Tart => "tart",
             Self::Avf => "avf",
@@ -107,15 +107,12 @@ impl BackendKind {
 /// Select the backend that matches this host when the user has not configured
 /// one explicitly.
 #[allow(clippy::redundant_pub_crate)]
-pub(crate) fn default_backend() -> BackendKind {
-    match crate::platform::detect_host() {
-        crate::platform::HostOs::Macos => BackendKind::Tart,
-        // No backend is released for Linux or Windows hosts in this candidate
-        // (`vetu` was removed; no Linux full-VM driver exists). The legacy
-        // Tart default keeps this function total; the adapters fail closed
-        // per operation on hosts they cannot run on.
-        _ => BackendKind::Tart,
-    }
+pub(crate) const fn default_backend() -> BackendKind {
+    // No backend is released for Linux or Windows hosts in this candidate
+    // (`vetu` was removed; no Linux full-VM driver exists). The legacy
+    // Tart default keeps this function total; the adapters fail closed
+    // per operation on hosts they cannot run on.
+    BackendKind::Tart
 }
 
 /// Map the configured kind to the implementation. Reserved kinds fail closed

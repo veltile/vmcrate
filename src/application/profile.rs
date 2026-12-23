@@ -34,7 +34,7 @@ enum Arch {
 }
 
 /// The host this binary was compiled for.
-fn host() -> Host {
+const fn host() -> Host {
     if cfg!(target_os = "macos") {
         Host::Macos
     } else if cfg!(target_os = "linux") {
@@ -46,7 +46,7 @@ fn host() -> Host {
     }
 }
 
-fn arch() -> Arch {
+const fn arch() -> Arch {
     if cfg!(target_arch = "aarch64") {
         Arch::Aarch64
     } else if cfg!(target_arch = "x86_64") {
@@ -56,7 +56,7 @@ fn arch() -> Arch {
     }
 }
 
-fn host_label() -> &'static str {
+const fn host_label() -> &'static str {
     match (host(), arch()) {
         (Host::Macos, Arch::Aarch64) => "macos/arm64",
         (Host::Macos, Arch::X86_64) => "macos/x86_64",
@@ -86,7 +86,7 @@ pub(crate) enum Profile {
 
 impl Profile {
     /// Stable `host mode/driver` label used in plans, reports and receipts.
-    pub(crate) fn label(self) -> &'static str {
+    pub(crate) const fn label(self) -> &'static str {
         match self {
             Self::TartFull => "macos/arm64 full/tart",
             Self::VzMicro => "macos/arm64 micro/micro",
@@ -97,7 +97,7 @@ impl Profile {
     }
 
     /// The only guest target a microVM profile was verified with.
-    pub(crate) fn guest_target(self) -> (&'static str, &'static str) {
+    pub(crate) const fn guest_target() -> (&'static str, &'static str) {
         ("linux", "arm64")
     }
 }

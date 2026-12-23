@@ -36,7 +36,7 @@ impl GuestExit {
 
     /// The process exit status passed through to the caller, following the
     /// `ssh`/`timeout` conventions: the guest status, or `128 + signal`.
-    pub(crate) fn pass_through(self) -> i32 {
+    pub(crate) const fn pass_through(self) -> i32 {
         match self {
             Self::Code(code) => code,
             Self::Signal(signal) => 128 + signal,

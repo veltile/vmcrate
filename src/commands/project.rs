@@ -79,7 +79,7 @@ fn emit_json(document: &serde_json::Value) -> Result<()> {
     out::line("")
 }
 
-fn json_requested(action: &ProjectAction) -> bool {
+const fn json_requested(action: &ProjectAction) -> bool {
     match action {
         ProjectAction::Validate { output, .. }
         | ProjectAction::Plan { output, .. }

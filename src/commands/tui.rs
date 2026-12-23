@@ -53,7 +53,7 @@ pub mod theme {
 
 /// Color used to distinguish running VMs from other states.
 #[must_use]
-pub fn state_color(state: &str) -> crossterm::style::Color {
+pub const fn state_color(state: &str) -> crossterm::style::Color {
     if state.eq_ignore_ascii_case("running") {
         theme::ACCENT
     } else {
@@ -62,12 +62,12 @@ pub fn state_color(state: &str) -> crossterm::style::Color {
 }
 /// Prefix marker for the selected row.
 #[must_use]
-pub fn selection_prefix(selected: bool) -> &'static str {
+pub const fn selection_prefix(selected: bool) -> &'static str {
     if selected { "▸ " } else { "  " }
 }
 /// Width reserved for a separator after its content.
 #[must_use]
-pub fn separator_width(content_width: usize) -> usize {
+pub const fn separator_width(content_width: usize) -> usize {
     content_width
 }
 
@@ -175,7 +175,7 @@ pub fn truncate(value: &str, width: usize) -> String {
 
 /// Center the backdrop horizontally and within the dashboard body vertically.
 #[must_use]
-pub fn backdrop_offset(width: usize, height: usize) -> (usize, usize) {
+pub const fn backdrop_offset(width: usize, height: usize) -> (usize, usize) {
     if !backdrop_fits(height) {
         return (width.saturating_sub(BACKDROP_WIDTH) / 2, 3);
     }
@@ -186,7 +186,7 @@ pub fn backdrop_offset(width: usize, height: usize) -> (usize, usize) {
 
 /// Whether the terminal is tall enough to show the full backdrop.
 #[must_use]
-pub fn backdrop_fits(height: usize) -> bool {
+pub const fn backdrop_fits(height: usize) -> bool {
     height >= BACKDROP_HEIGHT + 4
 }
 
@@ -202,13 +202,13 @@ pub fn state_text(state: &str) -> &str {
 
 /// Whether the backdrop is visible without a selected VM log or active filter.
 #[must_use]
-pub fn backdrop_visible(has_log: bool, filter: &str) -> bool {
+pub const fn backdrop_visible(has_log: bool, filter: &str) -> bool {
     !has_log && filter.is_empty()
 }
 
 /// Whether the divider is visible at a terminal row.
 #[must_use]
-pub fn divider_visible(log_open: bool, y: usize, height: usize) -> bool {
+pub const fn divider_visible(log_open: bool, y: usize, height: usize) -> bool {
     log_open && y >= 3 && y < height.saturating_sub(1)
 }
 
@@ -219,7 +219,7 @@ pub fn inside_tmux() -> bool {
 }
 /// Test the environment value used to detect tmux.
 #[must_use]
-pub fn tmux_env_present(value: Option<&std::ffi::OsStr>) -> bool {
+pub const fn tmux_env_present(value: Option<&std::ffi::OsStr>) -> bool {
     value.is_some()
 }
 

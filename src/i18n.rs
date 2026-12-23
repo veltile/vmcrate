@@ -43,7 +43,7 @@ impl Locale {
 
     /// Canonical spelling for logs and error messages.
     #[must_use]
-    pub fn as_str(&self) -> &'static str {
+    pub const fn as_str(&self) -> &'static str {
         match self {
             Self::En => "en",
             Self::Ru => "ru",
