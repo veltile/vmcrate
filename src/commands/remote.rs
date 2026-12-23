@@ -198,6 +198,8 @@ fn wait_bounded(child: &mut Child, deadline: &Deadline, name: &str) -> Result<Ex
     }
 }
 
+// CLI console contract: this function writes the pinned stderr protocol line.
+#[allow(clippy::print_stderr)]
 fn reap(child: &mut Child) {
     let start = Instant::now();
     while child.try_wait().ok().flatten().is_none() {
