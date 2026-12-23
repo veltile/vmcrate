@@ -128,6 +128,7 @@ impl Project {
 
 /// Kill the recorded `tart run` process (the fake runner) and wait until the
 /// kernel agrees it is gone.
+#[allow(clippy::panic)] // fixture helper: a runner outliving the kill is the test refusal
 fn kill_runner(p: &Project) {
     let pid: u32 = conf(&p.home.join("full").join("web").join("instance.conf"))["PID"]
         .parse()
@@ -138,8 +139,7 @@ fn kill_runner(p: &Project) {
         let alive = Command::new("kill")
             .args(["-0", &pid.to_string()])
             .output()
-            .map(|out| out.status.success())
-            .unwrap_or(true);
+            .map_or(true, |out| out.status.success());
         if !alive {
             return;
         }
@@ -179,6 +179,7 @@ fn set_phase(p: &Project, phase: &str) {
 /// names the way forward, stop records `Stopped` without a provider stop,
 /// and `destroy --confirm` preserves the record without a provider delete.
 #[test]
+#[allow(clippy::cognitive_complexity)] // Structural debt (r11-s4d inventory): one reconciliation sequence asserted per recorded phase
 fn an_unlisted_vm_is_reconciled_from_every_recorded_phase() {
     for phase in ["ready", "starting", "stopping"] {
         let p = Project::applied("tu");
@@ -191,8 +192,8 @@ fn an_unlisted_vm_is_reconciled_from_every_recorded_phase() {
         let status = p.run(&["status", "-o", "json"]);
         assert_eq!(code(&status), Some(1), "{}", out_str(&status));
         let doc: Value = serde_json::from_slice(&status.stdout).unwrap();
-        assert_eq!(doc["machines"][0]["phase"], phase, "{}", doc);
-        assert_eq!(doc["machines"][0]["runtime"], "unlisted", "{}", doc);
+        assert_eq!(doc["machines"][0]["phase"], phase, "{doc}");
+        assert_eq!(doc["machines"][0]["runtime"], "unlisted", "{doc}");
         assert_eq!(
             doc["machines"][0]["diagnostics"][0]["code"],
             "tart_vm_unlisted"
@@ -213,7 +214,7 @@ fn an_unlisted_vm_is_reconciled_from_every_recorded_phase() {
 
         let confirm = p.run(&["destroy", "--confirm"]);
         assert_eq!(code(&confirm), Some(3), "{}", out_str(&confirm));
-        assert!(stdout(&confirm).is_empty());
+        assert_eq!(stdout(&confirm), "");
         assert_eq!(p.deletes(), deletes_before, "a gone VM was never deleted");
         assert_eq!(p.machines(), 1, "ownership record must be preserved");
     }
