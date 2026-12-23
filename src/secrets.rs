@@ -35,7 +35,11 @@ pub fn register(value: &str) {
 }
 
 /// Replace every registered secret value with `***`.
-pub fn redact(text: &str) -> Cow<'_, str> {
+// The strict-lint ping-pong pair: clippy's `redundant_pub_crate` rejects this
+// `pub(crate)` (the parent chain is not exported) while the `pub` it suggests
+// trips rustc's `unreachable_pub`; the item is allowed, one per site.
+#[allow(clippy::redundant_pub_crate)]
+pub(crate) fn redact(text: &str) -> Cow<'_, str> {
     let Ok(set) = REGISTRY.lock() else {
         return Cow::Borrowed(text);
     };

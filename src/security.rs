@@ -26,7 +26,11 @@ fn valid_token(name: &str) -> bool {
 /// interpolated into guest shell snippets — anything outside the whitelist
 /// would be a host path traversal or a guest shell injection. Fail closed at
 /// the boundary: the project loader and the metadata readers call this.
-pub fn check_vm_name(name: &str) -> Result<()> {
+// The strict-lint ping-pong pair: clippy's `redundant_pub_crate` rejects this
+// `pub(crate)` (the parent chain is not exported) while the `pub` it suggests
+// trips rustc's `unreachable_pub`; the item is allowed, one per site.
+#[allow(clippy::redundant_pub_crate)]
+pub(crate) fn check_vm_name(name: &str) -> Result<()> {
     if name.is_empty() {
         bail!("VM name is empty");
     }
@@ -43,7 +47,8 @@ pub fn check_vm_name(name: &str) -> Result<()> {
 
 /// `SSH_USER` becomes the ssh target (`user@ip`) and is interpolated into the
 /// expect script on the host — the same whitelist as VM names.
-pub fn check_ssh_user(user: &str) -> Result<()> {
+#[allow(clippy::redundant_pub_crate)]
+pub(crate) fn check_ssh_user(user: &str) -> Result<()> {
     if user.is_empty() {
         bail!("SSH user is empty");
     }
