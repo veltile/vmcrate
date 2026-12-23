@@ -20,7 +20,7 @@ use std::{
     collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
-    process::{Command, Output},
+    process::{Child, Command, Output},
     time::{Duration, Instant},
 };
 
@@ -110,6 +110,18 @@ impl Project {
             all.splice(at..at, ["-f", file]);
         }
         self.env.run(&all, vars)
+    }
+
+    /// `vmcrate project <args> -f <file>`, spawned without waiting: the
+    /// holder-publish regression coordinates with the detached holder
+    /// through files while the command runs, then collects the output.
+    fn run_spawn(&self, args: &[&str]) -> Child {
+        let file = self.file.to_str().unwrap();
+        let mut all = vec!["project"];
+        all.extend(args.iter().copied());
+        let at = all.iter().position(|arg| *arg == "--").unwrap_or(all.len());
+        all.splice(at..at, ["-f", file]);
+        self.env.run_detached(&all)
     }
 
     /// The registry name the project derives for one of its machines.
@@ -229,6 +241,36 @@ fn wait_gone(pattern: &str) -> bool {
         std::thread::sleep(Duration::from_millis(100));
     }
     true
+}
+
+/// Wait until the holder's publication appears; `false` at the deadline.
+fn wait_published(path: &Path) -> bool {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !path.exists() {
+        if Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    true
+}
+
+/// Wait until the slot's record carries the attempt's PID — written only
+/// after the consumer confirmed the live published child; `false` at the
+/// deadline.
+fn wait_recorded_pid(record: &Path) -> bool {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        if fs::read_to_string(record)
+            .is_ok_and(|text| text.lines().any(|line| line.starts_with("PID=")))
+        {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }
 
 fn alive(pid: u32) -> bool {
@@ -544,7 +586,8 @@ fn apply_creates_runs_observes_and_stops_an_isolated_machine() {
     let manifest = fs::read_to_string(&p.file).unwrap();
     fs::write(&p.file, format!("{manifest}{}", machine("alpha", ""))).unwrap();
     let registry = fs::read(p.home.join("project.json")).unwrap();
-    let runtime = fs::read(p.slot("web").join("runtime.json")).unwrap();
+    // The holder retracted the publication when the VM stopped; a refused
+    // apply must not resurrect it or touch the record it left behind.
     let calls = p.calls().len();
     let out = p.run(&["apply"], &[]);
     assert_eq!(code(&out), Some(3), "{}", out_str(&out));
@@ -555,10 +598,7 @@ fn apply_creates_runs_observes_and_stops_an_isolated_machine() {
         stderr(&out)
     );
     assert_eq!(fs::read(p.home.join("project.json")).unwrap(), registry);
-    assert_eq!(
-        fs::read(p.slot("web").join("runtime.json")).unwrap(),
-        runtime
-    );
+    assert!(!p.slot("web").join("runtime.json").exists());
     assert_eq!(p.record("web"), record);
     assert_eq!(p.listed(&vm).as_deref(), Some("stopped"));
     assert_eq!(p.listed(&p.vm("alpha")), None);
@@ -977,6 +1017,59 @@ fn a_vm_that_fails_to_start_is_a_provider_failure_until_stop_records_it() {
     assert_eq!(p.listed(&vm).as_deref(), Some("stopped"));
 }
 
+/// The holder-publish race (found under harsh load): the doomed child is
+/// still ALIVE when the holder publishes its identity, and only then
+/// refuses. The shim holds until the harness opens a gate file, and the
+/// gate is opened in two observed stages — the publication on disk, then
+/// the launch's own record of the confirmed attempt — so the child is
+/// provably alive at publication AND when the consumer confirmed it,
+/// whatever the host load. The typed outcome is therefore the Uncertain
+/// class of a death before readiness, exactly like a crash after launch
+/// (6). What the race must never leave behind is the stale publication:
+/// once the holder observes the child's exit, the runtime proof is
+/// retracted — a VM that never ran published nothing.
+#[test]
+fn a_start_doomed_after_publication_leaves_nothing_published() {
+    let p = Project::new("pt-holdpub", &machine("web", ""));
+    let fake = p.env.tmp.join("fake");
+    fs::write(fake.join("run-holds"), "").unwrap();
+    let vm = p.vm("web");
+
+    let apply = p.run_spawn(&["apply"]);
+    let runtime = p.slot("web").join("runtime.json");
+    assert!(
+        wait_published(&runtime),
+        "the holder did not publish while the doomed child was held"
+    );
+    assert!(
+        wait_recorded_pid(&p.slot("web").join("instance.conf")),
+        "the launch did not record the confirmed attempt"
+    );
+    // Both stages observed: the identity was published to a live child and
+    // the consumer confirmed it. Open the gate and the refusal lands exactly
+    // where the race lived — after the publication.
+    fs::write(fake.join(format!("run-gate.{vm}")), "").unwrap();
+    let out = apply.wait_with_output().unwrap();
+    assert_eq!(code(&out), Some(6), "{}", out_str(&out));
+    assert_eq!(stdout(&out), "web\tfailed\t6\n");
+    assert!(
+        stderr(&out).contains("exited before the guest agent answered"),
+        "{}",
+        stderr(&out)
+    );
+    assert_eq!(p.phase("web"), "starting");
+    assert!(p.record("web").contains_key("PID"));
+    // The holder retracts when it observes the child's exit, which can lag
+    // apply's own observation: the invariant holds once it is gone.
+    assert!(wait_gone(&p.holder()));
+    assert!(
+        !runtime.exists(),
+        "a VM that never ran published nothing: the holder retracts"
+    );
+    assert_eq!(p.listed(&vm).as_deref(), Some("stopped"));
+    assert_eq!(p.has_calls_starting_with("clone "), 1);
+}
+
 /// The VM dies after its identity was published while Tart keeps listing it
 /// running: the outcome is uncertain, and no command resolves the
 /// disagreement on the machine's behalf.
@@ -998,9 +1091,9 @@ fn a_vm_that_dies_after_launch_is_uncertain_and_never_guessed() {
         stderr(&out)
     );
     assert_eq!(p.phase("web"), "starting");
-    let pid: u32 = json_file(&p.slot("web").join("runtime.json"))["pid"]
-        .as_u64()
-        .unwrap() as u32;
+    // The holder retracts the publication once the child is gone; the pid
+    // the launch recorded in the slot's record is the same attempt's.
+    let pid: u32 = p.record("web")["PID"].parse().unwrap();
     assert!(
         wait_dead(pid),
         "the crashed `tart run` process is still alive"
