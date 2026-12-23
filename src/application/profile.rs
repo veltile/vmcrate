@@ -133,6 +133,8 @@ impl std::error::Error for Unsupported {}
 
 /// Resolve one machine's (mode, driver, target) against the claimed profiles
 /// on this host. `mode`/`driver` are the manifest values verbatim.
+// Structural debt (r11-s4c inventory): long orchestration function; a behavior-preserving split needs its own reviewed brief.
+#[allow(clippy::too_many_lines)]
 #[allow(clippy::redundant_pub_crate)]
 pub(crate) fn resolve(
     mode: Option<&str>,

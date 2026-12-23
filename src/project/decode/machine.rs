@@ -13,6 +13,9 @@ use crate::project::schema::PolicyRuleRaw;
 use crate::project::schema::ResourcesRaw;
 use crate::project::schema::TargetRaw;
 
+// Structural debt (r11-s4c inventory): nested dispatch/teardown block; extraction deferred to a dedicated brief / long orchestration function; a behavior-preserving split needs its own reviewed brief.
+#[allow(clippy::excessive_nesting)]
+#[allow(clippy::too_many_lines)]
 pub(super) fn decode_machines(value: &Yaml) -> Result<Vec<MachineRaw>, LoadError> {
     const ALLOWED: &[&str] = &[
         "name",

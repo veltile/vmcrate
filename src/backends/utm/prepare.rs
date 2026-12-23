@@ -157,6 +157,8 @@ fn held_child(parent: &File, name: &CStr, flags: i32) -> Result<File> {
     Ok(unsafe { File::from_raw_fd(fd) })
 }
 
+// Structural debt (r11-s4c inventory): long orchestration function; a behavior-preserving split needs its own reviewed brief.
+#[allow(clippy::too_many_lines)]
 fn content_inventory(bundle: &File, write_to: Option<&Path>) -> Result<String> {
     let dir = held_child(bundle, c"Data", libc::O_RDONLY | libc::O_DIRECTORY)?;
     let dir_metadata = dir.metadata()?;
@@ -448,6 +450,8 @@ fn config(uuid: &str, cpu: u32, memory: u32) -> Result<String> {
     ))
 }
 
+// Structural debt (r11-s4c inventory): the signature mirrors the pinned CLI/provider call shape; reshaping deferred to a dedicated brief.
+#[allow(clippy::too_many_arguments)]
 #[allow(clippy::redundant_pub_crate)]
 pub(crate) fn stage(
     root: &Path,
@@ -519,6 +523,8 @@ fn returned_path<'a>(out: &'a [u8], uuid: &str) -> Result<&'a str> {
 
 /// Requires a previously saved, non-replayable reservation from the project.
 /// Once this call begins *any* error is uncertain; no retry, adoption or delete.
+// Structural debt (r11-s4c inventory): long orchestration function; a behavior-preserving split needs its own reviewed brief.
+#[allow(clippy::too_many_lines)]
 #[allow(clippy::redundant_pub_crate)]
 pub(crate) fn import_stopped(
     admission: ImportAdmission,

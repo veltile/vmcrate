@@ -187,6 +187,8 @@ fn instance_dir(cfg: &Config, name: &str) -> PathBuf {
 
 const VMICRO_DIGEST_ENV: &str = "VMCRATE_MICRO_SHA256";
 
+// Structural debt (r11-s4c inventory): long orchestration function; a behavior-preserving split needs its own reviewed brief.
+#[allow(clippy::too_many_lines)]
 fn resolve_vmicro(cfg: &Config, expected: Option<&OsStr>) -> Result<PathBuf> {
     // The expectation must come from a trusted release manifest or local
     // administrator, never from output of the candidate executable.
@@ -383,6 +385,8 @@ pub(crate) enum CreateHistory {
 
 /// Inspect the runtime's history namespace for a name. Read-only snapshot;
 /// an unusable namespace is an error, never an empty history.
+// Structural debt (r11-s4c inventory): nested dispatch/teardown block; extraction deferred to a dedicated brief.
+#[allow(clippy::excessive_nesting)]
 #[allow(clippy::redundant_pub_crate)]
 pub(crate) fn inspect_project_create_history(cfg: &Config, name: &str) -> Result<CreateHistory> {
     crate::security::check_vm_name(name)?;
@@ -529,6 +533,8 @@ pub(crate) fn set_expected_disk_id(cfg: &Config, name: &str, disk_id: &str) -> R
     Ok(())
 }
 
+// Structural debt (r11-s4c inventory): the signature mirrors the pinned CLI/provider call shape; reshaping deferred to a dedicated brief.
+#[allow(clippy::too_many_arguments)]
 #[allow(clippy::redundant_pub_crate)]
 pub(crate) fn purge_bound(
     cfg: &Config,
@@ -964,6 +970,8 @@ fn require_bound_spawn(cfg: &Config, project: bool) -> Result<()> {
 /// unrelated provider, incarnation, or attempt is an error, not a stopped
 /// instance; a status record without an attempt binding is refused (the
 /// deliberate dead marker below is the only exception).
+// Structural debt (r11-s4c inventory): the signature mirrors the pinned CLI/provider call shape; reshaping deferred to a dedicated brief.
+#[allow(clippy::too_many_arguments)]
 #[allow(clippy::redundant_pub_crate)]
 pub(crate) fn observe_project_attempt(
     cfg: &Config,
@@ -977,6 +985,8 @@ pub(crate) fn observe_project_attempt(
     bind_delegated_runtime(name, owner, generation, attempt_id, observed)
 }
 
+// Structural debt (r11-s4c inventory): the signature mirrors the pinned CLI/provider call shape; reshaping deferred to a dedicated brief.
+#[allow(clippy::too_many_arguments)]
 #[allow(clippy::redundant_pub_crate)]
 pub(crate) fn observe_project_attempt_until(
     cfg: &Config,
@@ -1215,6 +1225,8 @@ impl std::ops::Deref for DelegatedObservation {
     }
 }
 
+// Structural debt (r11-s4c inventory): the signature mirrors the pinned CLI/provider call shape; reshaping deferred to a dedicated brief.
+#[allow(clippy::too_many_arguments)]
 #[allow(clippy::redundant_pub_crate)]
 pub(crate) fn stop_bound(
     cfg: &Config,
@@ -1312,6 +1324,8 @@ impl Backend for MicroBackend {
         self.state_checked_timeout(cfg, name, QUERY_TIMEOUT)
     }
 
+    // Structural debt (r11-s4c inventory): nested dispatch/teardown block; extraction deferred to a dedicated brief.
+    #[allow(clippy::excessive_nesting)]
     fn state_checked_timeout(
         &self,
         cfg: &Config,
@@ -1506,6 +1520,9 @@ impl Backend for MicroBackend {
     // instead of running unattached-to-any-group children (house pattern of
     // the vetu adapter) until a vmicro release pins a Windows detachment
     // story.
+    // Structural debt (r11-s4c inventory): nested dispatch/teardown block; extraction deferred to a dedicated brief / long orchestration function; a behavior-preserving split needs its own reviewed brief.
+    #[allow(clippy::excessive_nesting)]
+    #[allow(clippy::too_many_lines)]
     #[cfg(unix)]
     fn run_detached(&self, cfg: &Config, args: &[String], log_file: &Path) -> Result<u32> {
         use std::os::unix::process::CommandExt;

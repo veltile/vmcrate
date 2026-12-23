@@ -97,6 +97,8 @@ impl RowsLane {
         self.pending || self.active.is_some()
     }
 
+    // Structural debt (r11-s4c inventory): long orchestration function; a behavior-preserving split needs its own reviewed brief.
+    #[allow(clippy::too_many_lines)]
     fn tick(&mut self, view: &mut View, ctx: &Ctx, refresh: Duration, visible: usize) -> bool {
         let mut changed = false;
         while let Some(active) = &self.active {
@@ -247,6 +249,8 @@ impl MetricsLane {
         });
     }
 
+    // Structural debt (r11-s4c inventory): long orchestration function; a behavior-preserving split needs its own reviewed brief.
+    #[allow(clippy::too_many_lines)]
     fn launch_pending(&mut self, view: &mut View, ctx: &Ctx) -> bool {
         if self.active.is_some() {
             return false;
@@ -792,6 +796,10 @@ impl Drop for ActionPanel {
 }
 
 /// Run the interactive project dashboard until the user quits.
+// Structural debt (r11-s4c inventory): complex dispatch logic; extraction deferred to a dedicated brief / nested dispatch/teardown block; extraction deferred to a dedicated brief / long orchestration function; a behavior-preserving split needs its own reviewed brief.
+#[allow(clippy::cognitive_complexity)]
+#[allow(clippy::excessive_nesting)]
+#[allow(clippy::too_many_lines)]
 pub(in crate::commands) fn run_dashboard(
     ctx: &Ctx,
     manifest: PathBuf,
@@ -1056,6 +1064,8 @@ fn draw_lines(lines: Vec<(usize, String)>) -> Result<()> {
     Ok(())
 }
 
+// Structural debt (r11-s4c inventory): long orchestration function; a behavior-preserving split needs its own reviewed brief.
+#[allow(clippy::too_many_lines)]
 fn project_lines(
     view: &View,
     width: usize,

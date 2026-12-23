@@ -89,6 +89,8 @@ fn substitute(msg: &str, params: &[(&str, &str)]) -> String {
 
 /// The catalog. `match` over `(locale, key)` keeps every entry in one place;
 /// a missing pair falls through to the English catalog via [`t_params`].
+// Structural debt (r11-s4c inventory): long orchestration function; a behavior-preserving split needs its own reviewed brief.
+#[allow(clippy::too_many_lines)]
 fn lookup(locale: Locale, key: &str) -> Option<&'static str> {
     match (locale, key) {
         // — init —

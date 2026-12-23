@@ -199,6 +199,8 @@ pub(crate) const SSH_PROCFS_COMMAND: &str = "LC_ALL=C awk 'FILENAME==\"/proc/sta
     FILENAME==\"/proc/uptime\" && FNR==1 {print \"uptime\", $1}' /proc/stat /proc/meminfo /proc/uptime";
 
 impl GuestStats {
+    // Structural debt (r11-s4c inventory): long orchestration function; a behavior-preserving split needs its own reviewed brief.
+    #[allow(clippy::too_many_lines)]
     pub(crate) fn parse_ssh(bytes: &[u8], name: &str) -> Result<Self> {
         ensure!(bytes.len() <= 4096, "SSH guest metrics output is too large");
         let text = std::str::from_utf8(bytes).context("invalid SSH guest metrics encoding")?;

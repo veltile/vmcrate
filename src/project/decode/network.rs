@@ -7,6 +7,8 @@ use crate::project::LoadError;
 use crate::project::schema::RouteRaw;
 use crate::project::schema::ServiceRaw;
 
+// Structural debt (r11-s4c inventory): nested dispatch/teardown block; extraction deferred to a dedicated brief.
+#[allow(clippy::excessive_nesting)]
 pub(super) fn decode_services(value: &Yaml, index: usize) -> Result<Vec<ServiceRaw>, LoadError> {
     const ALLOWED: &[&str] = &["name", "port", "protocol"];
     if value.is_null() {

@@ -38,6 +38,8 @@ impl Ctx {
     ///
     /// Returns an error when the VM conf cannot be read, names a backend
     /// removed with the microVM runtime, or records an unknown `BACKEND`.
+    // Structural debt (r11-s4c inventory): nested dispatch/teardown block; extraction deferred to a dedicated brief.
+    #[allow(clippy::excessive_nesting)]
     pub fn config_for_vm(&self, name: &str) -> Result<Config> {
         let mut cfg = self.cfg.clone();
         if self.state.conf_file(name).exists() {

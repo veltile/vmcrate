@@ -357,6 +357,8 @@ pub(super) fn run_project(ctx: &Ctx, path: &std::path::Path, refresh: Option<u64
 ///
 /// Returns the typed failure reason described above (never a guest exit
 /// status).
+// Structural debt (r11-s4c inventory): the signature mirrors the pinned CLI/provider call shape; reshaping deferred to a dedicated brief.
+#[allow(clippy::too_many_arguments)]
 pub fn project_guest_metrics(
     ctx: &Ctx,
     manifest: &std::path::Path,

@@ -116,6 +116,8 @@ pub(crate) struct OwnedImport {
 }
 
 impl OwnedImport {
+    // Structural debt (r11-s4c inventory): the signature mirrors the pinned CLI/provider call shape; reshaping deferred to a dedicated brief.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn check_binding(
         &self,
         owner: &str,
