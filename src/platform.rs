@@ -338,15 +338,22 @@ pub fn normalize_zone_path(host: HostOs, path: &str) -> String {
     }
 }
 
-/// Windows system-zone prefixes resolved from the live environment
-/// (%SystemRoot%, %ProgramFiles%, %ProgramFiles(x86)%, %ProgramData%), so a
-/// machine with a non-C: system drive or relocated Program Files is honored.
-/// Unset or empty variables fall back to the static `C:\` defaults from
-/// [`system_zones`]; every prefix passes through [`normalize_zone_path`]
-/// (lowercase) so case-insensitive prefix matching can compare it directly.
+/// Windows system-zone prefixes resolved from the live environment.
+///
+/// The variables (`%SystemRoot%`, `%ProgramFiles%`, `%ProgramFiles(x86)%`,
+/// `%ProgramData%`) are read so a machine with a non-C: system drive or
+/// relocated Program Files is honored. Unset or empty variables fall back to
+/// the static `C:\` defaults from [`system_zones`]; every prefix passes
+/// through [`normalize_zone_path`] (lowercase) so case-insensitive prefix
+/// matching can compare it directly.
 ///
 /// `lookup` is injected to keep the derivation pure — unit-testable on every
 /// host, like the whole Windows seam.
+///
+/// # Panics
+///
+/// Panics when the env-var list and the static fallback list diverge — that
+/// pairing is a build-time invariant of [`system_zones`].
 #[cfg(any(target_os = "windows", test))]
 pub fn windows_zone_prefixes_from_env(lookup: impl Fn(&str) -> Option<String>) -> Vec<String> {
     // Paired positionally with the static Windows prefixes in system_zones().
@@ -500,7 +507,7 @@ mod tests {
             assert_eq!(probe.program, "ps");
             let expected: Vec<String> = ps_cmd_args_for(host)
                 .iter()
-                .map(|s| s.to_string())
+                .map(ToString::to_string)
                 .collect();
             assert_eq!(probe.args, expected, "for {host:?}");
         }

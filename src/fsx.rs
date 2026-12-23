@@ -223,7 +223,7 @@ mod tests {
         let shim = first.join("tart");
         fs::write(&shim, "#!/bin/bash\n").unwrap();
 
-        let dirs = [first.clone(), second.clone()];
+        let dirs = [first, second.clone()];
         let found = which_in_paths("tart", dirs.to_vec());
         assert_eq!(found.as_deref(), Some(shim.as_path()));
 

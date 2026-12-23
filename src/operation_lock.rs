@@ -435,10 +435,10 @@ mod unit_tests {
         drop(guard);
         run_writer(false);
         assert_eq!(state.conf_value("worker", "CPU", "").unwrap(), "2");
-        let stale =
+        let rejected =
             OperationLocks::acquire_for_metadata_revision(&state, &expected, Duration::ZERO);
         assert!(
-            stale
+            rejected
                 .err()
                 .unwrap()
                 .to_string()
@@ -471,7 +471,7 @@ mod unit_tests {
         );
         assert!(!foreign.operation_lock_dir().exists());
         fs::write(state.mounts_file("worker"), "").unwrap();
-        assert!(state.vm_metadata_revision(&names).unwrap() != absent);
+        assert_ne!(state.vm_metadata_revision(&names).unwrap(), absent);
         std::os::unix::fs::symlink(state.mounts_file("worker"), state.conf_file("worker")).unwrap();
         assert!(state.vm_metadata_revision(&names).is_err());
         fs::remove_file(state.conf_file("worker")).unwrap();
