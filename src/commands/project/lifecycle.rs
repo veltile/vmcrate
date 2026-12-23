@@ -2721,6 +2721,9 @@ fn destroy_file(
     use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
 
     const MAX_DESTROY_RECORD: u64 = 1024 * 1024;
+    // The vector is a change fingerprint compared for equality only; the
+    // sign-losing i64 -> u64 casts stay injective, which is all it needs.
+    #[allow(clippy::cast_sign_loss)]
     let signature = |m: fs::Metadata| -> Result<Vec<u64>> {
         if !m.is_file()
             || m.len() == 0
