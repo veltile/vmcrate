@@ -168,6 +168,8 @@ pub(crate) struct RuntimeObservation {
 
 #[allow(clippy::redundant_pub_crate)]
 pub(crate) trait ProjectRuntimeObservation: Send + Sync {
+    // Structural debt (r11-s4c inventory): the signature mirrors the pinned CLI/provider call shape; reshaping deferred to a dedicated brief.
+    #[allow(clippy::too_many_arguments)]
     fn observe(
         &self,
         key: &ProjectScopeKey,

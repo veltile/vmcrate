@@ -60,6 +60,8 @@ impl Deadline {
 /// Run literal argv in the guest of an admitted microVM. `owner`/`attempt`
 /// are re-checked by the runtime against its own record; `capture` returns
 /// the streams instead of passing them through to this process.
+// Structural debt (r11-s4c inventory): long orchestration function; a behavior-preserving split needs its own reviewed brief.
+#[allow(clippy::too_many_lines)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn exec_project_named(
     ctx: &Ctx,

@@ -302,6 +302,8 @@ impl Backend for TartBackend {
 
     /// `vm_run_mode()` analogue: gui | headless from the live `tart run … NAME`
     /// cmdline. More reliable than guessing from the pid file.
+    // Structural debt (r11-s4c inventory): nested dispatch/teardown block; extraction deferred to a dedicated brief.
+    #[allow(clippy::excessive_nesting)]
     fn run_mode_from_ps(&self, ps: &[String], name: &str) -> Option<RunMode> {
         let mut found = None;
         for line in ps {

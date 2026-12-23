@@ -393,6 +393,8 @@ pub(super) fn launch(_scope: &ProjectScope, _name: &str, _run: &MachineRun) -> R
     ))
 }
 
+// Structural debt (r11-s4c inventory): long orchestration function; a behavior-preserving split needs its own reviewed brief.
+#[allow(clippy::too_many_lines)]
 #[cfg(unix)]
 pub(super) fn launch(scope: &ProjectScope, name: &str, run: &MachineRun) -> Result<()> {
     let held = held(scope, name, run)?

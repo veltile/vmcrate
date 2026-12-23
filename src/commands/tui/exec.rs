@@ -112,6 +112,8 @@ impl ExecPanel {
         true
     }
 
+    // Structural debt (r11-s4c inventory): long orchestration function; a behavior-preserving split needs its own reviewed brief.
+    #[allow(clippy::too_many_lines)]
     pub(super) fn handle(&mut self, ctx: &Ctx, key: KeyEvent, size: (u16, u16)) -> bool {
         if matches!(self.state, State::Running { .. }) {
             return false;
@@ -242,6 +244,8 @@ impl ExecPanel {
             .saturating_sub(usize::from(height).saturating_sub(6))
     }
 
+    // Structural debt (r11-s4c inventory): long orchestration function; a behavior-preserving split needs its own reviewed brief.
+    #[allow(clippy::too_many_lines)]
     pub(super) fn lines(&self, size: (u16, u16)) -> Vec<(usize, String)> {
         let (width, height) = (usize::from(size.0).saturating_sub(1), usize::from(size.1));
         let mut lines = vec![(

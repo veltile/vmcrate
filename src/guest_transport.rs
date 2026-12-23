@@ -596,6 +596,8 @@ impl GuestExecStream {
 
     /// Read some bytes. A timeout returns an error without discarding bytes
     /// already copied to the caller's buffer.
+    // Structural debt (r11-s4c inventory): nested dispatch/teardown block; extraction deferred to a dedicated brief.
+    #[allow(clippy::excessive_nesting)]
     pub(crate) fn read_some(
         &mut self,
         buffer: &mut [u8],
@@ -798,6 +800,8 @@ fn read_capped(reader: &mut impl Read, cap: usize) -> Result<Vec<u8>> {
 /// `spawn_stream` has no consumer for stderr, so this thread is its only reader.
 /// `io::copy(.., io::sink())` would spin forever for a guest that keeps writing stderr; after `cap`
 /// bytes the read end is closed so the guest sees EPIPE instead of consuming unbounded host CPU.
+// Structural debt (r11-s4c inventory): nested dispatch/teardown block; extraction deferred to a dedicated brief.
+#[allow(clippy::excessive_nesting)]
 #[cfg(unix)]
 fn drain_stderr(
     mut stderr: ChildStderr,

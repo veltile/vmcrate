@@ -238,6 +238,8 @@ pub(crate) fn observe_project_run_detail(
 }
 
 /// Observe a project runtime without refreshing the report's shared deadline.
+// Structural debt (r11-s4c inventory): the signature mirrors the pinned CLI/provider call shape; reshaping deferred to a dedicated brief.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn observe_project_run_detail_until(
     cfg: &Config,
     name: &str,
@@ -285,6 +287,8 @@ pub(crate) struct ProjectRunObservation {
     pub attempt_id: Option<String>,
 }
 
+// Structural debt (r11-s4c inventory): the signature mirrors the pinned CLI/provider call shape; reshaping deferred to a dedicated brief.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn stop_project_run(
     cfg: &Config,
     name: &str,
@@ -380,6 +384,8 @@ pub fn backend_query_timeout() -> Result<std::time::Duration> {
 }
 
 /// Clone an image while optionally pinning its expected bundle digest.
+// Structural debt (r11-s4c inventory): the signature mirrors the pinned CLI/provider call shape; reshaping deferred to a dedicated brief.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn clone_with_digest(
     cfg: &Config,
     name: &str,
@@ -419,6 +425,8 @@ pub(crate) fn set_expected_disk_id(cfg: &Config, name: &str, disk_id: &str) -> R
     backends::micro::set_expected_disk_id(cfg, name, disk_id)
 }
 
+// Structural debt (r11-s4c inventory): the signature mirrors the pinned CLI/provider call shape; reshaping deferred to a dedicated brief.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn purge_project_run(
     cfg: &Config,
     name: &str,
@@ -450,6 +458,8 @@ pub fn run_detached(cfg: &Config, args: &[String], log_file: &Path) -> Result<u3
 /// Returns an error when the backend binary is missing, the guest OS is
 /// invalid or unsupported for the selected backend, or a requested feature
 /// cannot be honored.
+// Structural debt (r11-s4c inventory): the signature mirrors the pinned CLI/provider call shape; reshaping deferred to a dedicated brief.
+#[allow(clippy::too_many_arguments)]
 pub fn build_run_args(
     cfg: &Config,
     gui: bool,

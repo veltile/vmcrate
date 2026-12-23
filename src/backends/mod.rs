@@ -227,6 +227,8 @@ pub(crate) trait Backend {
 
     /// Pure assembly of the backend's run arguments (security checks happen
     /// before this); the last argument is the VM name.
+    // Structural debt (r11-s4c inventory): the signature mirrors the pinned CLI/provider call shape; reshaping deferred to a dedicated brief.
+    #[allow(clippy::too_many_arguments)]
     fn build_run_args(
         &self,
         gui: bool,
@@ -294,6 +296,8 @@ fn run_bounded_input(
     run_bounded_with_deadline(command, deadline, operation, input, Some(timeout))
 }
 
+// Structural debt (r11-s4c inventory): long orchestration function; a behavior-preserving split needs its own reviewed brief.
+#[allow(clippy::too_many_lines)]
 fn run_bounded_with_deadline(
     command: &mut Command,
     deadline: Instant,

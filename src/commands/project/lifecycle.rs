@@ -522,6 +522,8 @@ fn event_time_ms() -> Option<u64> {
 /// Read-only admission of one machine: resolve its release profile, check the
 /// policy against what that profile can enforce, and resolve the image. No
 /// provider is contacted; the image is only read (micro) or parsed (tart).
+// Structural debt (r11-s4c inventory): long orchestration function; a behavior-preserving split needs its own reviewed brief.
+#[allow(clippy::too_many_lines)]
 fn decide_machine(root: &Path, spec: MachineSpec) -> Result<(String, DesiredMachine)> {
     check_name(&spec.name)?;
     let profile = profile::resolve(
@@ -812,6 +814,8 @@ fn preflight_purge_markers(
     Ok(())
 }
 
+// Structural debt (r11-s4c inventory): long orchestration function; a behavior-preserving split needs its own reviewed brief.
+#[allow(clippy::too_many_lines)]
 fn plan(
     scope: &ProjectScope,
     current: &ProjectState,
@@ -999,6 +1003,8 @@ fn guest_ready(
 
 /// Poll only the already-launched attempt. All calls and sleeps share the
 /// original readiness deadline; a pending reply cannot restart the budget.
+// Structural debt (r11-s4c inventory): the signature mirrors the pinned CLI/provider call shape; reshaping deferred to a dedicated brief.
+#[allow(clippy::too_many_arguments)]
 fn wait_for_starting_guest(
     name: &str,
     exec_allowed: bool,
@@ -1103,6 +1109,8 @@ fn prepare_utm(scope: &ProjectScope, confirm: bool) -> Result<i32> {
     prepare_utm_with(scope, confirm, crate::backends::utm::prepare::preflight_app)
 }
 
+// Structural debt (r11-s4c inventory): long orchestration function; a behavior-preserving split needs its own reviewed brief.
+#[allow(clippy::too_many_lines)]
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 fn prepare_utm_with(
     scope: &ProjectScope,
@@ -1339,6 +1347,8 @@ fn apply_registry(scope: &ProjectScope) -> Result<(ProjectState, Option<[u8; 32]
 /// proofs are read-only here; the backend repeats its own checks at execution.
 type TartApplyProofs = BTreeMap<String, tart::ApplyProof>;
 
+// Structural debt (r11-s4c inventory): long orchestration function; a behavior-preserving split needs its own reviewed brief.
+#[allow(clippy::too_many_lines)]
 fn fence_apply_actions(
     scope: &ProjectScope,
     current: &ProjectState,
@@ -1836,6 +1846,9 @@ fn apply_actions(
     )
 }
 
+// Structural debt (r11-s4c inventory): nested dispatch/teardown block; extraction deferred to a dedicated brief / the signature mirrors the pinned CLI/provider call shape; reshaping deferred to a dedicated brief.
+#[allow(clippy::excessive_nesting)]
+#[allow(clippy::too_many_arguments)]
 fn apply_actions_report(
     scope: &ProjectScope,
     current: &mut ProjectState,
@@ -1922,6 +1935,8 @@ fn apply_one(
 /// The Tart branch of one apply action. Each phase is saved before the
 /// provider step it precedes, so an interrupted run leaves a state the next
 /// `plan` refuses to guess about.
+// Structural debt (r11-s4c inventory): long orchestration function; a behavior-preserving split needs its own reviewed brief.
+#[allow(clippy::too_many_lines)]
 fn apply_tart_one(
     scope: &ProjectScope,
     current: &mut ProjectState,
@@ -2002,6 +2017,8 @@ fn apply_tart_one(
 
 /// The microVM branch of one apply action (Apple Virtualization and
 /// Firecracker through the pinned vmicro binary).
+// Structural debt (r11-s4c inventory): long orchestration function; a behavior-preserving split needs its own reviewed brief.
+#[allow(clippy::too_many_lines)]
 fn apply_micro_one(
     scope: &ProjectScope,
     current: &mut ProjectState,
@@ -2408,6 +2425,9 @@ fn stop(scope: &ProjectScope, force: bool) -> Result<i32> {
     stop_admitted(scope, &mut current, targets, force, &mut StopOutput::Cli)
 }
 
+// Structural debt (r11-s4c inventory): nested dispatch/teardown block; extraction deferred to a dedicated brief / long orchestration function; a behavior-preserving split needs its own reviewed brief.
+#[allow(clippy::excessive_nesting)]
+#[allow(clippy::too_many_lines)]
 fn stop_targets(
     scope: &ProjectScope,
     current: &ProjectState,
@@ -2560,6 +2580,8 @@ fn stop_admitted(
 
 /// Stop one admitted machine and record `Stopped` only once the runtime and
 /// the kernel agree that nothing runs.
+// Structural debt (r11-s4c inventory): the signature mirrors the pinned CLI/provider call shape; reshaping deferred to a dedicated brief.
+#[allow(clippy::too_many_arguments)]
 fn stop_one(
     scope: &ProjectScope,
     current: &mut ProjectState,
@@ -2903,6 +2925,8 @@ pub(in crate::commands) fn project_destroy_preview(
     })
 }
 
+// Structural debt (r11-s4c inventory): nested dispatch/teardown block; extraction deferred to a dedicated brief.
+#[allow(clippy::excessive_nesting)]
 pub(in crate::commands) fn project_destroy_confirm(
     parent: &Ctx,
     preview: &ProjectDestroyPreview,
@@ -2981,6 +3005,8 @@ fn destroy_one(scope: &ProjectScope, current: &mut ProjectState, name: &str) -> 
     destroy_one_with_disk(scope, current, name, None)
 }
 
+// Structural debt (r11-s4c inventory): long orchestration function; a behavior-preserving split needs its own reviewed brief.
+#[allow(clippy::too_many_lines)]
 fn destroy_one_with_disk(
     scope: &ProjectScope,
     current: &mut ProjectState,
@@ -3124,6 +3150,8 @@ fn plan_command(plan: &ProjectPlan, output: Option<ProjectOutput>) -> Result<i32
 }
 
 /// The observed facts of one registered machine.
+// Structural debt (r11-s4c inventory): long orchestration function; a behavior-preserving split needs its own reviewed brief.
+#[allow(clippy::too_many_lines)]
 fn status_facts(
     observed: &crate::application::project::MachineReport,
     run: Option<&MachineRun>,
@@ -3238,6 +3266,9 @@ fn status(scope: &ProjectScope, output: Option<ProjectOutput>) -> Result<i32> {
 }
 
 /// Admit and run one guest command on an admitted machine.
+// Structural debt (r11-s4c inventory): the signature mirrors the pinned CLI/provider call shape; reshaping deferred to a dedicated brief / long orchestration function; a behavior-preserving split needs its own reviewed brief.
+#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_lines)]
 fn exec_admitted(
     scope: &ProjectScope,
     machine: &str,
@@ -3522,6 +3553,8 @@ pub(in crate::commands) fn tui_project_logs(
     read_project_logs(&scope, &machine.machine, expected, budget)
 }
 
+// Structural debt (r11-s4c inventory): long orchestration function; a behavior-preserving split needs its own reviewed brief.
+#[allow(clippy::too_many_lines)]
 fn read_project_logs(
     scope: &ProjectScope,
     machine: &str,
@@ -3748,6 +3781,8 @@ fn static_utm_plan(scope: &ProjectScope, snapshot: ManifestSnapshot) -> Result<P
     })
 }
 
+// Structural debt (r11-s4c inventory): long orchestration function; a behavior-preserving split needs its own reviewed brief.
+#[allow(clippy::too_many_lines)]
 fn static_plan(scope: &ProjectScope) -> Result<ProjectPlan> {
     let snapshot = manifest_snapshot(scope)?;
     if snapshot
@@ -3945,6 +3980,9 @@ fn read_tui_registry(scope: &ProjectScope) -> Result<ProjectState> {
 
 /// Open a scoped reader without creating state or taking a lifecycle lock.
 /// Emit a registry-only preview before starting any provider commands.
+// Structural debt (r11-s4c inventory): the signature mirrors the pinned CLI/provider call shape; reshaping deferred to a dedicated brief / long orchestration function; a behavior-preserving split needs its own reviewed brief.
+#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_lines)]
 pub(in crate::commands) fn tui_report(
     parent: &Ctx,
     manifest: &Path,
@@ -4045,6 +4083,8 @@ pub(in crate::commands) fn tui_report(
 /// on its bounded background lane only, superseded like the rows lane.
 /// `Ok` carries a guest document whose sample exists; `Err` carries the
 /// typed reason or failure message the bottom line renders verbatim.
+// Structural debt (r11-s4c inventory): the signature mirrors the pinned CLI/provider call shape; reshaping deferred to a dedicated brief.
+#[allow(clippy::too_many_arguments)]
 pub(in crate::commands) fn tui_metrics(
     parent: &Ctx,
     manifest: &Path,
