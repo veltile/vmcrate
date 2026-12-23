@@ -21,11 +21,11 @@ impl PolicyLayer {
     /// The stable machine-readable spelling used in JSON diagnostics.
     pub const fn as_str(self) -> &'static str {
         match self {
-            PolicyLayer::Host => "host",
-            PolicyLayer::Profile => "profile",
-            PolicyLayer::Project => "project",
-            PolicyLayer::Machine => "machine",
-            PolicyLayer::Invocation => "invocation",
+            Self::Host => "host",
+            Self::Profile => "profile",
+            Self::Project => "project",
+            Self::Machine => "machine",
+            Self::Invocation => "invocation",
         }
     }
 }

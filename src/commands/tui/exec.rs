@@ -55,17 +55,17 @@ impl ExecPanel {
 
     pub(super) fn open(&mut self, target: Option<RunKey>) {
         self.scroll = 0;
-        self.state = match target {
-            Some(target) => State::Edit {
+        self.state = target.map_or_else(
+            || State::Result {
+                target: None,
+                lines: vec!["Select a verified running guest first.".into()],
+            },
+            |target| State::Edit {
                 target,
                 text: String::new(),
                 error: None,
             },
-            None => State::Result {
-                target: None,
-                lines: vec!["Select a verified running guest first.".into()],
-            },
-        };
+        );
     }
 
     pub(super) fn poll(&mut self) -> bool {
@@ -156,7 +156,7 @@ impl ExecPanel {
             State::Confirm { .. } | State::Result { .. } => match key.code {
                 KeyCode::Up => self.scroll = self.scroll.saturating_sub(1),
                 KeyCode::Down => {
-                    self.scroll = self.scroll.saturating_add(1).min(self.max_scroll(size))
+                    self.scroll = self.scroll.saturating_add(1).min(self.max_scroll(size));
                 }
                 KeyCode::Enter
                     if key.kind == KeyEventKind::Press
@@ -341,7 +341,7 @@ fn parse_argv(text: &str) -> Result<Vec<String>, &'static str> {
     }
     let argv: Vec<String> =
         serde_json::from_str(text).map_err(|_| "Use a JSON array of strings")?;
-    if argv.first().is_none_or(|arg| arg.is_empty()) || argv.iter().any(|arg| arg.contains('\0')) {
+    if argv.first().is_none_or(String::is_empty) || argv.iter().any(|arg| arg.contains('\0')) {
         return Err("A command is required; NUL is not allowed");
     }
     Ok(argv)

@@ -229,7 +229,7 @@ pub fn cmdline_list_probe(host: HostOs) -> Result<ProcessProbe> {
             program: "ps",
             args: ps_cmd_args_for(host)
                 .iter()
-                .map(|s| s.to_string())
+                .map(ToString::to_string)
                 .collect(),
         }),
         HostOs::Other => bail!(
@@ -252,7 +252,7 @@ pub fn process_list_probe(host: HostOs) -> Result<ProcessProbe> {
             program: "tasklist",
             args: ["/FO", "CSV", "/NH"]
                 .iter()
-                .map(|s| s.to_string())
+                .map(ToString::to_string)
                 .collect(),
         }),
         HostOs::Macos => Ok(ps_probe(&["-ww", "-axo", "pid=,command="])),
@@ -316,7 +316,7 @@ pub fn cmdline_probe_of_pid(host: HostOs, pid: u32) -> Result<ProcessProbe> {
 fn ps_probe(args: &[&'static str]) -> ProcessProbe {
     ProcessProbe {
         program: "ps",
-        args: args.iter().map(|s| s.to_string()).collect(),
+        args: args.iter().map(ToString::to_string).collect(),
     }
 }
 

@@ -355,10 +355,10 @@ pub fn init(verbose: u8, quiet: bool, state_dir: &Path) -> Result<()> {
 /// `timestamp event subject detail` on a single line, redacted.
 /// No-op until `init` succeeded (unit tests stay silent).
 pub fn audit(event: &str, subject: &str, detail: &str) {
+    static REPORTED: AtomicBool = AtomicBool::new(false);
     let Some(path) = AUDIT_PATH.get() else {
         return;
     };
-    static REPORTED: AtomicBool = AtomicBool::new(false);
     report_append_failure(
         "audit",
         &REPORTED,
@@ -389,10 +389,10 @@ fn render_audit_line(event: &str, subject: &str, detail: &str) -> String {
 
 /// Append one structured JSONL event (guest activity, egress decisions).
 pub fn event(kind: &str, subject: &str, fields: &[(&str, &str)]) {
+    static REPORTED: AtomicBool = AtomicBool::new(false);
     let Some(path) = EVENTS_PATH.get() else {
         return;
     };
-    static REPORTED: AtomicBool = AtomicBool::new(false);
     report_append_failure(
         "events",
         &REPORTED,
@@ -435,7 +435,7 @@ pub fn append_event_line(
     let payload = render_event_line(kind, subject, fields)?;
     let _guard = EVENTS_LOCK
         .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     if fs::metadata(path).is_ok_and(|metadata| metadata.len() > EVENTS_MAX_BYTES) {
         let rotated = path.with_extension("jsonl.1");
         let _ = fs::remove_file(&rotated);
@@ -521,10 +521,9 @@ fn tail_from_file(mut file: fs::File, max_bytes: u64) -> Result<String> {
     if start == 0 {
         return Ok(text);
     }
-    Ok(match text.find('\n') {
-        Some(pos) => text[pos + 1..].to_string(),
-        None => String::new(),
-    })
+    Ok(text
+        .find('\n')
+        .map_or_else(String::new, |pos| text[pos + 1..].to_string()))
 }
 
 /// Redacted, collapsed to a single line — audit lines must be greppable.

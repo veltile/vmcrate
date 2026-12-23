@@ -129,27 +129,23 @@ impl IsolatedVm {
     /// Stop only the Tart child owned by this handle. It does not issue
     /// `tart stop <name>`, which could affect a later VM generation.
     pub fn stop(&mut self) -> Result<ExitStatus> {
-        match self
+        if let Some(status) = self
             .child
             .try_wait()
             .context("cannot inspect owned Tart process")?
         {
-            Some(status) => {
-                self.join_drainer();
-                Ok(status)
-            }
-            None => {
-                self.child
-                    .kill()
-                    .context("cannot stop owned Tart process")?;
-                let status = self
-                    .child
-                    .wait()
-                    .context("cannot reap owned Tart process")?;
-                self.join_drainer();
-                Ok(status)
-            }
+            self.join_drainer();
+            return Ok(status);
         }
+        self.child
+            .kill()
+            .context("cannot stop owned Tart process")?;
+        let status = self
+            .child
+            .wait()
+            .context("cannot reap owned Tart process")?;
+        self.join_drainer();
+        Ok(status)
     }
 
     /// The PID of the owned Tart child and the kernel start time that makes
@@ -464,7 +460,7 @@ fn drain_and_drop(fd: OwnedFd) {
         revents: 0,
     };
     loop {
-        let rc = unsafe { libc::poll(&mut pollfd, 1, 100) };
+        let rc = unsafe { libc::poll(&raw mut pollfd, 1, 100) };
         if rc < 0 {
             if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
                 continue;

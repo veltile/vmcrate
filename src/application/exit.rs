@@ -175,7 +175,7 @@ pub(crate) fn exit_code(error: &anyhow::Error) -> i32 {
 pub(crate) fn is_deadline(error: &anyhow::Error) -> bool {
     error
         .chain()
-        .any(|cause| cause.is::<crate::guest_transport::DeadlineExceeded>())
+        .any(<dyn std::error::Error + 'static>::is::<crate::guest_transport::DeadlineExceeded>)
 }
 
 /// The single error-document shape emitted with `-o json` instead of data.

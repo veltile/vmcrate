@@ -268,7 +268,7 @@ pub fn command_input_key(
             }
             let i = history_index.map_or(history.len() - 1, |i| i.saturating_sub(1));
             *history_index = Some(i);
-            *input = history[i].clone();
+            input.clone_from(&history[i]);
             CommandInputAction::Previous
         }
         KeyCode::Down => {
@@ -278,7 +278,7 @@ pub fn command_input_key(
             match *history_index {
                 Some(i) if i + 1 < history.len() => {
                     *history_index = Some(i + 1);
-                    *input = history[i + 1].clone();
+                    input.clone_from(&history[i + 1]);
                 }
                 _ => {
                     *history_index = None;

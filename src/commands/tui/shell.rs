@@ -178,7 +178,7 @@ impl RowsLane {
                     receiver,
                     cancel,
                     started,
-                })
+                });
             }
             Err(error) => {
                 view.finish(
@@ -302,7 +302,7 @@ impl MetricsLane {
                     ticket,
                     receiver,
                     cancel,
-                })
+                });
             }
             Err(error) => {
                 view.finish_metrics(
@@ -904,10 +904,10 @@ pub(in crate::commands) fn run_dashboard(
                             }
                         }
                         KeyCode::Char('j') | KeyCode::Down => {
-                            action_panel.scroll = action_panel.scroll.saturating_add(1)
+                            action_panel.scroll = action_panel.scroll.saturating_add(1);
                         }
                         KeyCode::Char('k') | KeyCode::Up => {
-                            action_panel.scroll = action_panel.scroll.saturating_sub(1)
+                            action_panel.scroll = action_panel.scroll.saturating_sub(1);
                         }
                         _ => continue,
                     }
@@ -961,10 +961,10 @@ pub(in crate::commands) fn run_dashboard(
                 if plan.showing {
                     match key.code {
                         KeyCode::Down | KeyCode::Char('j') => {
-                            plan.scroll = plan.scroll.saturating_add(1)
+                            plan.scroll = plan.scroll.saturating_add(1);
                         }
                         KeyCode::Up | KeyCode::Char('k') => {
-                            plan.scroll = plan.scroll.saturating_sub(1)
+                            plan.scroll = plan.scroll.saturating_sub(1);
                         }
                         _ => {}
                     }
@@ -975,7 +975,7 @@ pub(in crate::commands) fn run_dashboard(
                     KeyCode::Char('l')
                         if key.kind == KeyEventKind::Press && key.modifiers.is_empty() =>
                     {
-                        logs.open(ctx, &view)
+                        logs.open(ctx, &view);
                     }
                     KeyCode::Char('r') => {
                         rows.pending = true;
@@ -1015,9 +1015,8 @@ fn metrics_line(view: &View, report: &ProjectReport, selected: Option<usize>) ->
     let Some(index) = selected else {
         return "Guest metrics unavailable: select a machine first".into();
     };
-    let identity = match &report.machines[index].binding {
-        Binding::Verified(run) => run,
-        _ => return "Guest metrics unavailable: exact current run is not verified".into(),
+    let Binding::Verified(identity) = &report.machines[index].binding else {
+        return "Guest metrics unavailable: exact current run is not verified".into();
     };
     // The slot must belong to THIS verified run: after the machine's run was
     // replaced, the auto-refresh path renders the new row while the slot

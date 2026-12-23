@@ -50,15 +50,8 @@ fn app_process(deadline: Instant) -> Result<AppIdentity> {
     let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
     let size = size_of::<libc::proc_bsdinfo>() as i32;
     // SAFETY: a valid zeroed proc_bsdinfo is paired with its exact length.
-    let length = unsafe {
-        libc::proc_pidinfo(
-            pid,
-            libc::PROC_PIDTBSDINFO,
-            0,
-            (&mut info as *mut libc::proc_bsdinfo).cast(),
-            size,
-        )
-    };
+    let length =
+        unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDTBSDINFO, 0, (&raw mut info).cast(), size) };
     if length != size
         || info.pbi_pid != pid as u32
         || info.pbi_uid != unsafe { libc::geteuid() }
@@ -251,10 +244,10 @@ fn app_documents() -> Result<PathBuf> {
     let status = unsafe {
         libc::getpwuid_r(
             libc::geteuid(),
-            &mut entry,
+            &raw mut entry,
             storage.as_mut_ptr().cast(),
             storage.len(),
-            &mut result,
+            &raw mut result,
         )
     };
     if status != 0 || result != &mut entry || entry.pw_dir.is_null() {
