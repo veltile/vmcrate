@@ -18,8 +18,9 @@ use crate::application::project::RuntimePhase;
 use crate::project::ProjectDocument;
 
 /// Expose a proposed UTM machine in both views without inventing a runtime
-/// or permitting any action on a name.
-pub(super) fn utm_preview_rows(
+/// or permitting any action on a name: only `prepare --confirm` registers
+/// one.
+pub(super) fn utm_manifest_rows(
     document: &ProjectDocument,
     key: &ProjectScopeKey,
     observed_at: SystemTime,
@@ -36,19 +37,19 @@ pub(super) fn utm_preview_rows(
                     machine: spec.name.clone(),
                 },
                 phase: RecordedPhase::Prepared,
-                desired: Some(crate::backends::utm::PREVIEW.into()),
+                desired: Some(crate::backends::utm::LABEL.into()),
                 admitted: None,
                 conditions: vec![Condition::Binding(binding.clone())],
                 diagnostics: vec![Diagnostic {
-                    code: "utm_apply_blocked",
-                    message: crate::backends::utm::APPLY_BLOCKED.into(),
+                    code: "utm_prepare_required",
+                    message: crate::backends::utm::UNREGISTERED.into(),
                 }],
                 binding,
                 disk_id: None,
                 operation_id: None,
                 freshness: Freshness {
                     observed_at,
-                    source: "manifest_preview",
+                    source: "manifest",
                 },
             }
         })
