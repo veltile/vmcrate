@@ -12,7 +12,7 @@ vmcrate project <validate|plan|prepare|apply|status|exec|stats|tui|logs|stop|des
 
 > [Русская версия](README.ru.md) · [User wiki](wiki/README.md) · [Documentation index](docs/README.md)
 
-The release (0.1.3) ships this surface only. The earlier imperative
+The release (0.1.4) ships this surface only. The earlier imperative
 VM manager and its commands (`create`, `start`, `rm`, `compose`, `run`, `init`, …),
 GUI desktop mode, host mounts, secrets, OAuth, sandboxes, Sandboxfile, and the vetu
 driver were removed; release history lives in Git. Hyper-V is not a project driver:
@@ -248,7 +248,7 @@ them by the status output: [docs/recovery.md](docs/recovery.md).
 
 These results are not interchangeable: the nested Linux run does not establish
 production-host support, and no live route between guests is implemented. See the [support matrix](docs/support-matrix.md), [E2E recipe](docs/e2e.md), and the
-[release notes](docs/releases/0.1.3.md).
+[release notes](docs/releases/0.1.4.md).
 
 ## Development
 
