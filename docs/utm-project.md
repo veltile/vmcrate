@@ -1,4 +1,4 @@
-# UTM ordinary VM project (experimental stopped import)
+# UTM ordinary VM project (macOS full profile)
 
 This profile is **macOS/arm64 host → Linux ARM64 guest** and separate from
 Apple VZ and Firecracker microVMs. It uses the common project CLI and TUI.
@@ -12,27 +12,21 @@ machines:
     mode: full
     driver: utm
     target: {os: linux, arch: arm64}
-    image: ./linux.utm
+    image: linux.utm
     imageDigest: sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 ```
 
-The first scope is a **single diskless** direct-boot guest. Its source directory
-supplies only `Data/Image` and `Data/outer.cpio`. No supplied plist, disk,
-network configuration, host directory share, Rosetta, or accessory assignment
-is copied. The example digest is deliberately a placeholder. The v1 digest is
-SHA-256 of the ASCII domain `veltile-utm-boot-v1` plus a NUL, followed by
-`Image`, NUL, its 8-byte big-endian length and bytes, then `outer.cpio`, NUL,
-its 8-byte big-endian length and bytes. Both media must be regular owned files
-with no links and bounded size. Provision only a trusted boot image.
+A UTM project admits exactly one driver and no other backends or routes.
+The manifest admits the profile only with the digest-pinned project-relative
+`.utm` bundle, no readiness promise, no network, no guest-operation, transfer,
+TTY or service grants. A UTM machine is never created by `project apply` or
+`plan`: only `project prepare --confirm` imports and registers one, and every
+later action addresses exactly the registered package of that import's bound
+receipt — never a name, a manifest string, or a fresh probe.
 
-`project validate` recognizes the driver; `project plan` reports
-`utm-apply-blocked`. Plain Plan does not open the media, check its digest,
-contact UTM, or record verified runtime evidence. This profile admits no
-mixed-driver plan, routes, dependencies, guest-agent readiness, network,
-transfer, shell access, or guest exec.
+## The stopped import (`project prepare --confirm`)
 
-`project prepare --confirm` is a separate, experimental **stopped import**.
-It requires the reviewed already-running signed UTM 5.0.9 in
+`prepare --confirm` requires the reviewed already-running signed UTM 5.0.9 in
 `/Applications/UTM.app`. It copies the two digest-pinned inputs into private
 staging with a host-generated exact Apple Virtualization config and fresh UUID.
 Before creating project state or dispatching any Apple Event it holds the
@@ -44,18 +38,104 @@ sending the single import event.
 It accepts only the returned reserved UUID and a separate canonical copy below
 UTM's registered Documents directory, then verifies device/inode, config bytes,
 boot media, and an independent exact stopped-state readback. A reply with a
-different UUID or any uncertain outcome is preserved as pending. The tool never
-retries automatically, adopts a VM by name, deletes, or resumes a guest.
+different UUID or any uncertain outcome is preserved as pending: it is not a
+failed import that can be retried safely, and the pending reservation refuses
+prepare, apply, stop, destroy and the guest channel until it is resolved.
+
+The first scope is a **single diskless** direct-boot guest. Its source directory
+supplies only `Data/Image` and `Data/outer.cpio`. No supplied plist, disk,
+network configuration, host directory share, Rosetta, or accessory assignment
+is copied. The example digest is deliberately a placeholder. The v1 digest is
+SHA-256 of the ASCII domain `veltile-utm-boot-v1` plus a NUL, followed by
+`Image`, NUL, its 8-byte big-endian length and bytes, then `outer.cpio`, NUL,
+its 8-byte big-endian length and bytes. Both media must be regular owned files
+with no links and bounded size. Provision only a trusted boot image.
+
 The read-only / mocked checks do not establish that this native import is
-accepted on a live installation.
+accepted on a live installation; the 2026-12-24 live run did exactly that on
+one host (see `docs/support-matrix.md`).
 
-Shared status/tui can display an owned provider observation after exact receipt
-verification; `utm_provider_started` is **not** verified guest readiness or
-permission to run guest commands. No normal `project apply` startup, guest
-exec/stats/log retrieval, `stop` or `destroy` is provided by this increment.
-Actual startup requires independent no-passthrough proof (a zero scripting USB
-list does not establish that no devices are app-assigned). Deletion needs its
-own identity-safe design; UTM's scripting delete does not compare-and-delete.
+## Status
 
-If prepare reports an uncertain result, leave the reservation and any UTM
-registration untouched. It is not a failed import that can be retried safely.
+Shared `status`/`tui` can display an owned provider observation after exact
+receipt verification: the exact UUID, the exact registered package, the Apple
+backend and the provider state (`utm_provider_started`,
+`utm_provider_stopped`, `utm_provider_transition`). Provider state is never
+guest readiness and never a permission to run guest commands; the rows always
+carry `utm_no_authenticated_guest_binding`.
+
+## Apply: the approved launch
+
+`project apply` starts the imported guest only from the bound receipt. Before
+anything is dispatched it re-proves the registered package (device, inode and
+the byte-pinned configuration against the digest retained at import) and the
+reviewed application (one running, signature-verified UTM process from the
+pinned path), and requires the owned readback to confirm the exact package
+stopped. The dispatch is `utmctl start <uuid>` — the XPC route that works
+from any process context, never a Terminal-specific one; a missing macOS
+Automation grant refuses with a typed failure instead of falling back.
+
+The accessory-isolation proof is the pinned configuration itself: the
+registered package's `config.plist` is re-hashed immediately before the
+dispatch, and that digest is the host-generated diskless configuration with
+no drives, no network, no directory shares, no display, and no accessory
+attachment for its Apple backend to realize. UTM cannot grant a scripting
+no-passthrough USB lease, so none is relied on; any other configuration is
+refused before the launch.
+
+The launch is accepted only when the owned readback confirms the exact
+package started within the launch deadline. Everything before the dispatch
+refuses with its own kind (nothing happened); everything after the dispatch
+is Uncertain (exit 6) and leaves the recorded phase `Starting` for
+inspection. `utm_provider_started` is still not guest readiness.
+
+## Stop: the checked shutdown
+
+`project stop` dispatches `utmctl stop <uuid>` once and accepts it only when
+the owned readback confirms the exact package stopped within the deadline;
+an unconfirmed shutdown is an unknown outcome (exit 6) with the recorded
+phase left at `Stopping`. There is no force: `stop --force` refuses by
+design — no kill, no default stop method. `--force` is accepted only to stop
+other profiles' machines in a mixed project, which a UTM project cannot be.
+
+## Destroy: the deletion admission
+
+`project destroy --confirm` is shutdown-then-delete with the identity guard.
+Before the dispatch it proves the exact registered package against the held
+UTM Documents directory and the receipt's device/inode, and requires the
+owned readback to confirm the exact package stopped. The delete is
+dispatched for the exact UUID and is accepted host-side: UTM's delete removes
+the registered package itself, so the proof is the registered path's absence
+plus the owned readback failing because its object is gone. The private
+staging bound to the receipt's reservation is then removed and the machine
+record is dropped. A `Destroying` record whose package is already gone
+completes the previous attempt's cleanup without a second dispatch; a package
+that disappears outside a destroy refuses with an Uncertain outcome and
+changes nothing. The dashboard's destroy refuses UTM targets: it has no
+exact package-identity proof.
+
+## Guest channel
+
+`exec`, `stats` and `logs` are refused for this profile with a typed refusal:
+the diskless profile has no SPICE channel and the guest agent is not
+installed inside the guest (the live lab record is OSStatus −2700). This is
+guidance, not a crash; an agent-equipped profile would be a separate,
+individually verified scope.
+
+## Uncertainty rules
+
+If any command reports an uncertain result, leave the reservation, the UTM
+registration and the recorded phase untouched. Nothing is retried
+automatically, adopted by name, resumed by name, or deleted outside the
+admission above. If prepare reports an uncertain result, leave the
+reservation and any UTM registration untouched as well.
+
+## What is verified
+
+The custody, import and status contract has a live PASS on one host
+(2026-12-24, preview scope — at that revision apply/stop/destroy still
+refused by design). The implemented launch, checked stop and deletion
+admission are pinned by offline tests against the real refusal paths with a
+fake runtime seam (`tests/utm_project_preview.rs` plus the backend unit
+tests); they are not yet live-verified on a real UTM installation — see the
+support matrix before claiming more.
