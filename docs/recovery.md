@@ -6,8 +6,8 @@ record the start attempt, or not? `vmcrate project status -f FILE -o json`
 tells the two cases apart — look at `machines[].runtime` and
 `machines[].diagnostics[].code`.
 
-An unrecorded start is a known limitation of 0.1.2; the
-[release notes](releases/0.1.2.md) record it and link here.
+An unrecorded start is a known limitation of 0.1.3; the
+[release notes](releases/0.1.3.md) record it and link here.
 
 ## Recorded start, unreachable agent (the common case)
 

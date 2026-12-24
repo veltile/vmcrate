@@ -1,4 +1,4 @@
-# End-to-end verification recipe — 0.1.2
+# End-to-end verification recipe — 0.1.3
 
 One recipe for a verifier performing live runs. The recorded runs of 2026-12-19 and
 2026-12-20 covered `macos/arm64 full/tart`, the lifecycle of `macos/arm64 micro/micro`
@@ -153,5 +153,5 @@ A PASS carries a live-run label only when the record is complete. Save one file 
 - the redacted receipt of the final stop/destroy as recorded by the project state, plus
   the `status` rows showing stopped machines.
 
-Store the record next to the release notes (`docs/releases/0.1.2.md`) in
+Store the record next to the release notes (`docs/releases/0.1.3.md`) in
 the release feed; the lead folds PASS records into the support matrix.
