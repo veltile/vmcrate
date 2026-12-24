@@ -34,13 +34,14 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: ./scripts/check.sh --lint
 
-  clippy-migration-audit:
-    name: strict Rust migration audit (non-gating)
+  clippy-strict:
+    name: strict lint (clippy, --all-features)
     runs-on: macos-15
-    continue-on-error: true
     steps:
       - uses: actions/checkout@v5
       - uses: Swatinem/rust-cache@v2
+      # The strict profile is promoted into the workspace lint tables; this
+      # lane keeps enforcing the config-dependent remainder under clippy.toml.
       - run: ./scripts/check.sh --lint-audit
 
   clippy-linux:
