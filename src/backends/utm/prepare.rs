@@ -21,11 +21,25 @@ const MAX_INITRAMFS: u64 = 1024 * 1024 * 1024;
 const APP: &str = "/Applications/UTM.app";
 const APP_BIN: &str = "/Applications/UTM.app/Contents/MacOS/UTM";
 
-#[derive(Clone, Copy)]
-pub(super) struct AppIdentity {
+#[derive(Clone, Copy, Debug)]
+#[allow(clippy::redundant_pub_crate)]
+pub(crate) struct AppIdentity {
     pid: i32,
     seconds: u64,
     microseconds: u64,
+}
+
+impl AppIdentity {
+    /// A fixed identity for lifecycle tests outside this module; the
+    /// production identity comes only from the process preflight.
+    #[cfg(test)]
+    pub(crate) const fn for_test(pid: i32, seconds: u64, microseconds: u64) -> Self {
+        Self {
+            pid,
+            seconds,
+            microseconds,
+        }
+    }
 }
 
 fn app_process(deadline: Instant) -> Result<AppIdentity> {
@@ -233,7 +247,7 @@ fn content_inventory(bundle: &File, write_to: Option<&Path>) -> Result<String> {
     Ok(format!("sha256:{:x}", hash.finalize()))
 }
 
-fn plain_inventory(bundle: &Path) -> Result<()> {
+pub(super) fn plain_inventory(bundle: &Path) -> Result<()> {
     let entries = |path: &Path| -> Result<Vec<_>> {
         let mut names: Vec<_> = fs::read_dir(path)?
             .map(|entry| entry.map(|entry| entry.file_name()))
@@ -285,7 +299,7 @@ fn app_documents() -> Result<PathBuf> {
 /// Restrict the handle to traversal of a known child, not enumeration of
 /// UTM's other registry entries. Darwin still evaluates directory search
 /// permission and the child's own open permission normally.
-fn open_documents(path: &Path) -> Result<File> {
+pub(super) fn open_documents(path: &Path) -> Result<File> {
     Ok(OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_SEARCH | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
@@ -293,19 +307,21 @@ fn open_documents(path: &Path) -> Result<File> {
 }
 
 #[allow(clippy::redundant_pub_crate)]
+#[derive(Debug)]
 pub(crate) struct ImportAdmission {
-    app: AppIdentity,
-    destination: DocumentsCustody,
+    pub(super) app: AppIdentity,
+    pub(super) destination: DocumentsCustody,
 }
 
-struct DocumentsCustody {
-    path: PathBuf,
+#[derive(Debug)]
+pub(super) struct DocumentsCustody {
+    pub(super) path: PathBuf,
     fd: File,
     device: u64,
     inode: u64,
 }
 
-fn open_documents_with(
+pub(super) fn open_documents_with(
     path: PathBuf,
     open: impl FnOnce(&Path) -> Result<File>,
 ) -> Result<DocumentsCustody> {
@@ -326,7 +342,7 @@ fn open_documents_with(
 }
 
 impl DocumentsCustody {
-    fn require_current(&self) -> Result<()> {
+    pub(super) fn require_current(&self) -> Result<()> {
         if self.path.canonicalize()? != self.path {
             bail!("UTM Documents became non-canonical");
         }
@@ -345,7 +361,7 @@ impl DocumentsCustody {
         Ok(())
     }
 
-    fn package_at(&self, path: &Path) -> Result<File> {
+    pub(super) fn package_at(&self, path: &Path) -> Result<File> {
         self.require_current()?;
         if path.parent() != Some(self.path.as_path()) || path.canonicalize()? != path {
             bail!("UTM registered package is outside the held canonical Documents directory");

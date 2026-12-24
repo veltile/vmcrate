@@ -1,8 +1,9 @@
-//! UTM project capability boundary. No native mutation path is enabled.
+//! UTM project capability boundary and the owned import receipt.
 //!
-//! Accepting the manifest spelling only admits a read-only plan. Runtime
-//! status consumes an independently committed import receipt and never
-//! derives a UUID from the manifest, a machine name, or a caller probe.
+//! The manifest spelling only admits the UTM project flow. Runtime status
+//! and every lifecycle action consume an independently committed import
+//! receipt and never derive a UUID from the manifest, a machine name, or a
+//! caller probe.
 
 use crate::{
     application::exit::{self, Failure},
@@ -14,17 +15,20 @@ use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
 use std::{path::Path, time::Duration};
 
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+pub(crate) mod lifecycle;
+
 // The strict-lint ping-pong pair: clippy's `redundant_pub_crate` rejects this
 // `pub(crate)` (the parent chain is not exported) while the `pub` it suggests
 // trips rustc's `unreachable_pub`; the item is allowed, one per site.
 #[allow(clippy::redundant_pub_crate)]
-pub(crate) const PREVIEW: &str = "macos/arm64 full/utm (preview; apply blocked)";
+pub(crate) const LABEL: &str = "macos/arm64 full/utm";
 #[allow(clippy::redundant_pub_crate)]
-pub(crate) const APPLY_BLOCKED: &str = "UTM Apply is disabled: approved launch, accessory isolation and checked shutdown are unavailable";
+pub(crate) const UNREGISTERED: &str = "no managed UTM machine is registered: run `project prepare --confirm` first; nothing was stopped, started or deleted";
 #[allow(clippy::redundant_pub_crate)]
-pub(crate) const MUTATION_BLOCKED: &str = "UTM shutdown and deletion are not admitted";
+pub(crate) const STANDALONE_REFUSAL: &str = "the UTM driver is admitted only through the project commands with mode: full; there is no standalone UTM profile";
 #[allow(clippy::redundant_pub_crate)]
-pub(crate) const GUEST_BLOCKED: &str = "UTM has no authenticated guest exec, stats or logs channel";
+pub(crate) const GUEST_BLOCKED: &str = "UTM guest exec, stats and logs are not admitted: this diskless profile has no SPICE channel and the guest agent is not installed (the live lab record is OSStatus -2700)";
 
 #[allow(clippy::redundant_pub_crate)]
 pub(crate) fn requested(spec: &MachineSpec) -> bool {
@@ -34,20 +38,23 @@ pub(crate) fn requested(spec: &MachineSpec) -> bool {
 #[allow(clippy::redundant_pub_crate)]
 pub(crate) fn admission_reason(mode: &str, target: Option<&TargetSpec>) -> &'static str {
     if !cfg!(all(target_os = "macos", target_arch = "aarch64")) {
-        "the UTM project preview requires a macOS/arm64 host"
+        "the UTM project requires a macOS/arm64 host"
     } else if mode != "full" {
         "UTM requires mode: full; use the native micro profile for microVMs"
     } else if target.is_some_and(|target| target.os != "linux" || target.arch != "arm64") {
-        "the first UTM project profile is limited to ARM64 Linux guests"
+        "the UTM project profile is limited to ARM64 Linux guests"
     } else {
-        APPLY_BLOCKED
+        STANDALONE_REFUSAL
     }
 }
 
+/// Read-only admission of one UTM manifest machine. UTM is never part of the
+/// resolved profile table (`profile::resolve` refuses the driver), so this
+/// check is the whole admission for `decide`, `prepare` and the static plan.
 #[allow(clippy::redundant_pub_crate)]
-pub(crate) fn check_preview(spec: &MachineSpec) -> Result<()> {
+pub(crate) fn check_spec(spec: &MachineSpec) -> Result<()> {
     let reason = admission_reason(spec.mode.as_deref().unwrap_or(""), spec.target.as_ref());
-    if reason != APPLY_BLOCKED {
+    if reason != STANDALONE_REFUSAL {
         return exit::fail(Failure::Unsupported, format!("{}: {reason}", spec.name));
     }
     if [
@@ -67,7 +74,7 @@ pub(crate) fn check_preview(spec: &MachineSpec) -> Result<()> {
         return exit::fail(
             Failure::Unsupported,
             format!(
-                "{}: UTM preview admits no readiness promise, network, guest operation, transfer, TTY or service",
+                "{}: UTM admits no readiness promise, network, guest operation, transfer, TTY or service",
                 spec.name
             ),
         );
@@ -88,7 +95,7 @@ pub(crate) fn check_preview(spec: &MachineSpec) -> Result<()> {
         return exit::fail(
             Failure::Invalid,
             format!(
-                "{}: UTM preview requires a project-relative .utm bundle and an explicit imageDigest (not opened or verified by Plan)",
+                "{}: UTM requires a project-relative .utm bundle and an explicit imageDigest (the static plan does not open or verify the media)",
                 spec.name
             ),
         );
@@ -154,6 +161,18 @@ impl OwnedImport {
             Failure::Unsupported,
             "UTM observation requires a macOS/arm64 host",
         )
+    }
+
+    /// The registered package path and the retained reservation token: the
+    /// destroy cleanup removes the private staging bound to this receipt.
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    pub(crate) fn package(&self) -> &str {
+        &self.package
+    }
+
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    pub(crate) fn reservation(&self) -> &str {
+        &self.reservation
     }
 }
 
