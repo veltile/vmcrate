@@ -57,13 +57,13 @@ description:
 cargo check --locked --all-targets --target x86_64-pc-windows-msvc
 ```
 
-These are the gating checks. Also run `./scripts/check.sh` after substantial changes and
-report strict findings separately during migration. CI
+These are the gating checks. Also run `./scripts/check.sh` after substantial changes; the
+strict lint profile is promoted into the workspace lint tables in `Cargo.toml`, and CI
 ([.github/workflows/ci.yml](.github/workflows/ci.yml)) runs every lane of it except the Windows
-cross-check, which stays local-only, and adds: clippy and `cargo check` against the Linux cross
-targets `aarch64-unknown-linux-musl` and `x86_64-unknown-linux-gnu`, the SBOM generator tests,
-a second full test + inventory lane on ubuntu, rustdoc with `-D warnings`,
-`cargo deny check advisories`, and `typos`. The test-inventory check
+cross-check, which stays local-only, and adds: the required strict lint lane on macOS, clippy and
+`cargo check` against the Linux cross targets `aarch64-unknown-linux-musl` and
+`x86_64-unknown-linux-gnu`, the SBOM generator tests, a second full test + inventory lane on
+ubuntu, rustdoc with `-D warnings`, `cargo deny check advisories`, and `typos`. The test-inventory check
 ([tests/inventory.txt](tests/inventory.txt)) fails on a missing suite, a suite
 that selected zero tests or a suite that is not registered — register a new
 test file there in the same change. The last `cargo check` cross-checks the
