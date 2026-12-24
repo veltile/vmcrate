@@ -30,6 +30,20 @@ nonce marker included), and the Firecracker path of `linux/arm64 micro/micro`
 is not claimed — the first live attempt on 2026-12-20 showed the rc.1 path
 did not run end to end.
 
+Amendment (post-0.1.4): the guest image digest is version-sensitive by
+design. The guest crates inherit the workspace version
+(`version.workspace = true`), so a workspace version bump changes their
+package metadata and therefore the linked `vmagent` bytes even when the
+guest sources are byte-identical — and the digest, which chains over the
+rootfs that embeds `vmagent` verbatim, changes with them. Every release
+consequently rebuilds and re-verifies the whole image chain (agent, rootfs,
+digest) instead of assuming byte stability. Both observed digest changes
+followed version bumps: 0.1.2 → 0.1.3 rode the strict-campaign guest-source
+edits on top of the version bump, and 0.1.3 → 0.1.4 was version metadata
+alone — control builds reproduced the 0.1.3 agent bytes from
+version-reverted 0.1.4 metadata, isolating the bump as the sole cause
+(recorded with the 0.1.4 release inputs).
+
 ## Context
 
 Through 0.1.0-beta.2 vmcrate shipped an imperative, Docker/Compose-compatible
