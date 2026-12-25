@@ -94,7 +94,7 @@ fn proc_identity() -> Result<()> {
     }
     // SAFETY: statfs succeeded.
     let stat = unsafe { stat.assume_init() };
-    if stat.f_type != libc::PROC_SUPER_MAGIC {
+    if i128::from(stat.f_type) != i128::from(libc::PROC_SUPER_MAGIC) {
         bail!("procfs identity refused");
     }
     Ok(())
