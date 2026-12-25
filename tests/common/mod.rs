@@ -159,8 +159,7 @@ esac
 "#;
 
 /// The fake `vmicro`: the micro backend's shim (M1.3), modeling the
-/// vmcrate↔vmicro contract (`docs/micro/contract.md`, a byte-identical
-/// copy of vmicro's `docs/contract.md` at vmicro `5b7caa4`). Logs argv into
+/// vmcrate↔vmicro contract. Logs argv into
 /// `$FAKE/vmicro-calls.log`, keeps per-VM state files (`$FAKE/state.<name>`
 /// = running; a missing file answers the contract's 129 unknown-instance
 /// exit), dumps the spawn stdin spec into `$FAKE/spawn-spec.json`, and
@@ -499,7 +498,7 @@ impl Env {
 }
 
 /// The canonical vmicro image digest of a bundle directory, computed
-/// host-side with the published recipe (`docs/micro/contract.md`:
+/// host-side with the published recipe (`vmicro README`:
 /// `sha256("vmicro-image-v1" || u64le(len) || vmlinux || u64le(len) ||
 /// rootfs.ext4)`). Tests pin real digests — an allowlisted digest string is
 /// authorization, the bundle bytes are the proof.

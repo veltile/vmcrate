@@ -21,7 +21,7 @@
 #
 # The VZ helper is deliberately NOT part of the artefact: it is a separate
 # SwiftPM product of the vmicro repository that must be ad hoc signed before
-# vmicro's own check script accepts it (see docs/rc-build.md).
+# vmicro's own check script accepts it (see README.md#development).
 set -euo pipefail
 export LC_ALL=C TZ=UTC COPYFILE_DISABLE=1 GIT_NO_REPLACE_OBJECTS=1
 umask 022

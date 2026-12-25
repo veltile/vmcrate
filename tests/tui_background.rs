@@ -79,7 +79,7 @@ fn green_filter_key_handles_text_backspace_escape_and_enter() {
 
 #[test]
 fn green_backdrop_asset_is_thirty_lines_of_braille_and_spaces() {
-    let art = include_str!("../docs/assets/tui-bg.txt");
+    let art = include_str!("../assets/tui-bg.txt");
     let lines: Vec<_> = art.lines().collect();
     assert_eq!(lines.len(), 30);
     for line in lines {

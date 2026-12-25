@@ -42,7 +42,7 @@ todo = "deny"
 unimplemented = "deny"
 panic = "deny"
 wildcard_imports = "deny"
-# Deliberately allowed; see ARCHITECTURE_RULES.md.
+# Allow explicit module-qualified names.
 module_name_repetitions = "allow"
 print_stdout = "warn"
 print_stderr = "warn"

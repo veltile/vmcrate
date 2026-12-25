@@ -8,8 +8,7 @@
 //! `FAKE_MICRO_*` failure modes). No live vmicro run is exercised by CI —
 //! live runs follow the vmicro project's own milestones.
 //!
-//! Contract (`docs/micro/contract.md` is a byte-identical copy of vmicro's
-//! `docs/contract.md` at vmicro `5b7caa4`, resynced by copying):
+//! Contract (see the vmicro project README):
 //! - `vmicro spawn` takes the JSON spawn spec on **stdin**
 //!   (image, cpu, `memory_mb`, vsock endpoint) — never argv, so
 //!   parameters do not appear in process listings;
@@ -158,8 +157,8 @@ const INSTANCE_FILE: &str = "instance.conf";
 #[cfg(unix)]
 const SOCKET_NAME: &str = "rpc.sock";
 
-/// Reserved vmicro exit codes (docs/micro/contract.md) — must stay in sync
-/// with the contract table and the shims.
+/// Reserved vmicro exit codes must stay in sync with the runtime contract
+/// and the shims.
 const EXIT_PROTOCOL: i32 = 126;
 const EXIT_DIAL: i32 = 127;
 const EXIT_DEADLINE: i32 = 128;
@@ -856,7 +855,7 @@ fn micro_exit_error(operation: &str, status: &std::process::Output) -> String {
     match meaning {
         Some((code, meaning)) => format!(
             "{operation} failed ({code}: {meaning}): {detail} \
-             (vmicro contract exit code {code}, see docs/micro/contract.md)"
+             (vmicro contract exit code {code}, see https://github.com/veltile/vmicro#command-contract)"
         ),
         None => format!("{operation} failed ({}): {detail}", status.status),
     }
@@ -2269,7 +2268,10 @@ mod tests {
         };
         let err = failure(EXIT_PROTOCOL);
         assert!(err.contains("protocol violation"), "{err}");
-        assert!(err.contains("docs/micro/contract.md"), "{err}");
+        assert!(
+            err.contains("https://github.com/veltile/vmicro#command-contract"),
+            "{err}"
+        );
         assert!(err.contains("bad-thing-happened"), "{err}");
         let err = failure(EXIT_DIAL);
         assert!(err.contains("dial/connect failure"), "{err}");

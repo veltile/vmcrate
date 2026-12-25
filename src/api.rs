@@ -120,7 +120,7 @@ pub fn vm_backend_kind(cfg: &Config, name: &str) -> Result<BackendKind> {
 }
 
 /// The canonical vmicro image digest of a bundle directory, computed
-/// host-side with the documented recipe (`docs/micro/contract.md`), streamed
+/// host-side with the documented recipe (`vmicro README`), streamed
 /// in bounded chunks so peak memory never scales with the rootfs.
 pub(crate) fn micro_bundle_digest(dir: &Path) -> Result<String> {
     use sha2::Digest as _;
@@ -910,7 +910,7 @@ mod tests {
 
     /// The micro backend runs Linux guests only and refuses GUI, host
     /// mounts and Rosetta — headless, mount-less, NIC-less by contract
-    /// (`docs/micro/contract.md`).
+    /// (`vmicro README`).
     #[test]
     fn micro_capabilities_linux_only_headless_and_mount_less() {
         use crate::platform::GuestOs;

@@ -323,7 +323,22 @@ machines:
     imageDigest: $digest
     resources: {cpu: 1, memory_mib: 384}
 EOF
-cp "$vmcrate/docs/native-beta.md" "$tmp/README.md"
+cat > "$tmp/README.md" <<'BUNDLE_README'
+# Veltile for Apple Silicon
+
+This local validation bundle pins vmicro and retains all files together.
+Verify SHA256SUMS, then validate and plan the demo before any provider effect.
+
+```sh
+shasum -a 256 -c SHA256SUMS
+./vmcrate project validate demo/veltile.yaml
+./vmcrate project plan -f demo/veltile.yaml
+```
+
+Keep the manifest at its original absolute path. Apply is a separate provider
+operation; Stop preserves disks and unknown ownership must remain unresolved.
+This bundle is not a production release.
+BUNDLE_README
 vmicro_hash=$(shasum -a 256 "$tmp/bin/vmicro" | awk '{print $1}')
 printf '%s  bin/vmicro\n' "$vmicro_hash" > "$tmp/vmicro.sha256"
 cat > "$tmp/vmcrate" <<'WRAPPER'

@@ -5,7 +5,7 @@
 //! factory matches the whole tuple and returns [`Unsupported`] for anything
 //! that is not claimed — no shell command, provider binary or fallback is
 //! reached for an unsupported request (review §3 gates). Live evidence and
-//! limitations are tracked separately in docs/support-matrix.md.
+//! limitations are tracked separately in README.md#platforms.
 
 use std::fmt;
 

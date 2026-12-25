@@ -973,7 +973,7 @@ fn plan(
                         // refuses the same way; name the state and the way
                         // out instead of a receipt that cannot exist.
                         bail!(
-                            "'{name}': reconciliation_required: the runtime has no record of the interrupted start, so project stop cannot confirm it; see docs/recovery.md, \"Unrecorded start\""
+                            "'{name}': reconciliation_required: the runtime has no record of the interrupted start, so project stop cannot confirm it; see https://github.com/veltile/vmcrate#unrecorded-start"
                         );
                     }
                     #[cfg(not(target_os = "linux"))]
@@ -2826,7 +2826,7 @@ fn stop_targets_with_utm(
                 (Phase::Starting, None) => {
                     let attempt = &run.attempt_id;
                     bail!(
-                        "{name}: the runtime has no record of start attempt {attempt}; no stop receipt can prove it ended, so stop cannot confirm it. Nothing was changed. See docs/recovery.md, \"Unrecorded start\"."
+                        "{name}: the runtime has no record of start attempt {attempt}; no stop receipt can prove it ended, so stop cannot confirm it. Nothing was changed. See https://github.com/veltile/vmcrate#unrecorded-start."
                     )
                 }
                 // No runtime record and no live phase can require a stop:
@@ -5091,8 +5091,7 @@ mod readiness_deadline_tests {
 mod scope_owner_tests {
     use super::*;
 
-    /// docs/recovery.md teaches the operator to compute the project's state
-    /// directory with `shasum`: `p` followed by the first 24 hex characters
+    /// Pin the project state-directory formula: `p` followed by the first 24 hex characters
     /// of the SHA-256 over the canonical manifest path, under
     /// `<VMCRATE_STATE_DIR>/p/`. Pin the formula against drift.
     #[test]
