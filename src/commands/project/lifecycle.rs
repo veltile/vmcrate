@@ -1897,11 +1897,8 @@ mod fenced_apply_tests {
         let outcome = project_apply_confirm(&ctx, &preview);
         assert_eq!(outcome.rows, [] as [ProjectApplyRow; 0]);
         assert!(
-            outcome
-                .result
-                .unwrap_err()
-                .to_string()
-                .contains("Tart run proof does not match")
+            format!("{:#}", outcome.result.unwrap_err())
+                .contains("Tart record is bound to another attempt")
         );
         assert_eq!(fs::read(registry).unwrap(), before);
     }
@@ -2727,6 +2724,13 @@ fn stop(scope: &ProjectScope, force: bool) -> Result<i32> {
         bail!("managed Linux Stop cannot skip guest flush and shutdown");
     }
     let targets = stop_targets(scope, &current, false)?;
+    if force
+        && targets
+            .iter()
+            .any(|target| target.stop_runtime && tart::is_tart(&current.machines[&target.name]))
+    {
+        return Err(exit::error(Failure::Unsupported, tart::FORCE_UNSUPPORTED));
+    }
     stop_admitted(scope, &mut current, targets, force, &mut StopOutput::Cli)
 }
 

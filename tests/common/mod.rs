@@ -141,6 +141,7 @@ case "$cmd" in
     case "$*" in
       "/usr/bin/true") exit 0 ;;
       "/bin/sh -c nohup /usr/bin/sudo -n /bin/systemctl poweroff >/dev/null 2>&1 &")
+        [ ! -f "$FAKE/poweroff-refuses" ] || { echo "power-off rejected" >&2; exit 73; }
         : > "$FAKE/poweroff.$name"; exit 0 ;;
       "/bin/sh -c LC_ALL=C awk "*) cat "$FAKE/procfs"; exit 0 ;;
     esac

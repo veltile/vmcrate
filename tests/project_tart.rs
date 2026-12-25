@@ -589,8 +589,9 @@ fn apply_creates_runs_observes_and_stops_an_isolated_machine() {
     let manifest = fs::read_to_string(&p.file).unwrap();
     fs::write(&p.file, format!("{manifest}{}", machine("alpha", ""))).unwrap();
     let registry = fs::read(p.home.join("project.json")).unwrap();
-    // The holder retracted the publication when the VM stopped; a refused
-    // apply must not resurrect it or touch the record it left behind.
+    // The holder retained its exact publication after child exit. A refused
+    // apply must not replace it or touch the record it left behind.
+    let retained = fs::read(p.slot("web").join("runtime.json")).unwrap();
     let calls = p.calls().len();
     let out = p.run(&["apply"], &[]);
     assert_eq!(code(&out), Some(3), "{}", out_str(&out));
@@ -601,7 +602,10 @@ fn apply_creates_runs_observes_and_stops_an_isolated_machine() {
         stderr(&out)
     );
     assert_eq!(fs::read(p.home.join("project.json")).unwrap(), registry);
-    assert!(!p.slot("web").join("runtime.json").exists());
+    assert_eq!(
+        fs::read(p.slot("web").join("runtime.json")).unwrap(),
+        retained
+    );
     assert_eq!(p.record("web"), record);
     assert_eq!(p.listed(&vm).as_deref(), Some("stopped"));
     assert_eq!(p.listed(&p.vm("alpha")), None);
@@ -654,11 +658,21 @@ fn an_explicit_network_grant_launches_on_the_shared_nat_without_a_holder() {
     assert!(!p.slot("web").join("holder.conf").exists());
     assert!(!running(&p.holder()));
     let pid: u32 = p.record("web")["PID"].parse().unwrap();
-    assert_success(&p.run(&["stop", "--force"], &[]), "forced stop");
-    assert!(wait_dead(pid));
+    let before = fs::read(p.home.join("project.json")).unwrap();
+    let force = p.run(&["stop", "--force"], &[]);
+    assert_eq!(code(&force), Some(3), "{}", out_str(&force));
+    assert!(stderr(&force).contains("cannot safely force a process by PID"));
+    assert!(alive(pid));
+    assert_eq!(fs::read(p.home.join("project.json")).unwrap(), before);
     assert_eq!(
         p.has_calls_starting_with(&format!("guest[{vm}] {POWEROFF}")),
         0
+    );
+    assert_success(&p.run(&["stop"], &[]), "normal stop");
+    assert!(wait_dead(pid));
+    assert_eq!(
+        p.has_calls_starting_with(&format!("guest[{vm}] {POWEROFF}")),
+        1
     );
     let out = p.run(&["destroy", "--confirm"], &[]);
     assert_eq!(code(&out), Some(3), "{}", out_str(&out));
@@ -1040,11 +1054,10 @@ fn a_vm_that_fails_to_start_is_a_provider_failure_until_stop_records_it() {
 /// provably alive at publication AND when the consumer confirmed it,
 /// whatever the host load. The typed outcome is therefore the Uncertain
 /// class of a death before readiness, exactly like a crash after launch
-/// (6). What the race must never leave behind is the stale publication:
-/// once the holder observes the child's exit, the runtime proof is
-/// retracted — a VM that never ran published nothing.
+/// (6). Its exact publication is retained as evidence even after exit;
+/// that retained record must never be treated as current liveness.
 #[test]
-fn a_start_doomed_after_publication_leaves_nothing_published() {
+fn a_start_doomed_after_publication_retains_exact_evidence() {
     let p = Project::new("pt-holdpub", &machine("web", ""));
     let fake = p.env.tmp.join("fake");
     fs::write(fake.join("run-holds"), "").unwrap();
@@ -1060,6 +1073,7 @@ fn a_start_doomed_after_publication_leaves_nothing_published() {
         wait_recorded_pid(&p.slot("web").join("instance.conf")),
         "the launch did not record the confirmed attempt"
     );
+    let retained = fs::read(&runtime).unwrap();
     // Both stages observed: the identity was published to a live child and
     // the consumer confirmed it. Open the gate and the refusal lands exactly
     // where the race lived — after the publication.
@@ -1074,13 +1088,10 @@ fn a_start_doomed_after_publication_leaves_nothing_published() {
     );
     assert_eq!(p.phase("web"), "starting");
     assert!(p.record("web").contains_key("PID"));
-    // The holder retracts when it observes the child's exit, which can lag
-    // apply's own observation: the invariant holds once it is gone.
+    // The direct child has exited; retain exactly the bytes we observed
+    // before allowing it to exit.
     assert!(wait_gone(&p.holder()));
-    assert!(
-        !runtime.exists(),
-        "a VM that never ran published nothing: the holder retracts"
-    );
+    assert_eq!(fs::read(&runtime).unwrap(), retained);
     assert_eq!(p.listed(&vm).as_deref(), Some("stopped"));
     assert_eq!(p.has_calls_starting_with("clone "), 1);
 }
@@ -1107,8 +1118,8 @@ fn a_vm_that_dies_after_launch_is_uncertain_and_never_guessed() {
         stderr(&out)
     );
     assert_eq!(p.phase("web"), "starting");
-    // The holder retracts the publication once the child is gone; the pid
-    // the launch recorded in the slot's record is the same attempt's.
+    // The published identity remains evidence after the child exits; the
+    // launch recorded that exact attempt before attempting readiness.
     let pid: u32 = p.record("web")["PID"].parse().unwrap();
     assert!(
         wait_dead(pid),
@@ -1297,5 +1308,85 @@ fn logs_concatenates_the_tart_stream_and_the_project_log_in_order() {
     assert_eq!(
         stdout(&out),
         "[provider]\ntart run boot line\nsecond line\nholder line\n\n[boot] unavailable\n[agent] unavailable\n"
+    );
+}
+
+// The actual CLI must not use a live record with a stale or malformed
+// publication, even when the registry contains an otherwise valid machine.
+#[test]
+fn stale_tart_attempt_publication_is_never_a_guest_or_stop_target() {
+    let p = Project::applied(
+        "pt-stalepub",
+        &["web"],
+        &machine("web", "    policy: {exec: {mode: allow}}\n"),
+    );
+    let path = p.slot("web").join("runtime.json");
+    let record = p.slot("web").join("instance.conf");
+    let pid: u32 = p.record("web")["PID"].parse().unwrap();
+    let original = fs::read(&path).unwrap();
+    let original_record = fs::read_to_string(&record).unwrap();
+    let mut foreign = json_file(&path);
+    foreign["start_seconds"] = json!(p.record("web")["PROC_START"].parse::<u64>().unwrap() + 1);
+    for replacement in [
+        Some(serde_json::to_vec(&foreign).unwrap()),
+        Some(b"not json".to_vec()),
+        None,
+    ] {
+        if let Some(bytes) = replacement {
+            fs::write(&path, bytes).unwrap();
+        } else {
+            fs::remove_file(&path).unwrap();
+        }
+        assert_no_tart_effects(&p, pid);
+        fs::write(&path, &original).unwrap();
+    }
+    fs::write(
+        &record,
+        format!("{original_record}ATTEMPT_ID={}\n", "a".repeat(32)),
+    )
+    .unwrap();
+    assert_no_tart_effects(&p, pid);
+    fs::write(&record, original_record).unwrap();
+    assert_success(
+        &p.run(&["stop"], &[]),
+        "normal stop with original exact record",
+    );
+}
+
+fn assert_no_tart_effects(p: &Project, pid: u32) {
+    let before = fs::read(p.home.join("project.json")).unwrap();
+    let calls = p.calls();
+    for args in [
+        vec!["status"],
+        vec!["apply"],
+        vec!["exec", "web", "--", "/usr/bin/true"],
+        vec!["stats", "web"],
+        vec!["logs", "web"],
+        vec!["stop"],
+        vec!["stop", "--force"],
+    ] {
+        let result = p.run(&args, &[]);
+        assert_ne!(code(&result), Some(0), "{args:?}: {}", out_str(&result));
+    }
+    assert_eq!(p.calls(), calls, "invalid record reached Tart");
+    assert_eq!(fs::read(p.home.join("project.json")).unwrap(), before);
+    assert!(alive(pid));
+}
+
+#[test]
+fn nonzero_guest_poweroff_request_cannot_report_stopped() {
+    let p = Project::applied("pt-stop-refuse", &["web"], &machine("web", ""));
+    let pid: u32 = p.record("web")["PID"].parse().unwrap();
+    let refusal = p.env.tmp.join("fake/poweroff-refuses");
+    fs::write(&refusal, "").unwrap();
+    let out = p.run(&["stop"], &[]);
+    assert_eq!(code(&out), Some(7), "{}", out_str(&out));
+    assert!(stderr(&out).contains("did not accept the power-off request"));
+    assert_eq!(p.phase("web"), "stopping");
+    assert!(alive(pid));
+    fs::remove_file(refusal).unwrap();
+    assert_success(
+        &p.run(&["stop"], &[]),
+        "confirmed normal Stop after refusal fixture restored",
     );
 }

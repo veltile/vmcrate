@@ -208,14 +208,14 @@ pub(crate) struct HolderConfig {
     pub log_path: PathBuf,
     pub home: Option<PathBuf>,
     /// Where the holder publishes `{pid, start_seconds}` of the Tart child
-    /// as soon as it is running (0600, atomic) and retracts it once the
-    /// child has exited.
+    /// as soon as it is running (0600, exclusive and synced). It is retained
+    /// after child exit as attempt evidence, not a liveness assertion.
     pub runtime_path: PathBuf,
 }
 
 /// Entry point of the hidden holder process. Returns the Tart child's exit
-/// status code; a launch failure is an error and publishes nothing, and the
-/// publication is retracted once the child is gone.
+/// status code; a launch failure is an error. A published identity remains
+/// immutable evidence even after the directly owned child exits.
 #[cfg(unix)]
 #[allow(clippy::redundant_pub_crate)]
 pub(crate) fn serve_holder(config: &HolderConfig) -> Result<i32> {
@@ -243,10 +243,8 @@ pub(crate) fn serve_holder(config: &HolderConfig) -> Result<i32> {
     // The holder never kills the VM on exit: Drop only acts while the child
     // is running, and the child has just exited.
     drop(vm);
-    // The child is gone, so the published identity can never be live again:
-    // retract it, so a start doomed after the publication (still alive when
-    // it was written, refusing afterwards) leaves nothing behind.
-    retract_published_identity(&config.runtime_path, &identity)?;
+    // Retain the exact publication. A later observer must check the kernel
+    // and the recorded attempt; no pathname deletion follows child exit.
     Ok(status.code().unwrap_or(1))
 }
 
@@ -258,41 +256,72 @@ pub(crate) fn publish_identity(
     path: &std::path::Path,
     identity: &crate::backends::tart::ProcessIdentity,
 ) -> Result<()> {
-    let parent = path.parent().context("runtime path has no parent")?;
-    let meta = fs::symlink_metadata(parent)
-        .with_context(|| format!("cannot inspect {}", parent.display()))?;
-    if !meta.is_dir() || meta.file_type().is_symlink() || meta.permissions().mode() & 0o077 != 0 {
-        bail!("runtime directory must be a real directory with mode 0700");
-    }
-    crate::fsx::write_atomic(path, &serde_json::to_string(identity)?, 0o600)
+    write_new_private_record(path, &serde_json::to_string(identity)?)
 }
 
-/// Retract the holder's publication once its child is gone. The file is
-/// removed only when it still holds exactly the identity this holder
-/// published: a missing or different file belongs to another attempt and is
-/// never touched. This enforces the documented design — a VM that never ran
-/// published nothing — for a child that was alive at publication and exited
-/// right after it, and every reader verifies the kernel's own record anyway.
+/// Exclusive, durable publication within an already-existing owner-private
+/// directory. A crash can leave an incomplete record (which a reader must
+/// refuse); a pre-existing record is never opened for writing or replaced.
 #[cfg(unix)]
-fn retract_published_identity(
-    path: &std::path::Path,
-    identity: &crate::backends::tart::ProcessIdentity,
-) -> Result<()> {
-    if read_published_identity(path).as_ref() != Some(identity) {
-        return Ok(());
+#[allow(clippy::redundant_pub_crate)]
+pub(crate) fn write_new_private_record(path: &std::path::Path, text: &str) -> Result<()> {
+    use std::io::Write as _;
+    use std::os::unix::fs::MetadataExt as _;
+    let parent = path.parent().context("record path has no parent")?;
+    let leaf = path.file_name().context("record path has no filename")?;
+    let leaf = std::ffi::CString::new(leaf.as_encoded_bytes())?;
+    let dir = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(parent)?;
+    let before = dir.metadata()?;
+    // SAFETY: geteuid is a read-only process credential query.
+    let uid = unsafe { libc::geteuid() };
+    if !before.is_dir() || before.mode() & 0o777 != 0o700 || before.uid() != uid {
+        bail!("record directory must be owner-private mode 0700");
     }
-    fs::remove_file(path)
-        .with_context(|| format!("cannot retract the published identity {}", path.display()))
+    // SAFETY: held directory fd and NUL-terminated single-component name;
+    // O_EXCL never opens or overwrites an existing record.
+    let fd = unsafe {
+        libc::openat(
+            dir.as_raw_fd(),
+            leaf.as_ptr(),
+            libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            0o600,
+        )
+    };
+    if fd < 0 {
+        return Err(io::Error::last_os_error()).context("cannot exclusively publish Tart record");
+    }
+    // SAFETY: successful openat created a new fd solely owned by this call.
+    let mut file = unsafe { fs::File::from_raw_fd(fd) };
+    file.write_all(text.as_bytes())?;
+    file.sync_all()?;
+    dir.sync_all()?;
+    let held = file.metadata()?;
+    let named = fs::symlink_metadata(path)?;
+    let after = fs::symlink_metadata(parent)?;
+    if !after.is_dir()
+        || (after.dev(), after.ino()) != (before.dev(), before.ino())
+        || !named.is_file()
+        || (named.dev(), named.ino()) != (held.dev(), held.ino())
+        || crate::state::read_vm_metadata(path)?.as_deref() != Some(text)
+    {
+        bail!("Tart publication changed during creation; retaining its record");
+    }
+    Ok(())
 }
 
-/// Read a published identity; a missing or unreadable file is `None`.
+/// Read immutable launch evidence without conflating a malformed file with
+/// its absence. The holder may still be writing a newly created record.
 #[cfg(unix)]
 #[allow(clippy::redundant_pub_crate)]
 pub(crate) fn read_published_identity(
     path: &std::path::Path,
-) -> Option<crate::backends::tart::ProcessIdentity> {
-    let bytes = fs::read(path).ok()?;
-    serde_json::from_slice(&bytes).ok()
+) -> Result<Option<crate::backends::tart::ProcessIdentity>> {
+    crate::state::read_vm_metadata(path)?
+        .map(|bytes| serde_json::from_str(&bytes).context("malformed Tart launch publication"))
+        .transpose()
 }
 
 #[cfg(unix)]
@@ -309,7 +338,7 @@ impl Drop for IsolatedVm {
 #[cfg(all(test, unix))]
 #[allow(clippy::items_after_test_module)] // test module precedes staged helpers; moving them would churn the file
 mod tests {
-    use super::{clear_cloexec, datagram_pair, retract_published_identity};
+    use super::{clear_cloexec, datagram_pair, read_published_identity};
     use crate::backends::tart::ProcessIdentity;
     use std::fs;
     use std::mem::size_of;
@@ -319,34 +348,21 @@ mod tests {
     use std::time::Duration;
 
     #[test]
-    fn retraction_removes_only_the_identity_the_holder_published() {
-        let dir = std::env::temp_dir().join(format!(
-            "vmcrate-retract-{}-{}",
-            std::process::id(),
-            line!()
-        ));
+    fn reading_publication_never_removes_or_rewrites_evidence() {
+        let dir = crate::testutil::TempDir::new(&std::env::temp_dir(), "tart-publication-retained");
         let path = dir.join("runtime.json");
         let identity = ProcessIdentity {
             pid: 4242,
             start_seconds: 7,
         };
-        fs::create_dir_all(&dir).unwrap();
-        // Nothing published yet: nothing to retract.
-        retract_published_identity(&path, &identity).unwrap();
-        assert!(!path.exists());
-        // Another attempt's publication is never touched.
-        let other = ProcessIdentity {
-            pid: 4243,
-            start_seconds: 7,
-        };
-        fs::write(&path, serde_json::to_string(&other).unwrap()).unwrap();
-        retract_published_identity(&path, &identity).unwrap();
-        assert!(path.exists());
-        // The holder's own publication goes.
-        fs::write(&path, serde_json::to_string(&identity).unwrap()).unwrap();
-        retract_published_identity(&path, &identity).unwrap();
-        assert!(!path.exists());
-        fs::remove_dir_all(&dir).unwrap();
+        assert!(read_published_identity(&path).unwrap().is_none());
+        let bytes = serde_json::to_vec(&identity).unwrap();
+        fs::write(&path, &bytes).unwrap();
+        assert_eq!(read_published_identity(&path).unwrap(), Some(identity));
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+        fs::write(&path, b"{").unwrap();
+        assert!(read_published_identity(&path).is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"{");
     }
 
     #[test]

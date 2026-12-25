@@ -13,7 +13,7 @@ plan and operate the project with one command surface.
 | macOS ARM64 | Apple Virtualization via [vmicro](https://github.com/veltile/vmicro) | Managed microVM lifecycle tested on Apple Silicon |
 | Linux ARM64 | Firecracker/KVM via vmicro | Managed microVM lifecycle tested in a nested-KVM laboratory; bare-metal validation pending |
 | macOS ARM64 | UTM | Reviewed diskless provider lifecycle; no authenticated guest operations |
-| macOS ARM64 | Tart | Partial lifecycle; managed Resume and Destroy are refused |
+| macOS ARM64 | Tart | Partial lifecycle; forced Stop, managed Resume and Destroy are refused |
 | Windows and other host architectures | | Not qualified |
 
 The microVM guest is Linux ARM64. Guest-to-guest routes and host-wide resource
