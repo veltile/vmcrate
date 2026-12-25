@@ -138,6 +138,56 @@ keeps the management-failure report — exit 200 with the typed message on
 stderr. Both output modes are pinned by tests. An agent-equipped profile
 would be a separate, individually verified scope.
 
+## Agent-equipped profiles (investigation)
+
+An agent channel for UTM guests exists in principle. The reviewed
+`utmctl` inside the pinned `/Applications/UTM.app` (5.0.9, captured from
+its own help output) exposes `exec` (one `--cmd <cmd>` line with `--env
+NAME=VALUE` repeats and stdin forwarding via `--input`; the guest command's
+return value is returned from the tool), `file pull <uuid> <path>` (guest
+file to stdout) and `file push <uuid> <path>` (stdin to a guest path), plus
+`ip-address`. UTM's published guest-support documentation states for the
+QEMU backend that command execution, file read/write and the IP lookup
+require the **QEMU guest agent** installed inside the guest (the
+`qemu-guest-agent` package); `spice-vdagent` only provides clipboard
+sharing and display resolution, and `spice-webdavd` only a directory
+share — none of them is a command channel.
+
+This does not make the current scope agent-capable. The registered import
+is a diskless **Apple**-backend guest (`Backend = Apple`, one pseudo-tty
+serial, no drives, no network, no display, no shares); the QEMU guest agent
+channel is a QEMU-backend feature and does not exist in that
+configuration. An agent-equipped profile would be a different,
+individually prepared and verified scope, not an extension of this one.
+Nothing of it has been exercised: the fleet's Linux guests exist stopped
+and no guest was booted for this investigation.
+
+What such a profile would need:
+
+- A new import scope: a QEMU-backend configuration with the guest-agent
+  channel present (a changed pinned configuration digest, a fresh
+  import), and a guest image with `qemu-guest-agent` installed and its
+  service started.
+- The identity guard unchanged: `utmctl exec` and `file` also accept the
+  machine's complete name as the identifier, so the product would
+  dispatch only for the exact registered UUID, behind the reviewed
+  application admission and the owned readback, exactly like the launch
+  and the checked stop.
+- A bounded dispatch: `utmctl exec` has no deadline flag and its
+  stdout/stderr separation is undocumented, so the product would run it
+  under its own process budget and type every unconfirmed outcome as
+  uncertain.
+- Port adapters, not a new surface: `project exec`/`stats`/`logs` keep
+  their contract, and a guest without the agent keeps a typed refusal.
+
+What remains unverified: that `utmctl exec` works at all from a process
+context outside Terminal on 5.0.9 (the `start` route is live-proven from
+any process context; `exec` is not), the exit-status fidelity for the
+guest's own statuses and signals, output encoding and size behaviour, and
+the in-guest service setup on an ARM64 Linux image. Sources captured for
+this section: the `utmctl` help output of the pinned 5.0.9 installation,
+and UTM's published guest-support and scripting documentation.
+
 ## Uncertainty rules
 
 If any command reports an uncertain result, leave the reservation, the UTM
