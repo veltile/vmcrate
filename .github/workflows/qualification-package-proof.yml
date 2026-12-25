@@ -1,0 +1,292 @@
+name: Qualification package build proof
+
+on:
+  push:
+    branches: [ci/qualification-package-proof]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build-pair:
+    name: Build-only qualification (${{ matrix.target }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            target: aarch64-apple-darwin
+            host: aarch64-apple-darwin
+            mode: native-macos-arm64
+          - runner: ubuntu-latest
+            target: aarch64-unknown-linux-musl
+            host: x86_64-unknown-linux-gnu
+            mode: cross-linux-arm64-musl
+    env:
+      VMCRATE_SHA: 16a208b4314fda7f17137e5548d0a54ae655aaad
+      VMCRATE_TREE: 49e0ad6d00c28d648aa3d58c9537fe610697433d
+      VMICRO_SHA: d59865d5d9645cf78f8bbb7bec225066a8b408f6
+      VMICRO_TREE: 90319e409ab89005760c2b52b3f3e9535ac08da1
+      RC_BUILD_SHA256: b940d797d45d27a15febc168201164d53f78d81ead99b9c0d62fdacacc01e0a4
+      PROOF_TARGET: ${{ matrix.target }}
+      PROOF_HOST: ${{ matrix.host }}
+      PROOF_MODE: ${{ matrix.mode }}
+      CARGO_BUILD_JOBS: '2'
+    steps:
+      - name: Require the exact build-proof branch
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = veltile/vmcrate
+          test "$GITHUB_EVENT_NAME" = push
+          test "$GITHUB_REF" = refs/heads/ci/qualification-package-proof
+          test "$GITHUB_REF_TYPE" = branch
+          test "$GITHUB_WORKFLOW_REF" = 'veltile/vmcrate/.github/workflows/qualification-package-proof.yml@refs/heads/ci/qualification-package-proof'
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          ref: ${{ github.sha }}
+          path: workflow-source
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Require workflow-only child of the reviewed app
+        run: |
+          set -euo pipefail
+          cd workflow-source
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-list --parents -n 1 HEAD)" = "$GITHUB_SHA $VMCRATE_SHA"
+          test "$(git rev-parse 'HEAD^{tree}')" != "$VMCRATE_TREE"
+          test "$(git rev-parse 'HEAD^1^{tree}')" = "$VMCRATE_TREE"
+          test "$(git diff --name-status HEAD^ HEAD)" = "$(printf 'A\t.github/workflows/qualification-package-proof.yml')"
+          test -z "$(git status --porcelain --untracked-files=all --ignored=matching)"
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          repository: veltile/vmcrate
+          ref: ${{ env.VMCRATE_SHA }}
+          path: reviewed/vmcrate
+          persist-credentials: false
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          repository: veltile/vmicro
+          ref: ${{ env.VMICRO_SHA }}
+          path: reviewed/vmicro
+          persist-credentials: false
+      - name: Verify exact sources and actual host toolchain
+        run: |
+          set -euo pipefail
+          test "$(git -C reviewed/vmcrate rev-parse HEAD)" = "$VMCRATE_SHA"
+          test "$(git -C reviewed/vmcrate rev-parse 'HEAD^{tree}')" = "$VMCRATE_TREE"
+          test "$(git -C reviewed/vmicro rev-parse HEAD)" = "$VMICRO_SHA"
+          test "$(git -C reviewed/vmicro rev-parse 'HEAD^{tree}')" = "$VMICRO_TREE"
+          for repo in reviewed/vmcrate reviewed/vmicro; do
+            test -z "$(git -C "$repo" status --porcelain --untracked-files=all --ignored=matching)"
+            test "$(grep -c '^channel = "1.100.1"$' "$repo/rust-toolchain.toml")" = 1
+          done
+          test "$(shasum -a 256 reviewed/vmcrate/scripts/rc-build.sh | awk '{print $1}')" = "$RC_BUILD_SHA256"
+          case "$PROOF_MODE" in
+            native-macos-arm64)
+              test "$RUNNER_ARCH" = ARM64
+              test "$(uname -s):$(uname -m)" = Darwin:arm64
+              test "$PROOF_HOST:$PROOF_TARGET" = aarch64-apple-darwin:aarch64-apple-darwin ;;
+            cross-linux-arm64-musl)
+              test "$RUNNER_ARCH" = X64
+              test "$(uname -s):$(uname -m)" = Linux:x86_64
+              test "$PROOF_HOST:$PROOF_TARGET" = x86_64-unknown-linux-gnu:aarch64-unknown-linux-musl ;;
+            *) exit 2 ;;
+          esac
+          toolchain="1.100.1-$PROOF_HOST"
+          rustup toolchain install "$toolchain" --profile minimal
+          rustup target add --toolchain "$toolchain" "$PROOF_TARGET"
+          rustc "+$toolchain" -Vv
+          rustc "+$toolchain" -Vv | grep -Fx "host: $PROOF_HOST"
+          rustc "+$toolchain" -V | grep -E '^rustc 1\.100\.1 '
+          cargo "+$toolchain" -V | grep -E '^cargo 1\.100\.1 '
+          printf 'RUSTUP_TOOLCHAIN=%s\n' "$toolchain" >> "$GITHUB_ENV"
+          mkdir -m 700 "$RUNNER_TEMP/qualification-package-proof"
+          out="$RUNNER_TEMP/qualification-package-proof"
+          rustc "+$toolchain" -Vv > "$out/rustc.txt"
+          cargo "+$toolchain" -V > "$out/cargo.txt"
+          for repo in reviewed/vmcrate reviewed/vmicro; do
+            (cd "$repo" && cargo "+$toolchain" fetch --locked) 2>&1 | tee "$out/$(basename "$repo")-fetch.log"
+          done
+      - name: Build actual native macOS CLI and engine pair
+        if: matrix.mode == 'native-macos-arm64'
+        env:
+          CARGO_NET_OFFLINE: 'true'
+        run: |
+          set -euo pipefail
+          unset CARGO_TARGET_DIR CARGO_BUILD_TARGET
+          out="$RUNNER_TEMP/qualification-package-proof"
+          bash reviewed/vmcrate/scripts/rc-build.sh \
+            --vmcrate "$GITHUB_WORKSPACE/reviewed/vmcrate" --vmcrate-sha "$VMCRATE_SHA" \
+            --vmicro "$GITHUB_WORKSPACE/reviewed/vmicro" --vmicro-sha "$VMICRO_SHA" \
+            --out "$out/rc-out" 2>&1 | tee "$out/build.log"
+          pair="$out/rc-out/veltile-rc-${VMCRATE_SHA:0:12}"
+          test -d "$pair"
+          (cd "$pair" && shasum -a 256 -c --strict SHA256SUMS)
+          file "$pair/vmcrate" "$pair/vmicro" | tee "$out/binary-format.log"
+      - name: Build actual cross-linked Linux ARM64 MUSL pair
+        if: matrix.mode == 'cross-linux-arm64-musl'
+        env:
+          CARGO_NET_OFFLINE: 'true'
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/qualification-package-proof"
+          mkdir -m 700 "$out/bin"
+          export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER="$(rustc --print sysroot)/lib/rustlib/$PROOF_HOST/bin/rust-lld"
+          export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUSTFLAGS='-C linker-flavor=ld.lld'
+          test -x "$CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER"
+          "$CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER" -flavor gnu --version | tee "$out/linker.txt"
+          shasum -a 256 "$CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER" >> "$out/linker.txt"
+          for name in vmcrate vmicro; do
+            export CARGO_TARGET_DIR="$RUNNER_TEMP/qualification-target-$name"
+            (
+              cd "reviewed/$name"
+              set -x
+              cargo build --locked --offline --release --target "$PROOF_TARGET" -p "$name" --bin "$name"
+            ) 2>&1 | tee "$out/$name-build.log"
+            install -m 700 "$CARGO_TARGET_DIR/$PROOF_TARGET/release/$name" "$out/bin/$name"
+            readelf -hW -lW -dW "$out/bin/$name" > "$out/$name-elf.txt"
+          done
+      - name: Verify binary bytes, exact source provenance, and artifact inventory
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/qualification-package-proof"
+          for repo in reviewed/vmcrate reviewed/vmicro; do
+            test -z "$(git -C "$repo" status --porcelain --untracked-files=all --ignored=matching)"
+            git -C "$repo" archive --format=tar.gz HEAD > "$out/$(basename "$repo")-source.tar.gz"
+          done
+          test "$(git -C reviewed/vmcrate rev-parse HEAD)" = "$VMCRATE_SHA"
+          test "$(git -C reviewed/vmcrate rev-parse 'HEAD^{tree}')" = "$VMCRATE_TREE"
+          test "$(git -C reviewed/vmicro rev-parse HEAD)" = "$VMICRO_SHA"
+          test "$(git -C reviewed/vmicro rev-parse 'HEAD^{tree}')" = "$VMICRO_TREE"
+          python3 -I -B - "$out" <<'PY'
+          import hashlib, json, os, pathlib, stat, struct, sys, tarfile
+          out = pathlib.Path(sys.argv[1])
+          env = os.environ
+          def digest(path):
+              with path.open("rb") as stream:
+                  h = hashlib.sha256()
+                  while block := stream.read(1 << 20):
+                      h.update(block)
+                  return h.hexdigest()
+          def require(ok, reason):
+              if not ok:
+                  raise SystemExit(reason)
+          mode, target = env["PROOF_MODE"], env["PROOF_TARGET"]
+          pair = {
+              "vmcrate": {"commit": env["VMCRATE_SHA"], "tree": env["VMCRATE_TREE"]},
+              "vmicro": {"commit": env["VMICRO_SHA"], "tree": env["VMICRO_TREE"]},
+          }
+          if mode == "native-macos-arm64":
+              folder = out / "rc-out" / ("veltile-rc-" + pair["vmcrate"]["commit"][:12])
+              manifest = json.loads((folder / "BUILD-MANIFEST.json").read_text())
+              for name, pin in pair.items():
+                  require(manifest[name + "_sha"] == pin["commit"] and manifest[name + "_tree"] == pin["tree"],
+                          "native manifest source mismatch")
+              require(manifest["schema_version"] == 1 and manifest["kind"] == "veltile-rc"
+                      and manifest["host_os"] == "Darwin" and manifest["host_arch"] == "arm64"
+                      and manifest["host_target"] == target
+                      and manifest["rustc_version_verbose"].startswith("rustc 1.100.1 ")
+                      and manifest["cargo_version"].startswith("cargo 1.100.1 ")
+                      and sum("cargo build --release --locked" in line for line in manifest["commands"]) == 2,
+                      "not an exact native RC build")
+              archive = "vmcrate-" + manifest["vmcrate_version"] + "-" + target + ".tar.gz"
+              require(set(manifest["outputs"]) == {"vmcrate", "vmicro", archive}, "native output set")
+              for name, record in manifest["outputs"].items():
+                  require(digest(folder / name) == record["sha256"], "native manifest hash mismatch")
+              with tarfile.open(folder / archive, "r:gz") as tar:
+                  entries = tar.getmembers()
+                  require(len(entries) == 2 and {item.name for item in entries} == set(pair)
+                          and all(item.isfile() for item in entries), "native tar inventory")
+                  for item in entries:
+                      require(hashlib.sha256(tar.extractfile(item).read()).hexdigest()
+                              == manifest["outputs"][item.name]["sha256"], "native tar binary mismatch")
+          elif mode == "cross-linux-arm64-musl":
+              folder = out / "bin"
+              require(set(p.name for p in folder.iterdir()) == set(pair), "cross output set")
+          else:
+              raise SystemExit("unknown proof mode")
+          binaries = {}
+          for name in pair:
+              path = folder / name
+              st = path.lstat()
+              require(stat.S_ISREG(st.st_mode) and st.st_nlink == 1 and st.st_mode & stat.S_IXUSR,
+                      "binary is not private regular executable")
+              with path.open("rb") as stream:
+                  header = stream.read(64)
+                  if mode == "native-macos-arm64":
+                      require(header[:8] == b"\xcf\xfa\xed\xfe\x0c\x00\x00\x01"
+                              and struct.unpack_from("<I", header, 12)[0] == 2, "not thin arm64 Mach-O MH_EXECUTE")
+                  else:
+                      require(header[:6] == b"\x7fELF\x02\x01"
+                              and struct.unpack_from("<HH", header, 16)[1] == 183
+                              and struct.unpack_from("<H", header, 16)[0] in (2, 3),
+                              "not AArch64 ELF64 executable/static PIE")
+                      phoff = struct.unpack_from("<Q", header, 32)[0]
+                      entsize, count = struct.unpack_from("<HH", header, 54)
+                      require(entsize == 56 and 0 < count < 256 and phoff + count * entsize <= st.st_size,
+                              "invalid ELF program headers")
+                      stream.seek(phoff)
+                      types = [struct.unpack_from("<I", stream.read(entsize))[0] for _ in range(count)]
+                      require(1 in types and not ({2, 3} & set(types)), "ELF has PT_DYNAMIC/PT_INTERP or no LOAD")
+              binaries[name] = {"path": str(path.relative_to(out)), "sha256": digest(path)}
+          proof = {
+              "schema": "veltile.dev/qualification-pair-build-proof/v1",
+              "kind": mode, "qualification_only": True, "production_ready": False,
+              "runtime_execution": "NOT_RUN", "helper_distribution_signature": "NOT_RUN",
+              "workflow_commit": env["GITHUB_SHA"], "workflow_run_id": env["GITHUB_RUN_ID"],
+              "workflow_run_attempt": env["GITHUB_RUN_ATTEMPT"], "repository": env["GITHUB_REPOSITORY"],
+              "workflow_ref": env["GITHUB_WORKFLOW_REF"], "runner_arch": env["RUNNER_ARCH"],
+              "workflow_sha256": digest(pathlib.Path("workflow-source/.github/workflows/qualification-package-proof.yml")),
+              "target": target, "host": env["PROOF_HOST"], "sources": pair,
+              "rustc": (out / "rustc.txt").read_text(), "cargo": (out / "cargo.txt").read_text(),
+              "rc_build_script_sha256": env["RC_BUILD_SHA256"], "binaries": binaries,
+              "guest_image_bound_to_runtime": False, "locked_offline_build": True,
+          }
+          if mode == "cross-linux-arm64-musl":
+              proof["commands"] = [
+                  f"cargo build --locked --offline --release --target {target} -p {name} --bin {name}"
+                  for name in pair
+              ]
+              proof["linker_rustflags"] = "-C linker-flavor=ld.lld"
+          (out / "BUILD-PROOF.json").write_text(json.dumps(proof, indent=2, sort_keys=True) + "\n")
+          entries = list(out.rglob("*"))
+          require(all(stat.S_ISDIR(p.lstat().st_mode) or
+                      (stat.S_ISREG(p.lstat().st_mode) and p.lstat().st_nlink == 1) for p in entries),
+                  "non-regular proof payload")
+          members = sorted(p for p in entries if p.is_file())
+          common = {"rustc.txt", "cargo.txt", "BUILD-PROOF.json"}
+          for name, pin in pair.items():
+              common |= {name + "-fetch.log", name + "-source.tar.gz"}
+              with tarfile.open(out / (name + "-source.tar.gz"), "r:gz") as source:
+                  source.getmembers()
+                  require(source.pax_headers.get("comment") == pin["commit"], "exact Git archive commit absent")
+          if mode == "native-macos-arm64":
+              prefix = str(folder.relative_to(out)) + "/"
+              expected = common | {"build.log", "binary-format.log"} | {
+                  prefix + name for name in ("vmcrate", "vmicro", archive, "BUILD-MANIFEST.json", "SHA256SUMS")
+              }
+          else:
+              expected = common | {"linker.txt"} | {
+                  member for name in pair for member in ("bin/" + name, name + "-build.log", name + "-elf.txt")
+              }
+          require({str(p.relative_to(out)) for p in members} == expected, "proof payload inventory differs")
+          (out / "SHA256SUMS").write_text("".join(digest(p) + "  " + str(p.relative_to(out)) + "\n" for p in members))
+          PY
+          (cd "$out" && shasum -a 256 -c --strict SHA256SUMS)
+      - name: Upload qualification-only build evidence
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: veltile-build-proof-${{ matrix.mode }}-16a208b-d59865d5
+          path: ${{ runner.temp }}/qualification-package-proof/
+          if-no-files-found: error
+          retention-days: 14
