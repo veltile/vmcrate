@@ -188,11 +188,45 @@ fn create_control_directory(root: &File, root_pin: Inode) -> Result<FreshControl
         nonce,
     })
 }
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+fn restrict_control_socket_mode(socket: &File) -> Result<()> {
+    // Linux v6.6 UAPI: arm64 includes asm-generic/unistd.h (__NR_fchmodat2
+    // 452). libc's aarch64-musl table currently lacks this constant.
+    #[cfg(target_arch = "aarch64")]
+    const SYS_FCHMODAT2: libc::c_long = 452;
+    #[cfg(target_arch = "x86_64")]
+    const SYS_FCHMODAT2: libc::c_long = libc::SYS_fchmodat2;
+
+    // SAFETY: owner-only normalization of the exact O_PATH descriptor
+    // created by the fresh bind; never chmod by an untrusted pathname.
+    if unsafe {
+        libc::syscall(
+            SYS_FCHMODAT2,
+            socket.as_raw_fd(),
+            c"".as_ptr(),
+            0o600_u32,
+            libc::AT_EMPTY_PATH,
+        )
+    } != 0
+    {
+        return Err(std::io::Error::last_os_error().into());
+    }
+    Ok(())
+}
+
+#[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
+fn restrict_control_socket_mode(_socket: &File) -> Result<()> {
+    bail!("HOLD: route control descriptor chmod ABI not qualified")
+}
+
 impl<'a> FreshControlListener<'a> {
     fn create(
         ticket: &'a HeldRouteProjectTicket<'a>,
         image: &'a PinnedEngineImage,
     ) -> Result<Self> {
+        if !cfg!(any(target_arch = "aarch64", target_arch = "x86_64")) {
+            bail!("HOLD: route control descriptor chmod ABI not qualified");
+        }
         ticket.verify()?;
         image.verify()?;
         if image.expected != ticket.engine_sha256() {
@@ -227,20 +261,7 @@ impl<'a> FreshControlListener<'a> {
         {
             bail!("HOLD: newly bound route control socket unqualified");
         }
-        // SAFETY: owner-only normalization of the exact O_PATH descriptor
-        // created by this fresh bind; never chmod by an untrusted pathname.
-        if unsafe {
-            libc::syscall(
-                libc::SYS_fchmodat2,
-                socket.as_raw_fd(),
-                c"".as_ptr(),
-                0o600_u32,
-                libc::AT_EMPTY_PATH,
-            )
-        } != 0
-        {
-            return Err(std::io::Error::last_os_error().into());
-        }
+        restrict_control_socket_mode(&socket)?;
         directory.sync_all()?;
         let held = Self {
             ticket,
