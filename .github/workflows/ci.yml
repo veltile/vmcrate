@@ -24,7 +24,7 @@ jobs:
 
   fmt:
     name: formatting (rustfmt)
-    runs-on: macos-15
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
       - uses: Swatinem/rust-cache@v2
@@ -43,6 +43,8 @@ jobs:
 
   clippy-strict:
     name: strict lint (clippy, --all-features)
+    needs: clippy
+    if: ${{ always() && !cancelled() }}
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v5

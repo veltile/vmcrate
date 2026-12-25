@@ -120,6 +120,35 @@ produces a binary pair only. Use `scripts/prepare-release-candidate.py --help`
 for target-separated qualification bundles with an independently reviewed
 official image and binary inventory; assembly is not release authorization.
 
+
+### Linux KVM qualification
+
+On a dedicated disposable ARM64 Linux KVM host, independently review an exact
+binary pair from `scripts/rc-build.sh` (`BUILD-MANIFEST.json`), pinned
+Firecracker/jailer/mkfs binaries, and the matching official guest-image ZIP,
+authenticated run metadata and raw job log. Review the SHA-256 of the JSON
+input plan and runner scripts out of band. The manual entrypoint is:
+
+```sh
+python3 -B scripts/check-linux-kvm-e2e.py --help
+```
+
+All root-run scripts, tools, source checkouts and review files must be trusted
+administrator-controlled inputs; do not run from a contributor-writable checkout.
+Verify-only checks exact source/input pins and archive metadata; actual selected
+image member bytes are rehashed at staging.
+Verify-only is the default; `--run-one` explicitly authorizes one logical
+machine and two boots in an existing short private ext-family directory.
+A fresh nonce and reviewed approval directory are required. The runner consumes
+the plan exactly once, retaining an exclusive marker in that directory before
+first growth. Do not remove the marker or relocate the approval.
+Exit 77 means NOT_RUN (including
+unsupported x86_64 and missing KVM), not a pass. On HOLD, retain the dedicated
+host and evidence directory; do not force-stop, delete or retry. Use
+`--verify-evidence` to replay saved typed evidence without booting a VM.
+KVM availability alone does not prove bare-metal execution. No automatic
+hosted-runner VM launch or privilege change is included.
+
 ## License
 
 [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE).
