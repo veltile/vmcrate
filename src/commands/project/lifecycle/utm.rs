@@ -312,6 +312,19 @@ mod flow_impl {
         }
     }
 
+    /// The typed refusal of `stop --force` on a UTM machine whose stop
+    /// dispatch would be spent: there is no kill and no default stop
+    /// method, and no guest-flush step to skip — the checked stop is the
+    /// only shutdown this profile has.
+    pub(in crate::commands::project::lifecycle) fn stop_force_refusal(name: &str) -> anyhow::Error {
+        exit::error(
+            Failure::Unsupported,
+            format!(
+                "{name}: a UTM project shutdown never uses force; the checked stop dispatches once and verifies the stopped readback or refuses"
+            ),
+        )
+    }
+
     /// The checked shutdown of one admitted machine. `--force` is refused
     /// by design: the stop dispatches once and is accepted only from the
     /// owned stopped readback; there is no kill and no default method.
@@ -322,12 +335,7 @@ mod flow_impl {
         force: bool,
     ) -> Result<()> {
         if force {
-            return exit::fail(
-                Failure::Unsupported,
-                format!(
-                    "{name}: a UTM project shutdown never uses force; the checked stop dispatches once and verifies the stopped readback or refuses"
-                ),
-            );
+            return Err(stop_force_refusal(name));
         }
         let receipt = bound_receipt(scope, name, run)?;
         let deadline = Instant::now() + STOP_CONFIRM;
@@ -498,6 +506,10 @@ mod flow_impl {
         exit::fail(Failure::Unsupported, format!("{name}: {PLATFORM}"))
     }
 
+    pub(in crate::commands::project::lifecycle) fn stop_force_refusal(name: &str) -> anyhow::Error {
+        exit::error(Failure::Unsupported, format!("{name}: {PLATFORM}"))
+    }
+
     pub(in crate::commands::project::lifecycle) fn confirm_stopped(
         _scope: &ProjectScope,
         name: &str,
@@ -517,7 +529,7 @@ mod flow_impl {
 
 pub(super) use flow_impl::{
     apply_one, confirm_stopped, destroy_one, fence_label, observe_run, plan_arm,
-    registered_package_identity, stop_one,
+    registered_package_identity, stop_force_refusal, stop_one,
 };
 
 #[cfg(test)]
