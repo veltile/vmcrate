@@ -58,7 +58,7 @@ fn utm_stop_fixture(phase: Phase) -> (crate::testutil::TempDir, ProjectScope, Pr
     (fixture, scope, state)
 }
 
-fn registry(scope: &ProjectScope) -> std::path::PathBuf {
+fn registry(scope: &ProjectScope) -> PathBuf {
     scope.ctx.state.dir.join("project.json")
 }
 
