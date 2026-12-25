@@ -11,6 +11,7 @@ use crate::application::project::Freshness;
 use crate::application::project::MachineKey;
 use crate::application::project::MachineReport;
 use crate::application::project::ProjectScopeKey;
+use crate::application::project::ProviderRuntimePhase;
 use crate::application::project::RecordedPhase;
 use crate::application::project::RunKey;
 use crate::application::project::RuntimeObservation;
@@ -88,6 +89,7 @@ const fn recorded_phase(phase: Phase) -> RecordedPhase {
         Phase::ResumePending => RecordedPhase::ResumePending,
         Phase::Starting => RecordedPhase::Starting,
         Phase::Ready => RecordedPhase::Ready,
+        Phase::ProviderStarted => RecordedPhase::ProviderStarted,
         Phase::Stopping => RecordedPhase::Stopping,
         Phase::Stopped => RecordedPhase::Stopped,
         Phase::Destroying => RecordedPhase::Destroying,
@@ -127,6 +129,10 @@ fn observation_facts(
     match observation {
         Ok(Some(observed)) if run.is_utm() => utm_status_facts(&observed.state),
         Ok(Some(observed)) => runtime_facts(key, run, &observed),
+        Ok(None) if run.is_utm() => unverified_runtime(
+            "utm_observation_unconfirmed",
+            "UTM provider observation is missing",
+        ),
         Ok(None)
             if matches!(
                 run.phase,
@@ -185,31 +191,41 @@ fn unverified_runtime(code: &'static str, message: &str) -> ObservationFacts {
 }
 
 fn utm_status_facts(state: &str) -> ObservationFacts {
-    let (code, message) = match state {
+    let (phase, code, message) = match state {
         "utm_provider_started" => (
+            Some(ProviderRuntimePhase::Started),
             "utm_provider_started",
             "UTM reports started; guest readiness and command channel are unverified",
         ),
         "utm_provider_stopped" => (
+            Some(ProviderRuntimePhase::Stopped),
             "utm_provider_stopped",
-            "UTM reports stopped; no Veltile shutdown receipt is available",
+            "UTM reports stopped; no Veltile guest shutdown receipt is available",
         ),
         "utm_provider_transition" => (
+            Some(ProviderRuntimePhase::Transition),
             "utm_provider_transition",
             "UTM reports a transition; guest readiness is unverified",
         ),
         _ => (
+            None,
             "utm_observation_unconfirmed",
             "UTM provider observation is invalid",
         ),
     };
-    ObservationFacts::unverified(
+    let mut facts = ObservationFacts::unverified(
         "utm_no_authenticated_guest_binding",
         Diagnostic {
             code,
             message: message.into(),
         },
-    )
+    );
+    if let Some(phase) = phase {
+        facts
+            .conditions
+            .insert(0, Condition::ProviderRuntime(phase));
+    }
+    facts
 }
 
 #[cfg(test)]
@@ -255,6 +271,54 @@ mod tests {
             scope: ProjectScopeKey("/synthetic".into()),
             machine: "worker".into(),
         }
+    }
+
+    #[test]
+    fn utm_provider_state_is_separate_from_guest_readiness_and_binding() {
+        use super::ProviderRuntimePhase;
+        let mut registered = run(Phase::ProviderStarted);
+        registered.desired.backend = "utm".to_owned();
+        for (state, expected) in [
+            ("utm_provider_started", Some(ProviderRuntimePhase::Started)),
+            ("utm_provider_stopped", Some(ProviderRuntimePhase::Stopped)),
+            (
+                "utm_provider_transition",
+                Some(ProviderRuntimePhase::Transition),
+            ),
+            ("unknown", None),
+        ] {
+            let report = project_machine_report(
+                machine_key(),
+                &registered,
+                Ok(Some(RuntimeObservation {
+                    state: state.into(),
+                    attempt_id: Some(registered.attempt_id.clone()),
+                })),
+                SystemTime::UNIX_EPOCH,
+                "synthetic",
+            );
+            let binding = Binding::Unknown("utm_no_authenticated_guest_binding".into());
+            let mut conditions = vec![Condition::Binding(binding.clone())];
+            if let Some(phase) = expected {
+                conditions.insert(0, Condition::ProviderRuntime(phase));
+            }
+            assert_eq!(report.conditions, conditions);
+            assert_eq!(report.binding, binding);
+        }
+        registered.phase = Phase::Stopped;
+        let absent = project_machine_report(
+            machine_key(),
+            &registered,
+            Ok(None),
+            SystemTime::UNIX_EPOCH,
+            "synthetic",
+        );
+        assert_eq!(
+            absent.conditions,
+            [Condition::Binding(Binding::Unknown(
+                "utm_observation_unconfirmed".into()
+            ))]
+        );
     }
 
     #[test]

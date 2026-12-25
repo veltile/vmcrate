@@ -207,6 +207,46 @@ fn native_project_binds_runtime_previews_destroy_and_enforces_exec() {
         spec["attempt_id"].as_str().unwrap()
     )));
     assert!(exec_call.contains(" --"));
+    let binary_result = env.run(
+        &[
+            "project",
+            "exec",
+            "-f",
+            manifest.to_str().unwrap(),
+            "builder",
+            "-o",
+            "json",
+            "--",
+            "/usr/bin/true",
+        ],
+        &[
+            vars[0],
+            ("FAKE_MICRO_EXEC_EXIT", "200"),
+            ("FAKE_MICRO_EXEC_STDOUT_HEX", "ff000a"),
+            ("FAKE_MICRO_EXEC_STDERR_HEX", "80"),
+        ],
+    );
+    assert_eq!(
+        binary_result.status.code(),
+        Some(200),
+        "{}",
+        out_str(&binary_result)
+    );
+    let result: serde_json::Value = serde_json::from_slice(&binary_result.stdout).unwrap();
+    assert_eq!(result["schema"], "veltile.dev/exec/v2");
+    assert_eq!(
+        result["exit"],
+        serde_json::json!({"code": 200, "signal": null})
+    );
+    assert_eq!(
+        result["stdout"],
+        serde_json::json!({"encoding": "base64", "data": "/wAK"})
+    );
+    assert_eq!(
+        result["stderr"],
+        serde_json::json!({"encoding": "base64", "data": "gA=="})
+    );
+
     let before_legacy = env.micro_calls_log();
     let legacy = env.run(
         &[
@@ -358,19 +398,36 @@ fn native_project_binds_runtime_previews_destroy_and_enforces_exec() {
         "stop --name builder --generation {generation} --attempt {attempt} --owner {owner} --flush-guest"
     )));
     let receipt: serde_json::Value = serde_json::from_slice(
-        &fs::read(project_state.join("micro/receipts/builder.json")).unwrap(),
+        &fs::read(project_state.join(format!("micro/receipts/builder/{attempt}.json"))).unwrap(),
     )
     .unwrap();
     assert_eq!(receipt["generation"], generation);
     assert_eq!(receipt["flush"], "confirmed");
+    assert_eq!(receipt["attempt_id"], attempt);
+    let disk_id = receipt["disk_id"].as_str().unwrap();
+    assert_eq!(disk_id.len(), 32);
+    assert!(receipt["vz_retirement_proof"]["flush_witness_sha256"].is_string());
     assert!(out_str(&invoke("destroy", &[])).contains("would delete"));
-    assert_success(
-        &invoke("destroy", &["--confirm"]),
-        "explicit deletion only after stop",
-    );
-    assert!(
-        env.micro_calls_log()
-            .contains(&format!("purge --name builder --generation {generation} --attempt {attempt} --owner {owner} --disk-id fake-disk-builder"))
-    );
+    // A completed engine transaction without its exact typed reply cannot
+    // retire the app record. The following exact replay may finish it.
+    for mode in ["empty", "wrong"] {
+        let output = env.run(
+            &[
+                "project",
+                "destroy",
+                "-f",
+                manifest.to_str().unwrap(),
+                "--confirm",
+            ],
+            &[vars[0], ("FAKE_MICRO_PURGE_REPLY", mode)],
+        );
+        assert_fail(&output, "unverified completion cannot retire app record");
+        let registry: serde_json::Value =
+            serde_json::from_slice(&fs::read(project_state.join("project.json")).unwrap()).unwrap();
+        assert_eq!(registry["machines"]["builder"]["phase"], "destroying");
+        assert_eq!(registry["machines"]["builder"]["disk_id"], disk_id);
+    }
+    assert_success(&invoke("destroy", &["--confirm"]), "exact typed replay");
+    assert!(env.micro_calls_log().contains(&format!("purge --name builder --generation {generation} --attempt {attempt} --owner {owner} --disk-id {disk_id} --flush-guest")));
     assert!(out_str(&invoke("status", &[])).contains("no machines applied"));
 }

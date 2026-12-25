@@ -79,6 +79,12 @@ pub enum ProjectAction {
         #[arg(long)]
         confirm: bool,
     },
+    /// Initialize the opt-in account compute ledger under an administrator's Installing policy.
+    AdmissionInit {
+        /// Confirm this fresh installation. An existing ledger is never replaced.
+        #[arg(long)]
+        confirm: bool,
+    },
     /// Start the project's admitted machines in dependency order; no implicit replacement.
     Apply {
         /// Path to the project manifest.
@@ -96,7 +102,8 @@ pub enum ProjectAction {
     },
     /// Run argv inside an admitted guest (no shell interpolation). By default
     /// the guest command's exit status is passed through; a management
-    /// failure exits 200 with the failure on stderr.
+    /// failure exits 200 with the failure on stderr. Use -o json to distinguish
+    /// a guest exit of 200 from a management failure.
     Exec {
         /// Path to the project manifest.
         #[arg(short, long, default_value = "veltile.yaml")]
@@ -106,7 +113,7 @@ pub enum ProjectAction {
         /// Guest command time limit in seconds.
         #[arg(long, default_value_t = 30, value_parser = clap::value_parser!(u64).range(1..=300))]
         timeout: u64,
-        /// `json`: guest streams and status in one `veltile.dev/exec/v1` document; the exit status is still the guest command's own status.
+        /// `json`: guest streams and status in one `veltile.dev/exec/v2` document; the exit status is still the guest command's own status.
         #[arg(short = 'o', long, value_enum)]
         output: Option<ProjectOutput>,
         /// Literal command arguments after --.
@@ -133,7 +140,7 @@ pub enum ProjectAction {
         #[arg(long, default_value_t = 3, value_parser = clap::value_parser!(u64).range(1..=60))]
         refresh: u64,
     },
-    /// Show a bounded tail of one machine's boot log.
+    /// Show a bounded provider log tail and report unavailable guest log sources.
     Logs {
         /// Path to the project manifest.
         #[arg(short, long, default_value = "veltile.yaml")]

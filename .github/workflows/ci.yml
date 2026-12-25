@@ -15,9 +15,16 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  qualification-fixtures:
+    name: offline release qualification contract
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - run: python3 -I -B scripts/test-verify-release-qualification.py
+
   fmt:
     name: formatting (rustfmt)
-    runs-on: macos-15
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
       - uses: Swatinem/rust-cache@v2
@@ -28,11 +35,18 @@ jobs:
 
   clippy:
     name: lint (clippy, --all-features)
-    runs-on: macos-15
+    needs: clippy-strict
+    if: ${{ always() && !cancelled() }}
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
       - uses: Swatinem/rust-cache@v2
       - run: ./scripts/check.sh --lint
+      - name: Require native macOS lint success
+        if: ${{ always() && !cancelled() }}
+        env:
+          NATIVE_MAC_RESULT: ${{ needs.clippy-strict.result }}
+        run: test "$NATIVE_MAC_RESULT" = success
 
   clippy-strict:
     name: strict lint (clippy, --all-features)
@@ -40,9 +54,13 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - uses: Swatinem/rust-cache@v2
+      - name: Native macOS baseline lint
+        run: ./scripts/check.sh --lint
       # The strict profile is promoted into the workspace lint tables; this
       # lane keeps enforcing the config-dependent remainder under clippy.toml.
-      - run: ./scripts/check.sh --lint-audit
+      - name: Native macOS strict lint
+        if: ${{ always() && !cancelled() }}
+        run: ./scripts/check.sh --lint-audit
 
   clippy-linux:
     name: lint (clippy, ${{ matrix.target }})
@@ -72,6 +90,10 @@ jobs:
         run: |
           set -o pipefail
           ./scripts/check.sh --test 2>&1 | tee test-log.txt
+      # The SBOM covers the complete locked graph, not just macOS packages.
+      # A host build or warm Rust cache need not include every target crate.
+      - name: Fetch complete locked dependency graph for offline SBOM
+        run: cargo fetch --locked
       - name: SBOM generator tests
         run: python3 -I scripts/test-sbom.py
       - name: Offline Linux ARM64 UTM lab builder regression tests

@@ -98,6 +98,7 @@ pub(crate) enum RecordedPhase {
     ResumePending,
     Starting,
     Ready,
+    ProviderStarted,
     Stopping,
     Stopped,
     Destroying,
@@ -111,11 +112,22 @@ pub(crate) enum RuntimePhase {
     Stopped,
 }
 
+/// Provider-only runtime observation, with no authenticated guest claim.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+#[allow(clippy::redundant_pub_crate)]
+pub(crate) enum ProviderRuntimePhase {
+    Started,
+    Stopped,
+    Transition,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 #[allow(clippy::redundant_pub_crate)]
 pub(crate) enum Condition {
     Runtime(RuntimePhase),
+    ProviderRuntime(ProviderRuntimePhase),
     AgentReady,
     Binding(Binding),
 }

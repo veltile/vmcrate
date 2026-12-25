@@ -142,7 +142,7 @@ fn image_digest_refusal_names_the_machine_the_bundle_and_both_digests() {
     );
 }
 
-/// The documented socket-path rule (`docs/e2e.md`, `docs/support-matrix.md`):
+/// The socket-path length rule:
 /// the control socket is
 /// `<VMCRATE_STATE_DIR>/p/<owner, 25 chars>/micro/<machine>/rpc.sock` and an
 /// `AF_UNIX` path is capped at 104 bytes, so

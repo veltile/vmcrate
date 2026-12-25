@@ -18,6 +18,8 @@ use std::{fs, io::Read};
 // The strict-lint ping-pong pair: clippy's `redundant_pub_crate` rejects this
 // `pub(crate)` (the parent chain is not exported) while the `pub` it suggests
 // trips rustc's `unreachable_pub`; the item is allowed, one per site.
+#[cfg(any(target_os = "macos", all(unix, test)))]
+mod checked_stop_command;
 #[allow(clippy::redundant_pub_crate)]
 pub(crate) mod hyperv;
 #[allow(clippy::redundant_pub_crate)]
@@ -46,7 +48,7 @@ pub enum BackendKind {
     /// `MicroVM` runtime via the pinned external `vmicro` binary (ADR-0001
     /// external-pinned-binary house pattern; M1.3). The adapter
     /// (`micro.rs`) shells out per operation over the documented CLI /
-    /// exit-code contract (`docs/micro/contract.md`). vmicro itself is
+    /// exit-code contract. vmicro itself is
     /// cross-platform, so every host is structurally allowed and
     /// availability is decided by the adapter's binary-level `require`
     /// probe. Control-channel transport only: no guest IP, Linux guests.
@@ -97,7 +99,7 @@ impl BackendKind {
         match value {
             "openvmm" | "microvm" | "micro-vm" | "microsandbox" => Some(format!(
                 "backend '{value}' was removed; the microVM runtime moved to the vmicro \
-                 project (see docs/plan/micro-runner-backlog.md)"
+                 project (see https://github.com/veltile/vmicro)"
             )),
             _ => None,
         }
@@ -564,7 +566,7 @@ mod tests {
                 "{err}"
             );
             assert!(err.contains("vmicro project"), "{err}");
-            assert!(err.contains("micro-runner-backlog.md"), "{err}");
+            assert!(err.contains("https://github.com/veltile/vmicro"), "{err}");
         }
         // live and reserved spellings stay outside the removal mapping
         // (removed `vetu` is simply unknown, not part of the R0.4c removal set)

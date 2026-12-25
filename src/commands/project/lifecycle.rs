@@ -11,6 +11,8 @@ mod utm;
 use observation::project_machine_report;
 use observation::utm_manifest_rows;
 
+use crate::application::admission::authority::{AccountAuthority, PlannedStart};
+use crate::application::project::Binding;
 use crate::{
     api::{self, BackendKind},
     application::exec::{ExecResult, GuestExit},
@@ -70,6 +72,7 @@ enum Phase {
     ResumePending,
     Starting,
     Ready,
+    ProviderStarted,
     Stopping,
     Stopped,
     Destroying,
@@ -433,21 +436,7 @@ impl ProjectScope {
         use crate::application::project::{Diagnostic, RuntimeObservation};
         if run.is_utm() {
             budget.require_remaining()?;
-            let observe = || -> Result<&'static str> {
-                let receipt = run
-                    .utm_import
-                    .as_ref()
-                    .context("UTM has no verified managed import receipt")?;
-                receipt.check_binding(
-                    &self.owner,
-                    &key.machine,
-                    &run.generation,
-                    &run.attempt_id,
-                    run.operation.as_deref(),
-                )?;
-                receipt.observe(budget.remaining())
-            };
-            return observe()
+            return utm::observe_run_until(self, &key.machine, run, budget.deadline)
                 .map(|state| {
                     Some(RuntimeObservation {
                         state: state.to_owned(),
@@ -520,6 +509,23 @@ fn event_time_ms() -> Option<u64> {
         .and_then(|duration| u64::try_from(duration.as_millis()).ok())
 }
 
+/// Firecracker's immutable per-generation retirement record has a bounded
+/// filename. Refuse an oversized name before any app metadata is staged.
+fn validate_profile_machine_name(name: &str, profile: Profile) -> Result<()> {
+    if profile == Profile::FirecrackerMicro && name.len() > 40 {
+        bail!("{name}: Firecracker machine names are limited to 40 characters");
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn firecracker_name_limit_is_applied_before_provider_effects() {
+    assert!(validate_profile_machine_name(&"a".repeat(40), Profile::FirecrackerMicro).is_ok());
+    assert!(validate_profile_machine_name(&"a".repeat(41), Profile::FirecrackerMicro).is_err());
+    assert!(validate_profile_machine_name(&"a".repeat(41), Profile::VzMicro).is_ok());
+}
+
 /// Read-only admission of one machine: resolve its release profile, check the
 /// policy against what that profile can enforce, and resolve the image. No
 /// provider is contacted; the image is only read (micro) or parsed (tart).
@@ -532,6 +538,7 @@ fn decide_machine(root: &Path, spec: MachineSpec) -> Result<(String, DesiredMach
         spec.driver.as_deref(),
         spec.target.as_ref(),
     )?;
+    validate_profile_machine_name(&spec.name, profile)?;
     if spec.profile.is_some() || spec.ttl.is_some() || spec.disk_gb.is_some() {
         bail!(
             "{}: profile, ttl and disk_gb are not enforced by this release",
@@ -774,6 +781,9 @@ fn verify_runtimes(scope: &ProjectScope, desired: &BTreeMap<String, DesiredMachi
     {
         // The host is already a claimed profile (checked in `decide_machine`);
         // the pinned vmicro binary must advertise the project contract.
+        // Linux capability admission resolves, externally pins and checks the
+        // candidate before executing it. Other hosts keep the existing probe.
+        #[cfg(not(target_os = "linux"))]
         crate::backends::Backend::require(&crate::backends::micro::MICRO, &scope.ctx.cfg)
             .kind_with(Failure::Unsupported, || "vmicro runtime".to_owned())?;
         crate::backends::micro::require_project_capabilities(&scope.ctx.cfg)
@@ -941,6 +951,18 @@ fn plan(
                     format!("{name}: apply could not observe the recorded machine")
                 })?;
                 match (run.phase, observed.as_deref()) {
+                    #[cfg(target_os = "linux")]
+                    (Phase::Stopped, Some("stopped")) => {
+                        api::verify_linux_stopped(
+                            &scope.ctx.cfg,
+                            &linux_stop_key(scope, name, run)?,
+                        )?;
+                        Action::Start
+                    }
+                    #[cfg(target_os = "linux")]
+                    (Phase::Stopped, None) => {
+                        bail!("'{name}': retained Linux terminal is missing; refusing resume")
+                    }
                     (Phase::Stopping, None) => {
                         bail!("'{name}' has no matching stop receipt; refusing resume")
                     }
@@ -951,16 +973,14 @@ fn plan(
                         // refuses the same way; name the state and the way
                         // out instead of a receipt that cannot exist.
                         bail!(
-                            "'{name}': reconciliation_required: the runtime has no record of the interrupted start, so project stop cannot confirm it; see docs/recovery.md, \"Unrecorded start\""
+                            "'{name}': reconciliation_required: the runtime has no record of the interrupted start, so project stop cannot confirm it; see https://github.com/veltile/vmcrate#unrecorded-start"
                         );
                     }
-                    (
-                        Phase::Prepared
-                        | Phase::CreatePending
-                        | Phase::ResumePending
-                        | Phase::Stopped,
-                        None,
-                    ) => Action::Start,
+                    #[cfg(not(target_os = "linux"))]
+                    (Phase::Stopped, None) => Action::Start,
+                    (Phase::Prepared | Phase::CreatePending | Phase::ResumePending, None) => {
+                        Action::Start
+                    }
                     (Phase::Ready, Some("running")) if run.desired.exec != spec.exec => {
                         Action::UpdatePolicy
                     }
@@ -1311,13 +1331,16 @@ fn apply(scope: &ProjectScope) -> Result<i32> {
     // and the refusal must not create any project state.
     utm::refuse_unregistered_apply(scope, &desired)?;
     preflight_purge_markers(scope, &desired)?;
+    // Account authority spans every project for this account and is always
+    // acquired before the project operation lock on both Apply routes.
+    let authority = AccountAuthority::discover()?;
     verify_runtimes(scope, &desired)?;
     verify_images(&desired)?;
     let _guard = scope.lock()?;
     let mut current = scope.read()?;
     let order = order_of(&snapshot.document)?;
     let actions = plan(scope, &current, &desired, &order)?;
-    apply_actions(scope, &mut current, &desired, actions)
+    apply_actions(scope, &mut current, &desired, actions, authority)
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -1509,6 +1532,7 @@ pub(in crate::commands) fn project_apply_confirm(
                 "stale apply confirmation: project scope changed".to_owned(),
             ));
         }
+        let authority = AccountAuthority::discover()?;
         let _guard = scope.lock()?;
         let snapshot = manifest_snapshot(&scope)?;
         let (mut current, registry_fingerprint) = apply_registry(&scope)?;
@@ -1535,7 +1559,10 @@ pub(in crate::commands) fn project_apply_confirm(
             &mut current,
             &desired,
             actions,
-            Some(&approval.tart_proofs),
+            ApplyAuthority {
+                tart_proofs: Some(&approval.tart_proofs),
+                account: authority,
+            },
             |progress| {
                 if let ApplyProgress::Machine { name, label, .. } = progress {
                     rows.push(ProjectApplyRow {
@@ -1548,6 +1575,77 @@ pub(in crate::commands) fn project_apply_confirm(
         )
     })();
     ProjectApplyOutcome { rows, result }
+}
+
+#[cfg(test)]
+mod enrolled_apply_tests {
+    use super::*;
+
+    fn machine(backend: &str) -> DesiredMachine {
+        DesiredMachine {
+            image: "fixture".into(),
+            digest: "fixture".into(),
+            cpu: 3,
+            memory: 512,
+            exec: false,
+            network: false,
+            backend: backend.into(),
+        }
+    }
+
+    #[test]
+    fn account_apply_batch_captures_resources_and_exact_qualified_create_ids() {
+        let desired = [
+            ("alpha".into(), machine("micro")),
+            ("beta".into(), machine("micro")),
+        ]
+        .into_iter()
+        .collect();
+        let actions = [
+            ("alpha".into(), Action::Create),
+            ("beta".into(), Action::Create),
+        ];
+        let planned = planned_account_creates(&desired, &actions, true).unwrap();
+        assert_eq!(planned[0].name, "alpha");
+        assert_eq!((planned[0].cpu, planned[0].memory_mib), (3, 512));
+        assert_eq!(planned[0].generation.len(), 32);
+        assert_eq!(planned[0].attempt.len(), 32);
+        assert_ne!(planned[0].attempt, planned[1].attempt);
+    }
+
+    #[test]
+    fn account_apply_rejects_whole_mixed_batch_and_unqualified_restart() {
+        let desired = [
+            ("alpha".into(), machine("micro")),
+            ("beta".into(), machine("utm")),
+        ]
+        .into_iter()
+        .collect();
+        let mixed = [
+            ("alpha".into(), Action::Create),
+            ("beta".into(), Action::Create),
+        ];
+        assert_eq!(
+            exit::exit_code(&planned_account_creates(&desired, &mixed, true).unwrap_err()),
+            Failure::Denied.code()
+        );
+        assert!(planned_account_creates(&desired, &mixed[..1], false).is_err());
+        assert!(
+            planned_account_creates(&desired, &[("alpha".into(), Action::Start)], true,).is_err()
+        );
+        assert!(
+            planned_account_creates(
+                &desired,
+                &[
+                    ("alpha".into(), Action::Keep),
+                    ("beta".into(), Action::Recover)
+                ],
+                false,
+            )
+            .unwrap()
+            .is_empty()
+        );
+    }
 }
 
 #[cfg(test)]
@@ -1799,11 +1897,8 @@ mod fenced_apply_tests {
         let outcome = project_apply_confirm(&ctx, &preview);
         assert_eq!(outcome.rows, [] as [ProjectApplyRow; 0]);
         assert!(
-            outcome
-                .result
-                .unwrap_err()
-                .to_string()
-                .contains("Tart run proof does not match")
+            format!("{:#}", outcome.result.unwrap_err())
+                .contains("Tart record is bound to another attempt")
         );
         assert_eq!(fs::read(registry).unwrap(), before);
     }
@@ -1842,13 +1937,17 @@ fn apply_actions(
     current: &mut ProjectState,
     desired: &BTreeMap<String, DesiredMachine>,
     actions: Vec<(String, Action)>,
+    account: Option<AccountAuthority>,
 ) -> Result<i32> {
     apply_actions_report(
         scope,
         current,
         desired,
         actions,
-        None,
+        ApplyAuthority {
+            tart_proofs: None,
+            account,
+        },
         |progress| match progress {
             ApplyProgress::Machine {
                 name,
@@ -1868,6 +1967,124 @@ fn apply_actions(
     )
 }
 
+struct ApplyAuthority<'a> {
+    tart_proofs: Option<&'a TartApplyProofs>,
+    account: Option<AccountAuthority>,
+}
+
+#[derive(Clone, Copy)]
+struct ApplyAction<'a> {
+    name: &'a str,
+    action: Action,
+    spec: &'a DesiredMachine,
+}
+
+type StartPermit<'a> = Option<(&'a AccountAuthority, &'a PlannedStart)>;
+
+impl ApplyAuthority<'_> {
+    fn reserve_batch(
+        &mut self,
+        owner: &str,
+        desired: &BTreeMap<String, DesiredMachine>,
+        actions: &[(String, Action)],
+    ) -> Result<BTreeMap<String, PlannedStart>> {
+        let Some(account) = &mut self.account else {
+            return Ok(BTreeMap::new());
+        };
+        let batch = planned_account_creates(
+            desired,
+            actions,
+            cfg!(all(target_os = "macos", target_arch = "aarch64")),
+        )?;
+        account.reserve(owner, &batch)?;
+        Ok(batch
+            .into_iter()
+            .map(|start| (start.name.clone(), start))
+            .collect())
+    }
+
+    fn apply_admitted(
+        &mut self,
+        scope: &ProjectScope,
+        current: &mut ProjectState,
+        planned: ApplyAction<'_>,
+        start: Option<&PlannedStart>,
+    ) -> Result<&'static str> {
+        if let Some(proof) = self.tart_proofs.and_then(|proofs| proofs.get(planned.name)) {
+            let run = current
+                .machines
+                .get(planned.name)
+                .context("Tart Apply run disappeared")?;
+            if tart::apply_proof(scope, planned.name, run)? != *proof {
+                return Err(invalid(format!(
+                    "{}: stale Tart Apply proof; preview again",
+                    planned.name
+                )));
+            }
+            if planned.action == Action::Keep {
+                return Ok("unchanged");
+            }
+        }
+        let label = apply_one(scope, current, planned, self.account.as_ref().zip(start))?;
+        if let Some((account, start)) = self.account.as_mut().zip(start) {
+            confirm_reserved_start(account, scope, current, start)?;
+        }
+        Ok(label)
+    }
+}
+
+fn confirm_reserved_start(
+    account: &mut AccountAuthority,
+    scope: &ProjectScope,
+    current: &ProjectState,
+    start: &PlannedStart,
+) -> Result<()> {
+    let ready = current.machines.get(&start.name).is_some_and(|run| {
+        run.phase == Phase::Ready
+            && run.generation == start.generation
+            && run.attempt_id == start.attempt
+            && run.disk_id.is_some()
+    });
+    if !ready {
+        return exit::fail(Failure::Uncertain, "reserved startup is still unconfirmed");
+    }
+    account.commit(&scope.owner, start)
+}
+
+/// Issue this whole batch's IDs before the first mutation. Restarts are
+/// blocked until the previous runtime has an independently checked receipt
+/// granting quota credit. An observed running attempt can still be recovered
+/// without allocating anything.
+fn planned_account_creates(
+    desired: &BTreeMap<String, DesiredMachine>,
+    actions: &[(String, Action)],
+    macos_vz: bool,
+) -> Result<Vec<PlannedStart>> {
+    actions
+        .iter()
+        .filter_map(|(name, action)| match action {
+            Action::Create | Action::Start => Some((name, *action)),
+            _ => None,
+        })
+        .map(|(name, action)| {
+            let spec = desired.get(name).context("missing account Apply machine")?;
+            if action != Action::Create || spec.backend != "micro" || !macos_vz {
+                return exit::fail(
+                    Failure::Denied,
+                    format!("{name}: enrolled account can only allocate a fresh macOS microVM; restart or this backend has no verified quota transition"),
+                );
+            }
+            Ok(PlannedStart {
+                name: name.clone(),
+                generation: generation()?,
+                attempt: attempt_id()?,
+                cpu: spec.cpu,
+                memory_mib: spec.memory,
+            })
+        })
+        .collect()
+}
+
 // Structural debt (r11-s4c inventory): nested dispatch/teardown block; extraction deferred to a dedicated brief / the signature mirrors the pinned CLI/provider call shape; reshaping deferred to a dedicated brief.
 #[allow(clippy::excessive_nesting)]
 #[allow(clippy::too_many_arguments)]
@@ -1876,9 +2093,10 @@ fn apply_actions_report(
     current: &mut ProjectState,
     desired: &BTreeMap<String, DesiredMachine>,
     actions: Vec<(String, Action)>,
-    tart_proofs: Option<&TartApplyProofs>,
+    mut authority: ApplyAuthority<'_>,
     mut report: impl FnMut(ApplyProgress<'_>) -> Result<()>,
 ) -> Result<i32> {
+    let starts = authority.reserve_batch(&scope.owner, desired, &actions)?;
     let total = actions.len();
     let mut completed = 0usize;
     for (index, (name, action)) in actions.into_iter().enumerate() {
@@ -1892,23 +2110,16 @@ fn apply_actions_report(
                 "{name}: plan snapshot is inconsistent: the start order names a machine this snapshot does not define"
             ))
         })?;
-        let result = (|| {
-            if let Some(proof) = tart_proofs.and_then(|proofs| proofs.get(&name)) {
-                let run = current
-                    .machines
-                    .get(&name)
-                    .context("Tart Apply run disappeared")?;
-                if tart::apply_proof(scope, &name, run)? != *proof {
-                    return Err(invalid(format!(
-                        "{name}: stale Tart Apply proof; preview again"
-                    )));
-                }
-                if action == Action::Keep {
-                    return Ok("unchanged");
-                }
-            }
-            apply_one(scope, current, &name, action, spec)
-        })();
+        let result = authority.apply_admitted(
+            scope,
+            current,
+            ApplyAction {
+                name: &name,
+                action,
+                spec,
+            },
+            starts.get(&name),
+        );
         match result {
             Ok(label) => {
                 report(ApplyProgress::Machine {
@@ -1943,16 +2154,16 @@ fn apply_actions_report(
 fn apply_one(
     scope: &ProjectScope,
     current: &mut ProjectState,
-    name: &str,
-    action: Action,
-    spec: &DesiredMachine,
+    planned: ApplyAction<'_>,
+    permit: StartPermit<'_>,
 ) -> Result<&'static str> {
+    let ApplyAction { name, action, spec } = planned;
     if spec.backend == "utm" {
         utm::apply_one(scope, current, name, action, spec)
     } else if tart::is_tart_backend(spec) {
         apply_tart_one(scope, current, name, action, spec)
     } else {
-        apply_micro_one(scope, current, name, action, spec)
+        apply_micro_one(scope, current, planned, permit)
     }
 }
 
@@ -2046,10 +2257,10 @@ fn apply_tart_one(
 fn apply_micro_one(
     scope: &ProjectScope,
     current: &mut ProjectState,
-    name: &str,
-    action: Action,
-    spec: &DesiredMachine,
+    planned: ApplyAction<'_>,
+    permit: StartPermit<'_>,
 ) -> Result<&'static str> {
+    let ApplyAction { name, action, spec } = planned;
     let name = name.to_owned();
     if matches!(action, Action::Keep | Action::UpdatePolicy) {
         let run_snapshot = &current.machines[&name];
@@ -2138,28 +2349,7 @@ fn apply_micro_one(
         return Ok(action.label());
     }
     if action == Action::Create {
-        // Never turn a fresh create into adoption if the slot changed after
-        // planning. Only the CLI's explicitly reconciled Start path may
-        // continue its own already-prepared create.
-        if !api::project_slot_vacant(&scope.ctx.cfg, &name)? {
-            return Err(invalid(format!(
-                "{name}: create slot changed after admission; refusing adoption"
-            )));
-        }
-        current.machines.insert(
-            name.clone(),
-            MachineRun {
-                desired: spec.clone(),
-                generation: generation()?,
-                attempt_id: attempt_id()?,
-                disk_id: None,
-                operation: Some("create".into()),
-                phase: Phase::CreatePending,
-                utm_import: None,
-                launch_events: crate::metrics::LaunchEvents::default(),
-            },
-        );
-        scope.save(current)?;
+        stage_fresh_project_run(scope, current, planned, permit)?;
     }
     let prior_phase = current.machines[&name].phase;
     let create_intent = prior_phase == Phase::CreatePending
@@ -2225,6 +2415,12 @@ fn apply_micro_one(
     }
     api::set_project_spawn_intent(cfg, &name, if resuming { "resume" } else { "create" })?;
     api::set_project_attempt(cfg, &name, &current.machines[&name].attempt_id)?;
+    #[cfg(target_os = "linux")]
+    if create_intent {
+        // The staged workspace identity is the exact allocated Create
+        // attempt. The engine must not infer one from a missing field.
+        api::set_expected_disk_id(cfg, &name, &current.machines[&name].attempt_id)?;
+    }
     if resuming {
         api::set_expected_disk_id(
             cfg,
@@ -2246,10 +2442,11 @@ fn apply_micro_one(
     args.push(name.clone());
     machine_mut(current, &name)?.phase = Phase::Starting;
     scope.save(current)?;
-    // The spawn is the first effect. Everything from the spawn call on runs
+    // This is the first VM start effect. Everything from the spawn call on runs
     // with the machine possibly starting: an unconfirmed outcome there is
     // Uncertain (6) — the provider may have started something — never an
     // Invalid refusal of an effect that already happened.
+    authorize_account_dispatch(scope, permit)?;
     let confirm_start = (|| -> Result<()> {
         api::run_detached(cfg, &args, &scope.ctx.state.log_file(&name))
             .kind_with(Failure::Uncertain, || {
@@ -2278,6 +2475,8 @@ fn apply_micro_one(
             Instant::now,
             std::thread::sleep,
         )?;
+        #[cfg(target_os = "linux")]
+        let expected_created_disk = current.machines[&name].attempt_id.clone();
         complete_start_after_agent(
             machine_mut(current, &name)?,
             || {
@@ -2291,7 +2490,12 @@ fn apply_micro_one(
                     .join("micro")
                     .join(&name)
                     .join("disk.json");
-                read_created_disk_id(&disk_path, &name).map(Some)
+                let disk_id = read_created_disk_id(&disk_path, &name)?;
+                #[cfg(target_os = "linux")]
+                if disk_id != expected_created_disk {
+                    bail!("{name}: created Linux disk is not bound to this exact attempt");
+                }
+                Ok(Some(disk_id))
             },
             event_time_ms,
         )?;
@@ -2300,6 +2504,48 @@ fn apply_micro_one(
     })();
     confirm_start.map_err(|error| exit::error(Failure::Uncertain, format!("{error:#}")))?;
     Ok("running")
+}
+
+fn authorize_account_dispatch(scope: &ProjectScope, permit: StartPermit<'_>) -> Result<()> {
+    permit.map_or(Ok(()), |(account, start)| {
+        account.check_dispatch(&scope.owner, start)
+    })
+}
+
+fn stage_fresh_project_run(
+    scope: &ProjectScope,
+    current: &mut ProjectState,
+    planned: ApplyAction<'_>,
+    permit: StartPermit<'_>,
+) -> Result<()> {
+    let ApplyAction { name, spec, .. } = planned;
+    authorize_account_dispatch(scope, permit)?;
+    // Never turn a fresh create into adoption if the slot changed after
+    // planning. Only the CLI's explicitly reconciled Start path may
+    // continue its own already-prepared create.
+    if !api::project_slot_vacant(&scope.ctx.cfg, name)? {
+        return Err(invalid(format!(
+            "{name}: create slot changed after admission; refusing adoption"
+        )));
+    }
+    let (generation, attempt_id) = match permit {
+        Some((_, start)) => (start.generation.clone(), start.attempt.clone()),
+        None => (generation()?, attempt_id()?),
+    };
+    current.machines.insert(
+        name.to_owned(),
+        MachineRun {
+            desired: spec.clone(),
+            generation,
+            attempt_id,
+            disk_id: None,
+            operation: Some("create".into()),
+            phase: Phase::CreatePending,
+            utm_import: None,
+            launch_events: crate::metrics::LaunchEvents::default(),
+        },
+    );
+    scope.save(current)
 }
 
 /// Whole-project confirmation created only by the lifecycle adapter.
@@ -2351,12 +2597,23 @@ pub(in crate::commands) fn project_stop_preview(
     parent: &Ctx,
     manifest: &Path,
 ) -> Result<ProjectStopPreview> {
+    project_stop_preview_with_utm(parent, manifest, utm::observe_run)
+}
+
+/// The production preview always supplies the owned UTM provider readback.
+/// Keeping that dependency internal also permits a no-provider regression
+/// to exercise the exact ticket construction without a live UTM registry.
+fn project_stop_preview_with_utm(
+    parent: &Ctx,
+    manifest: &Path,
+    observe_utm: impl Fn(&ProjectScope, &str, &MachineRun) -> Result<Option<String>>,
+) -> Result<ProjectStopPreview> {
     let scope = ProjectScope::open(parent, manifest)?;
     let key = ProjectScopeKey(scope.manifest.clone());
     let manifest_fingerprint = manifest_fingerprint(&scope)?;
     let current = scope.read()?;
     let registry_fingerprint = registry_fingerprint(&current)?;
-    let targets = stop_targets(&scope, &current, true)?;
+    let targets = stop_targets_with_utm(&scope, &current, true, observe_utm)?;
     if !targets.iter().any(|target| target.stop_runtime) {
         return Err(invalid("no verified live machine to stop".to_owned()));
     }
@@ -2392,12 +2649,24 @@ fn confirm_stop(parent: &Ctx, proof: &StopProof, output: &mut StopOutput) -> Res
     }
     let _guard = scope.lock()?;
     let mut current = scope.read()?;
-    verify_stop_snapshot(&scope, &current, proof)?;
-    let targets = stop_targets(&scope, &current, true)?;
-    if targets != proof.targets || manifest_fingerprint(&scope)? != proof.manifest_fingerprint {
+    let targets = confirm_stop_targets_with_utm(&scope, &current, proof, utm::observe_run)?;
+    stop_admitted(&scope, &mut current, targets, false, output)
+}
+
+/// Revalidate the exact ticket before any Stop dispatch. Production always
+/// supplies the native owned readback, and the caller retains the lock.
+fn confirm_stop_targets_with_utm(
+    scope: &ProjectScope,
+    current: &ProjectState,
+    proof: &StopProof,
+    observe_utm: impl Fn(&ProjectScope, &str, &MachineRun) -> Result<Option<String>>,
+) -> Result<Vec<StopTarget>> {
+    verify_stop_snapshot(scope, current, proof)?;
+    let targets = stop_targets_with_utm(scope, current, true, observe_utm)?;
+    if targets != proof.targets || manifest_fingerprint(scope)? != proof.manifest_fingerprint {
         return Err(stale_stop_preview());
     }
-    stop_admitted(&scope, &mut current, targets, false, output)
+    Ok(targets)
 }
 
 fn verify_stop_snapshot(
@@ -2445,17 +2714,42 @@ fn stop(scope: &ProjectScope, force: bool) -> Result<i32> {
     reject_utm_manifest_mutation(scope, &scope.read()?)?;
     let _guard = scope.lock()?;
     let mut current = scope.read()?;
+    #[cfg(target_os = "linux")]
+    if force
+        && current
+            .machines
+            .values()
+            .any(|run| run.desired.backend == "micro")
+    {
+        bail!("managed Linux Stop cannot skip guest flush and shutdown");
+    }
     let targets = stop_targets(scope, &current, false)?;
+    if force
+        && targets
+            .iter()
+            .any(|target| target.stop_runtime && tart::is_tart(&current.machines[&target.name]))
+    {
+        return Err(exit::error(Failure::Unsupported, tart::FORCE_UNSUPPORTED));
+    }
     stop_admitted(scope, &mut current, targets, force, &mut StopOutput::Cli)
 }
 
-// Structural debt (r11-s4c inventory): nested dispatch/teardown block; extraction deferred to a dedicated brief / long orchestration function; a behavior-preserving split needs its own reviewed brief.
-#[allow(clippy::excessive_nesting)]
-#[allow(clippy::too_many_lines)]
 fn stop_targets(
     scope: &ProjectScope,
     current: &ProjectState,
     verified_only: bool,
+) -> Result<Vec<StopTarget>> {
+    stop_targets_with_utm(scope, current, verified_only, utm::observe_run)
+}
+
+/// The confirmation path always calls `stop_targets` again under the lock.
+#[allow(clippy::excessive_nesting)]
+#[allow(clippy::too_many_lines)]
+fn stop_targets_with_utm(
+    scope: &ProjectScope,
+    current: &ProjectState,
+    verified_only: bool,
+    observe_utm: impl Fn(&ProjectScope, &str, &MachineRun) -> Result<Option<String>>,
 ) -> Result<Vec<StopTarget>> {
     reject_utm_manifest_mutation(scope, current)?;
     // Every machine is admitted before the first effect: one that cannot be
@@ -2465,7 +2759,7 @@ fn stop_targets(
         let (observed, tart_identity) = if !verified_only {
             (scope.observe_run(name, run)?, None)
         } else if run.is_utm() {
-            (utm::observe_run(scope, name, run)?, None)
+            (observe_utm(scope, name, run)?, None)
         } else if tart::is_tart(run) {
             let (observed, identity) = tart::observe_stop_target(scope, name, run)?;
             (observed.map(str::to_owned), identity)
@@ -2515,6 +2809,15 @@ fn stop_targets(
             }
         } else {
             match (run.phase, observed.as_deref()) {
+                #[cfg(target_os = "linux")]
+                (Phase::Stopped, Some("stopped")) => {
+                    api::verify_linux_stopped(&scope.ctx.cfg, &linux_stop_key(scope, name, run)?)?;
+                    false
+                }
+                #[cfg(target_os = "linux")]
+                (Phase::Stopped, None) => {
+                    bail!("{name}: retained Linux terminal is missing; preserving stopped record")
+                }
                 (Phase::Starting, None)
                     if run.disk_id.as_deref().is_some_and(|id| !id.is_empty()) =>
                 {
@@ -2527,13 +2830,15 @@ fn stop_targets(
                 (Phase::Starting, None) => {
                     let attempt = &run.attempt_id;
                     bail!(
-                        "{name}: the runtime has no record of start attempt {attempt}; no stop receipt can prove it ended, so stop cannot confirm it. Nothing was changed. See docs/recovery.md, \"Unrecorded start\"."
+                        "{name}: the runtime has no record of start attempt {attempt}; no stop receipt can prove it ended, so stop cannot confirm it. Nothing was changed. See https://github.com/veltile/vmcrate#unrecorded-start."
                     )
                 }
                 // No runtime record and no live phase can require a stop:
                 // a stopped/prepared record and a stopped-phase record both
                 // need no provider stop to be spent.
-                (Phase::Prepared | Phase::CreatePending | Phase::Stopped, None) => false,
+                #[cfg(not(target_os = "linux"))]
+                (Phase::Stopped, None) => false,
+                (Phase::Prepared | Phase::CreatePending, None) => false,
                 // A stopping phase and a runtime-recorded live state both
                 // mean a stop is provably still required.
                 (
@@ -2548,18 +2853,16 @@ fn stop_targets(
                 }
             }
         };
+        #[cfg(target_os = "linux")]
+        if stop_runtime && run.desired.backend == "micro" {
+            api::admit_linux_stop(&scope.ctx.cfg, &linux_stop_key(scope, name, run)?)?;
+        }
         if verified_only
-            && !matches!(
-                (run.phase, observed.as_deref(), stop_runtime),
-                (
-                    Phase::Ready,
-                    Some("running" | "agent_unreachable" | "utm_provider_started"),
-                    true,
-                ) | (
-                    Phase::Stopped,
-                    Some("stopped" | "unlisted" | "utm_provider_stopped") | None,
-                    false,
-                )
+            && !stop_preview_target_admitted(
+                run.is_utm(),
+                run.phase,
+                observed.as_deref(),
+                stop_runtime,
             )
         {
             return Err(invalid(format!(
@@ -2574,6 +2877,30 @@ fn stop_targets(
         });
     }
     Ok(targets)
+}
+
+/// Only stable, previously admitted outcomes may enter a dashboard Stop
+/// ticket. UTM intentionally has no guest-ready binding: its owned provider
+/// readback is a distinct proof, not an alias for another backend's Ready.
+fn stop_preview_target_admitted(
+    is_utm: bool,
+    phase: Phase,
+    observed: Option<&str>,
+    stop_runtime: bool,
+) -> bool {
+    if is_utm {
+        matches!(
+            (phase, observed, stop_runtime),
+            (Phase::ProviderStarted, Some("utm_provider_started"), true)
+                | (Phase::Stopped, Some("utm_provider_stopped"), false)
+        )
+    } else {
+        matches!(
+            (phase, observed, stop_runtime),
+            (Phase::Ready, Some("running" | "agent_unreachable"), true)
+                | (Phase::Stopped, Some("stopped" | "unlisted") | None, false)
+        )
+    }
 }
 
 fn stop_admitted(
@@ -2625,23 +2952,25 @@ fn stop_one(
     force: bool,
     tart_identity: Option<tart_backend::ProcessIdentity>,
 ) -> Result<()> {
+    if current.machines[name].is_utm() {
+        return utm::stop_one(scope, current, name, stop_runtime, force);
+    }
     if stop_runtime {
-        // A UTM `--force` refusal is a policy refusal before any effect:
-        // refuse before the `Stopping` phase is recorded so a refused
-        // command leaves the record exactly as it was.
-        if current.machines[name].is_utm() && force {
-            return Err(utm::stop_force_refusal(name));
-        }
         if current.machines[name].phase != Phase::Stopping {
             machine_mut(current, name)?.phase = Phase::Stopping;
             scope.save(current)?;
         }
         let run = &current.machines[name];
-        if run.is_utm() {
-            utm::stop_one(scope, name, run, force)?;
-        } else if tart::is_tart(run) {
+        if tart::is_tart(run) {
             tart::stop(scope, name, run, force, tart_identity)?;
         } else {
+            #[cfg(target_os = "linux")]
+            let outcome = classify_provider_result(api::stop_linux_project_run(
+                &scope.ctx.cfg,
+                &linux_stop_key(scope, name, run)?,
+                force,
+            ));
+            #[cfg(not(target_os = "linux"))]
             let outcome = classify_provider_result(api::stop_project_run(
                 &scope.ctx.cfg,
                 name,
@@ -2657,6 +2986,11 @@ fn stop_one(
                 ),
             )
             .kind_with(Failure::Uncertain, String::new)?;
+            #[cfg(target_os = "linux")]
+            if run.disk_id.is_none() {
+                let disk = linux_stop_key(scope, name, run)?.disk;
+                machine_mut(current, name)?.disk_id = Some(disk);
+            }
         }
     }
     machine_mut(current, name)?.phase = Phase::Stopped;
@@ -2674,6 +3008,41 @@ fn tart_destroy_unsupported(name: &str) -> anyhow::Error {
     )
 }
 
+#[cfg(target_os = "macos")]
+fn exact_destroy_recovery(scope: &ProjectScope, name: &str, run: &MachineRun) -> Result<bool> {
+    // A never-Ready start can have its disk ID only in disk.json. This
+    // candidate gains authority only through the exact typed Stop proof.
+    let resolved;
+    let disk = if let Some(disk) = run.disk_id.as_deref() {
+        disk
+    } else {
+        resolved = read_created_disk_id(
+            &scope
+                .ctx
+                .state
+                .dir
+                .join("micro")
+                .join(name)
+                .join("disk.json"),
+            name,
+        )
+        .context("VZ purge requires exact recorded disk identity")?;
+        &resolved
+    };
+    let recovery = api::project_purge_recovery(
+        &scope.ctx.cfg,
+        name,
+        &scope.owner,
+        &run.generation,
+        &run.attempt_id,
+        disk,
+    )?;
+    if recovery && run.disk_id.is_none() {
+        bail!("VZ partial purge requires a previously persisted disk identity");
+    }
+    Ok(recovery)
+}
+
 fn confirmed_stopped(scope: &ProjectScope, name: &str, run: &MachineRun) -> Result<bool> {
     if run.is_utm() {
         return utm::confirm_stopped(scope, name, run);
@@ -2681,7 +3050,149 @@ fn confirmed_stopped(scope: &ProjectScope, name: &str, run: &MachineRun) -> Resu
     if tart::is_tart(run) {
         return Err(tart_destroy_unsupported(name));
     }
+    #[cfg(target_os = "macos")]
+    if matches!(run.phase, Phase::Stopped | Phase::Destroying) {
+        let recovery = exact_destroy_recovery(scope, name, run)?;
+        if recovery && run.phase == Phase::Destroying {
+            return Ok(true);
+        }
+        if recovery {
+            bail!("VZ purge history conflicts with the Stopped project phase");
+        }
+    }
     Ok(scope.observe(name, run)?.is_none())
+}
+
+#[cfg(target_os = "linux")]
+fn linux_stop_key(
+    scope: &ProjectScope,
+    name: &str,
+    run: &MachineRun,
+) -> Result<api::LinuxRetirementKey> {
+    // Create's workspace ID is its exact attempt. A first launch interrupted
+    // after commitment but before app readiness can still have a bound Stop.
+    let disk = run
+        .disk_id
+        .clone()
+        .or_else(|| (run.operation.as_deref() == Some("create")).then(|| run.attempt_id.clone()))
+        .context("managed Linux Stop requires prior disk identity")?;
+    Ok(api::LinuxRetirementKey {
+        name: name.to_owned(),
+        owner: scope.owner.clone(),
+        generation: run.generation.clone(),
+        attempt: run.attempt_id.clone(),
+        disk,
+        image_digest: run.desired.digest.clone(),
+    })
+}
+
+#[cfg(target_os = "linux")]
+fn linux_retirement_key(
+    scope: &ProjectScope,
+    name: &str,
+    run: &MachineRun,
+) -> Result<api::LinuxRetirementKey> {
+    if !matches!(run.phase, Phase::Stopped | Phase::Destroying) {
+        return Err(invalid(format!(
+            "{name}: a confirmed stopped attempt is required for retirement"
+        )));
+    }
+    Ok(api::LinuxRetirementKey {
+        name: name.to_owned(),
+        owner: scope.owner.clone(),
+        generation: run.generation.clone(),
+        attempt: run.attempt_id.clone(),
+        disk: run
+            .disk_id
+            .clone()
+            .context("Linux retirement requires recorded disk identity")?,
+        image_digest: run.desired.digest.clone(),
+    })
+}
+
+#[cfg(target_os = "linux")]
+fn linux_retirement_preview(
+    scope: &ProjectScope,
+    name: &str,
+    run: &MachineRun,
+) -> Result<api::LinuxRetirementSnapshot> {
+    let key = linux_retirement_key(scope, name, run)?;
+    api::preview_linux_retirement(&scope.ctx.cfg, &key, run.phase == Phase::Destroying)
+        .kind_with(Failure::Unsupported, || {
+            format!("{name}: Linux typed retirement is on HOLD")
+        })
+}
+
+#[cfg(target_os = "linux")]
+fn require_linux_retirement_path(scope: &ProjectScope, current: &ProjectState) -> Result<()> {
+    if let Some((name, _)) = current.machines.iter().find(|(_, run)| tart::is_tart(run)) {
+        return Err(tart_destroy_unsupported(name));
+    }
+    for (name, run) in &current.machines {
+        if run.desired.backend == "micro" {
+            linux_retirement_preview(scope, name, run)?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn destroy_linux(
+    scope: &ProjectScope,
+    current: &mut ProjectState,
+    name: &str,
+    expected: Option<&DestroyRevision>,
+) -> Result<()> {
+    let run = &current.machines[name];
+    let key = linux_retirement_key(scope, name, run)?;
+    let proof = linux_retirement_preview(scope, name, run)?;
+    if let Some(expected) = expected {
+        match expected {
+            DestroyRevision::Linux {
+                run: seen,
+                proof: expected_proof,
+            } if *seen == serde_json::to_vec(run)? && *expected_proof == proof => {}
+            _ => return Err(invalid("Linux retirement preview is stale".into())),
+        }
+    }
+    finish_linux_retirement(scope, current, name, &key, &proof)
+}
+
+#[cfg(target_os = "linux")]
+fn finish_linux_retirement(
+    scope: &ProjectScope,
+    current: &mut ProjectState,
+    name: &str,
+    key: &api::LinuxRetirementKey,
+    proof: &api::LinuxRetirementSnapshot,
+) -> Result<()> {
+    if current.machines[name].phase != Phase::Destroying {
+        machine_mut(current, name)?.phase = Phase::Destroying;
+        scope.save(current)?;
+    }
+    api::purge_linux_retirement(&scope.ctx.cfg, key, proof)
+        .kind_with(Failure::Uncertain, || {
+            format!("{name}: exact Purge or app archive unconfirmed; state retained")
+        })?;
+    current.machines.remove(name);
+    scope.save(current)
+}
+
+fn destroy_cli_admission(scope: &ProjectScope, current: &ProjectState) -> Result<()> {
+    for (name, run) in &current.machines {
+        #[cfg(target_os = "linux")]
+        if run.desired.backend == "micro" {
+            continue;
+        }
+        let confirmed = confirmed_stopped(scope, name, run)?;
+        if !matches!(run.phase, Phase::Stopped | Phase::Destroying) || !confirmed {
+            return Err(invalid(format!(
+                "{name}: stop and confirm the project is stopped before destroy"
+            )));
+        }
+        require_disk_ownership(scope, name, run, "disk ownership proof")?;
+    }
+    Ok(())
 }
 
 fn destroy(scope: &ProjectScope, confirmed: bool) -> Result<i32> {
@@ -2696,21 +3207,17 @@ fn destroy(scope: &ProjectScope, confirmed: bool) -> Result<i32> {
     let before = scope.read()?;
     reject_utm_manifest_mutation(scope, &before)?;
     reject_tart(&before)?;
+    #[cfg(target_os = "linux")]
+    require_linux_retirement_path(scope, &before)?;
     let _guard = scope.lock()?;
     let mut current = scope.read()?;
     reject_tart(&current)?;
+    #[cfg(target_os = "linux")]
+    require_linux_retirement_path(scope, &current)?;
     // The whole set is admitted before the first effect. The runtime
     // admission runs before the phase refusal, so a record bound to another
     // owner is reported as such, whatever the phase says.
-    for (name, run) in &current.machines {
-        let confirmed = confirmed_stopped(scope, name, run)?;
-        if !matches!(run.phase, Phase::Stopped | Phase::Destroying) || !confirmed {
-            return Err(invalid(format!(
-                "{name}: stop and confirm the project is stopped before destroy"
-            )));
-        }
-        require_disk_ownership(scope, name, run, "disk ownership proof")?;
-    }
+    destroy_cli_admission(scope, &current)?;
     let total = current.machines.len();
     let mut destroyed = 0usize;
     let names: Vec<String> = current.machines.keys().cloned().collect();
@@ -2775,6 +3282,11 @@ struct DestroyProof {
 /// package before the ticket may confirm.
 #[derive(Debug, PartialEq, Eq)]
 enum DestroyRevision {
+    #[cfg(target_os = "linux")]
+    Linux {
+        run: Vec<u8>,
+        proof: api::LinuxRetirementSnapshot,
+    },
     Micro {
         run: Vec<u8>,
         disk_id: String,
@@ -2868,6 +3380,14 @@ fn destroy_file(
 }
 
 fn destroy_revision(scope: &ProjectScope, name: &str, run: &MachineRun) -> Result<DestroyRevision> {
+    #[cfg(target_os = "linux")]
+    if run.desired.backend == "micro" {
+        return Ok(DestroyRevision::Linux {
+            run: serde_json::to_vec(run)?,
+            proof: linux_retirement_preview(scope, name, run)?,
+        });
+    }
+
     if tart::is_tart(run) {
         return Err(tart_destroy_unsupported(name));
     }
@@ -2877,6 +3397,14 @@ fn destroy_revision(scope: &ProjectScope, name: &str, run: &MachineRun) -> Resul
             package: utm::registered_package_identity(scope, name, run)?,
         });
     }
+    destroy_micro_revision(scope, name, run)
+}
+
+fn destroy_micro_revision(
+    scope: &ProjectScope,
+    name: &str,
+    run: &MachineRun,
+) -> Result<DestroyRevision> {
     if !matches!(run.desired.backend.as_str(), "micro") {
         return Err(invalid(format!(
             "{name}: dashboard destroy has no exact disk proof for this backend"
@@ -2919,7 +3447,11 @@ fn destroy_revision(scope: &ProjectScope, name: &str, run: &MachineRun) -> Resul
         run: serde_json::to_vec(run)?,
         disk_id: disk_id.to_owned(),
         disk_record,
-        instance_record: destroy_file(&instance.join("instance.conf"), true, false)?,
+        instance_record: destroy_file(
+            &crate::backends::micro::app_instance_path(&scope.ctx.cfg, name),
+            true,
+            false,
+        )?,
         // Firecracker deliberately hard-links this generation's authoritative
         // workspace into its jail. Bind the link count as well as dev/inode;
         // only the provider's existing bound purge can remove its jail files.
@@ -2949,10 +3481,29 @@ fn destroy_proof(scope: &ProjectScope, current: &ProjectState) -> Result<Destroy
 }
 
 fn destroy_admission(scope: &ProjectScope, current: &ProjectState) -> Result<()> {
+    destroy_admission_with_utm(scope, current, utm::confirm_stopped)
+}
+
+fn destroy_admission_with_utm(
+    scope: &ProjectScope,
+    current: &ProjectState,
+    confirm_utm: impl Fn(&ProjectScope, &str, &MachineRun) -> Result<bool>,
+) -> Result<()> {
+    #[cfg(target_os = "linux")]
+    require_linux_retirement_path(scope, current)?;
     for (name, run) in &current.machines {
+        #[cfg(target_os = "linux")]
+        if run.desired.backend == "micro" {
+            continue;
+        }
         // For UTM this is the CLI destroy admission's own guard: the bound
         // receipt's owned readback must confirm the exact package stopped.
-        if !confirmed_stopped(scope, name, run)? {
+        let stopped = if run.is_utm() {
+            confirm_utm(scope, name, run)?
+        } else {
+            confirmed_stopped(scope, name, run)?
+        };
+        if !stopped {
             return Err(invalid(format!(
                 "{name}: stop and confirm the project is stopped before destroy"
             )));
@@ -2966,13 +3517,23 @@ pub(in crate::commands) fn project_destroy_preview(
     parent: &Ctx,
     manifest: &Path,
 ) -> Result<ProjectDestroyPreview> {
+    project_destroy_preview_with_utm(parent, manifest, utm::confirm_stopped)
+}
+
+fn project_destroy_preview_with_utm(
+    parent: &Ctx,
+    manifest: &Path,
+    confirm_utm: impl Fn(&ProjectScope, &str, &MachineRun) -> Result<bool>,
+) -> Result<ProjectDestroyPreview> {
     let scope = ProjectScope::open(parent, manifest)?;
     let current = scope.read()?;
     if current.machines.is_empty() {
         return Err(invalid("no managed machines to destroy".into()));
     }
+    #[cfg(target_os = "linux")]
+    require_linux_retirement_path(&scope, &current)?;
     let proof = destroy_proof(&scope, &current)?;
-    destroy_admission(&scope, &current)?;
+    destroy_admission_with_utm(&scope, &current, confirm_utm)?;
     if destroy_proof(&scope, &scope.read()?)? != proof {
         return Err(invalid(
             "destroy preview changed while checking ownership".into(),
@@ -3055,6 +3616,10 @@ fn require_disk_ownership(
     if tart::is_tart(run) || run.is_utm() {
         return Ok(());
     }
+    #[cfg(target_os = "macos")]
+    if run.phase == Phase::Destroying && exact_destroy_recovery(scope, name, run)? {
+        return Ok(());
+    }
     require_valid(
         classify_ownership_result(Some(api::validate_project_disk(
             &scope.ctx.cfg,
@@ -3081,6 +3646,10 @@ fn destroy_one_with_disk(
     name: &str,
     expected: Option<&DestroyRevision>,
 ) -> Result<()> {
+    #[cfg(target_os = "linux")]
+    if current.machines[name].desired.backend == "micro" {
+        return destroy_linux(scope, current, name, expected);
+    }
     let run = &current.machines[name];
     if run.is_utm() {
         // The dashboard ticket pinned and re-proved the exact registered
@@ -3099,6 +3668,10 @@ fn destroy_one_with_disk(
     // reached Ready. Resolve it BEFORE the phase changes: refusing a
     // Destroying machine here would leave it stuck between stop and destroy.
     let disk_id = match expected {
+        #[cfg(target_os = "linux")]
+        Some(DestroyRevision::Linux { .. }) => {
+            return Err(invalid("wrong platform retirement ticket".into()));
+        }
         Some(revision @ DestroyRevision::Micro { disk_id, .. }) => {
             if destroy_revision(scope, name, run)? != *revision {
                 return Err(invalid(
@@ -3137,39 +3710,44 @@ fn destroy_one_with_disk(
             }
         }
     };
-    if current.machines[name].phase != Phase::Destroying {
-        machine_mut(current, name)?.phase = Phase::Destroying;
+    let disk_id = disk_id.context("missing recorded disk identity")?;
+    // The phase and resolved disk are one durable write, before any effect.
+    if current.machines[name].phase != Phase::Destroying || current.machines[name].disk_id.is_none()
+    {
+        let run = machine_mut(current, name)?;
+        run.phase = Phase::Destroying;
+        run.disk_id = Some(disk_id.clone());
         scope.save(current)?;
     }
     let run = &current.machines[name];
     let attempt = run.attempt_id.clone();
     let generation = run.generation.clone();
-    let disk_id = disk_id.context("missing recorded disk identity")?;
-    // Record a resolved identity before the purge: a crash mid-destroy
-    // leaves the binding the retry needs.
-    if current.machines[name].disk_id.is_none() {
-        machine_mut(current, name)?.disk_id = Some(disk_id.clone());
-        scope.save(current)?;
-    }
-    let purge = api::purge_project_run(
+    let completion = api::purge_project_run(
         &scope.ctx.cfg,
         name,
         &scope.owner,
         &generation,
         &attempt,
         &disk_id,
-    );
-    match classify_provider_result(purge) {
-        ProofVerdict::Valid => {}
-        // The runtime answered and refused: its failure, typed as such.
-        ProofVerdict::Unknown(reason) => {
-            return Err(exit::error(
-                Failure::Provider,
-                format!("{name}: purge refused: {reason}"),
-            ));
-        }
-        verdict => require_valid(verdict, &format!("{name}: purge refused"))?,
-    }
+    )
+    .map_err(|error| {
+        exit::error(
+            Failure::Provider,
+            format!("{name}: purge refused: {error:#}"),
+        )
+    })?;
+    #[cfg(target_os = "macos")]
+    completion.recheck().map_err(|error| {
+        exit::error(
+            Failure::Provider,
+            format!("{name}: purge proof changed: {error:#}"),
+        )
+    })?;
+    // The exact VZ lifecycle lock stays held through the registry write.
+    #[cfg(target_os = "macos")]
+    let _completion = completion;
+    #[cfg(not(target_os = "macos"))]
+    let _ = completion;
     current.machines.remove(name);
     scope.save(current)
 }
@@ -3239,24 +3817,29 @@ fn status_facts(
     observed: &crate::application::project::MachineReport,
     run: Option<&MachineRun>,
 ) -> format::StatusFacts {
-    use crate::application::project::{Binding, Condition, RecordedPhase, RuntimePhase};
+    use crate::application::project::{
+        Binding, Condition, ProviderRuntimePhase, RecordedPhase, RuntimePhase,
+    };
     let phase = match observed.phase {
         RecordedPhase::Prepared => "prepared",
         RecordedPhase::CreatePending => "create_pending",
         RecordedPhase::ResumePending => "resume_pending",
         RecordedPhase::Starting => "starting",
         RecordedPhase::Ready => "ready",
+        RecordedPhase::ProviderStarted => "provider_started",
         RecordedPhase::Stopping => "stopping",
         RecordedPhase::Stopped => "stopped",
         RecordedPhase::Destroying => "destroying",
     };
     let has = |condition: &Condition| observed.conditions.contains(condition);
     let diagnostic = |code: &str| observed.diagnostics.iter().any(|d| d.code == code);
-    let runtime = if diagnostic("utm_provider_started") {
+    let runtime = if has(&Condition::ProviderRuntime(ProviderRuntimePhase::Started)) {
         "utm_provider_started"
-    } else if diagnostic("utm_provider_stopped") {
+    } else if has(&Condition::ProviderRuntime(ProviderRuntimePhase::Stopped)) {
         "utm_provider_stopped"
-    } else if diagnostic("utm_provider_transition") {
+    } else if has(&Condition::ProviderRuntime(
+        ProviderRuntimePhase::Transition,
+    )) {
         "utm_provider_transition"
     } else if has(&Condition::Runtime(RuntimePhase::Running)) {
         "running"
@@ -3356,7 +3939,6 @@ fn exec_admitted(
     scope: &ProjectScope,
     machine: &str,
     timeout: Duration,
-    capture: bool,
     command: Vec<String>,
     expected: Option<&crate::application::project::RunKey>,
 ) -> Result<ExecResult> {
@@ -3462,7 +4044,6 @@ fn exec_admitted(
         command,
         &scope.owner,
         &run.attempt_id,
-        capture,
     )
 }
 
@@ -3479,25 +4060,18 @@ fn exec_command(
 ) -> Result<i32> {
     check_name(machine)?;
     let json = matches!(output, Some(ProjectOutput::Json));
-    let result = exec_admitted(
-        scope,
-        machine,
-        Duration::from_secs(timeout),
-        json,
-        command,
-        None,
-    )?;
+    let result = exec_admitted(scope, machine, Duration::from_secs(timeout), command, None)?;
     let code = result.exit.pass_through();
     if json {
         emit_json(&serde_json::json!({
-            "schema": "veltile.dev/exec/v1",
+            "schema": "veltile.dev/exec/v2",
             "machine_id": machine,
             "exit": match result.exit {
                 GuestExit::Code(code) => serde_json::json!({"code": code, "signal": null}),
                 GuestExit::Signal(signal) => serde_json::json!({"code": null, "signal": signal}),
             },
-            "stdout": String::from_utf8_lossy(&result.stdout),
-            "stderr": String::from_utf8_lossy(&result.stderr),
+            "stdout": exec_stream_json(&result.stdout),
+            "stderr": exec_stream_json(&result.stderr),
         }))?;
         return Ok(code);
     }
@@ -3508,6 +4082,36 @@ fn exec_command(
             "cannot write guest stderr".to_owned()
         })?;
     Ok(code)
+}
+
+fn exec_stream_json(bytes: &[u8]) -> serde_json::Value {
+    std::str::from_utf8(bytes).map_or_else(
+        |_| serde_json::json!({"encoding": "base64", "data": encode_exec_bytes(bytes)}),
+        |text| serde_json::json!({"encoding": "utf-8", "data": text}),
+    )
+}
+
+fn encode_exec_bytes(bytes: &[u8]) -> String {
+    const DIGITS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut result = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let a = chunk[0];
+        let b = chunk.get(1).copied().unwrap_or_default();
+        let c = chunk.get(2).copied().unwrap_or_default();
+        result.push(char::from(DIGITS[usize::from(a >> 2)]));
+        result.push(char::from(DIGITS[usize::from((a & 3) << 4 | b >> 4)]));
+        result.push(if chunk.len() > 1 {
+            char::from(DIGITS[usize::from((b & 15) << 2 | c >> 6)])
+        } else {
+            '='
+        });
+        result.push(if chunk.len() > 2 {
+            char::from(DIGITS[usize::from(c & 63)])
+        } else {
+            '='
+        });
+    }
+    result
 }
 
 pub(in crate::commands) fn tui_exec(
@@ -3521,7 +4125,6 @@ pub(in crate::commands) fn tui_exec(
         &scope,
         &expected.machine.machine,
         Duration::from_secs(15),
-        true,
         command,
         Some(expected),
     )
@@ -3601,6 +4204,7 @@ fn stats(scope: &ProjectScope, machine: &str, output: Option<ProjectOutput>) -> 
 
 pub(in crate::commands) struct ProjectLogs {
     pub provider: Option<String>,
+    pub agent: api::AgentLogs,
 }
 
 const PROJECT_LOGS_BUDGET: Duration = Duration::from_secs(4);
@@ -3622,7 +4226,7 @@ fn logs_deadline(budget: LogsBudget) -> Result<()> {
 pub(in crate::commands) fn tui_project_logs(
     parent: &Ctx,
     machine: &LogsMachineKey,
-    expected: Option<(&str, &str)>,
+    binding: &Binding,
     budget: LogsBudget,
 ) -> Result<ProjectLogs> {
     logs_deadline(budget)?;
@@ -3633,7 +4237,7 @@ pub(in crate::commands) fn tui_project_logs(
             "project scope changed before reading logs",
         );
     }
-    read_project_logs(&scope, &machine.machine, expected, budget)
+    read_project_logs(&scope, &machine.machine, Some(binding), budget)
 }
 
 // Structural debt (r11-s4c inventory): long orchestration function; a behavior-preserving split needs its own reviewed brief.
@@ -3641,7 +4245,7 @@ pub(in crate::commands) fn tui_project_logs(
 fn read_project_logs(
     scope: &ProjectScope,
     machine: &str,
-    expected: Option<(&str, &str)>,
+    binding: Option<&Binding>,
     budget: LogsBudget,
 ) -> Result<ProjectLogs> {
     logs_deadline(budget)?;
@@ -3652,9 +4256,12 @@ fn read_project_logs(
             "{machine}: machine is not admitted in this project"
         ))
     })?;
-    if expected.is_some_and(|(generation, attempt)| {
-        run.generation != generation || run.attempt_id != attempt
-    }) {
+    if let Some(Binding::Verified(expected)) = binding
+        && (expected.machine.machine != machine
+            || expected.machine.scope.0 != scope.manifest
+            || run.generation != expected.generation
+            || run.attempt_id != expected.attempt)
+    {
         return exit::fail(
             Failure::Uncertain,
             "selected run changed before reading logs",
@@ -3692,6 +4299,8 @@ fn read_project_logs(
         }
     };
     logs_deadline(budget)?;
+    let agent = read_current_agent_logs(scope, machine, run, binding, budget);
+    logs_deadline(budget)?;
     // Do not display a tail under a stale selection after this machine was
     // stopped/recreated or replaced while the file was being read.
     let latest = scope.read()?;
@@ -3707,6 +4316,7 @@ fn read_project_logs(
     }
     logs_deadline(budget)?;
     Ok(ProjectLogs {
+        agent,
         provider: read_ok.then(|| {
             crate::secrets::redact(&log)
                 .chars()
@@ -3714,6 +4324,76 @@ fn read_project_logs(
                 .collect()
         }),
     })
+}
+
+/// Optional live source may not consume the provider-tail and final scope
+/// revalidation budget. TUI uses its existing observed row; CLI probes once.
+fn read_current_agent_logs(
+    scope: &ProjectScope,
+    machine: &str,
+    run: &MachineRun,
+    binding: Option<&Binding>,
+    budget: LogsBudget,
+) -> api::AgentLogs {
+    use api::AgentLogs;
+    if tart::is_tart(run) {
+        return AgentLogs::NoJournal;
+    }
+    if run.phase != Phase::Ready {
+        return AgentLogs::Unverified;
+    }
+    match binding {
+        Some(Binding::Verified(_)) => {}
+        Some(Binding::Unknown(reason)) if reason == "agent_unreachable" => {
+            return AgentLogs::Unreachable;
+        }
+        Some(_) => return AgentLogs::Unverified,
+        None => {
+            let proof_budget = budget
+                .remaining()
+                .saturating_sub(Duration::from_millis(250))
+                .min(Duration::from_secs(1));
+            if proof_budget.is_zero() {
+                return AgentLogs::Unreachable;
+            }
+            match api::observe_project_run_detail_until(
+                &scope.ctx.cfg,
+                machine,
+                &scope.owner,
+                &run.generation,
+                &run.attempt_id,
+                Instant::now() + proof_budget,
+            ) {
+                Ok(Some(observation))
+                    if observation.state == "running"
+                        && observation.attempt_id.as_deref() == Some(run.attempt_id.as_str()) => {}
+                Ok(Some(observation)) if observation.state == "agent_unreachable" => {
+                    return AgentLogs::Unreachable;
+                }
+                Ok(_) => return AgentLogs::Unverified,
+                Err(error)
+                    if error
+                        .downcast_ref::<crate::backends::BackendQueryTimeout>()
+                        .is_some() =>
+                {
+                    return AgentLogs::Unreachable;
+                }
+                Err(_) => return AgentLogs::Uncertain,
+            }
+        }
+    }
+    let remaining = budget
+        .remaining()
+        .saturating_sub(Duration::from_millis(250));
+    if remaining.is_zero() {
+        return AgentLogs::Unreachable;
+    }
+    api::vm_project_guest_logs(
+        &scope.ctx.cfg,
+        machine,
+        (&scope.owner, &run.generation, &run.attempt_id),
+        remaining,
+    )
 }
 
 fn logs(scope: &ProjectScope, machine: &str) -> Result<i32> {
@@ -3725,7 +4405,10 @@ fn logs(scope: &ProjectScope, machine: &str) -> Result<i32> {
     }
     out::line("")?;
     out::line("[boot] unavailable")?;
-    out::line("[agent] unavailable")?;
+    out::line(logs.agent.heading())?;
+    if let Some(text) = logs.agent.text() {
+        out::text(text)?;
+    }
     Ok(0)
 }
 
@@ -3755,7 +4438,9 @@ pub(super) fn run(parent: &Ctx, action: ProjectAction) -> Result<i32> {
         ProjectAction::Tui { file, refresh } => {
             return crate::commands::tui::run_project(parent, Path::new(file), Some(*refresh));
         }
-        ProjectAction::Plan { .. } | ProjectAction::Validate { .. } => {
+        ProjectAction::Plan { .. }
+        | ProjectAction::Validate { .. }
+        | ProjectAction::AdmissionInit { .. } => {
             unreachable!("handled before opening the lifecycle scope")
         }
     };
@@ -3778,7 +4463,9 @@ pub(super) fn run(parent: &Ctx, action: ProjectAction) -> Result<i32> {
             machine, output, ..
         } => stats(&scope, &machine, output),
         ProjectAction::Logs { machine, .. } => logs(&scope, &machine),
-        ProjectAction::Tui { .. } | ProjectAction::Validate { .. } => {
+        ProjectAction::Tui { .. }
+        | ProjectAction::Validate { .. }
+        | ProjectAction::AdmissionInit { .. } => {
             unreachable!("routed before opening the project")
         }
     }
@@ -3827,40 +4514,48 @@ pub(in crate::commands) fn project_plan(parent: &Ctx, manifest: &Path) -> Result
 fn static_utm_plan(scope: &ProjectScope, snapshot: ManifestSnapshot) -> Result<ProjectPlan> {
     let document = &snapshot.document;
     if !document.routes.is_empty()
-        || document
-            .machines
-            .iter()
-            .any(|spec| !crate::backends::utm::requested(spec))
+        || document.machines.len() != 1
+        || !crate::backends::utm::requested(&document.machines[0])
+        || !document.machines[0].depends_on.is_empty()
     {
         return exit::fail(
             Failure::Unsupported,
-            "a UTM project cannot be mixed with other backends or routes",
+            "UTM plan admits exactly one UTM machine with no routes or dependencies",
         );
     }
-    let order = order_of(document)?;
-    for spec in &document.machines {
-        crate::backends::utm::check_spec(spec)?;
+    let spec = &document.machines[0];
+    check_name(&spec.name)?;
+    let root = scope.manifest.parent().context("manifest has no parent")?;
+    let desired = utm::decide(root, spec)?;
+    // The same bounded, no-follow registry read used by Prepare. A local
+    // record never substitutes for an independent provider observation.
+    let bytes = crate::state::read_vm_metadata(&scope.ctx.state.dir.join("project.json"))?
+        .map(String::into_bytes)
+        .ok_or_else(|| std::io::Error::from(ErrorKind::NotFound));
+    let current = scope.decode_state(bytes)?;
+    for (name, run) in &current.machines {
+        if name != &spec.name {
+            return Err(removed_machine_spec(name, run));
+        }
     }
-    if !scope.read()?.machines.is_empty() {
-        return exit::fail(
-            Failure::Unsupported,
-            "a UTM project is not a replacement or adoption of existing project machines",
-        );
-    }
+    let (action, needs_runtime) = match current.machines.get(&spec.name) {
+        None => ("prepare-required", false),
+        Some(run) => (
+            utm::static_plan_arm(scope, &spec.name, run, &desired)?,
+            true,
+        ),
+    };
     Ok(ProjectPlan {
         scope: ProjectScopeKey(scope.manifest.clone()),
         fingerprint: snapshot.fingerprint,
         profiles: vec![crate::backends::utm::LABEL],
-        rows: order
-            .into_iter()
-            .map(|machine| ProjectPlanRow {
-                profile: crate::backends::utm::LABEL,
-                machine,
-                action: "prepare-required",
-                runtime_evidence: false,
-            })
-            .collect(),
-        needs_runtime: false,
+        rows: vec![ProjectPlanRow {
+            profile: crate::backends::utm::LABEL,
+            machine: spec.name.clone(),
+            action,
+            runtime_evidence: needs_runtime,
+        }],
+        needs_runtime,
     })
 }
 
@@ -3965,7 +4660,9 @@ fn static_plan(scope: &ProjectScope) -> Result<ProjectPlan> {
             Some(
                 Phase::Prepared | Phase::CreatePending | Phase::ResumePending | Phase::Stopped,
             ) => ("start", true),
-            Some(Phase::Ready | Phase::Starting | Phase::Stopping) => ("verify", true),
+            Some(Phase::Ready | Phase::ProviderStarted | Phase::Starting | Phase::Stopping) => {
+                ("verify", true)
+            }
             Some(Phase::Destroying) => ("finish-destroy", true),
         };
         needs_runtime |= runtime_evidence;
@@ -4398,8 +5095,7 @@ mod readiness_deadline_tests {
 mod scope_owner_tests {
     use super::*;
 
-    /// docs/recovery.md teaches the operator to compute the project's state
-    /// directory with `shasum`: `p` followed by the first 24 hex characters
+    /// Pin the project state-directory formula: `p` followed by the first 24 hex characters
     /// of the SHA-256 over the canonical manifest path, under
     /// `<VMCRATE_STATE_DIR>/p/`. Pin the formula against drift.
     #[test]
@@ -4657,6 +5353,7 @@ mod manifest_snapshot_tests {
             &mut current,
             &desired,
             vec![("ghost".to_owned(), Action::Start)],
+            None,
         )
         .unwrap_err();
         assert_eq!(exit_code(&error), Failure::Invalid.code());

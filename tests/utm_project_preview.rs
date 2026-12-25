@@ -54,7 +54,7 @@ mod mac {
         }
     }
     const PROJECT: &str = "apiVersion: veltile.dev/v1alpha1\nkind: Project\nmachines:\n  - name: demo\n    mode: full\n    driver: utm\n    image: missing.utm\n    imageDigest: sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n";
-    #[allow(clippy::panic)] // fixture helper: an unparseable report is the test failure
+    #[allow(clippy::panic)] // fixture helper: an unparsable report is the test failure
     fn json(output: &std::process::Output) -> Value {
         serde_json::from_slice(&output.stdout).unwrap_or_else(|err| panic!("{err}: {output:?}"))
     }
@@ -190,6 +190,13 @@ mod mac {
         let mut make = fs::DirBuilder::new();
         make.recursive(true).mode(0o700).create(&state).unwrap();
         let metadata = bundle.symlink_metadata().unwrap();
+        let documents = bundle.parent().unwrap().symlink_metadata().unwrap();
+        let identity = |inode: u64| serde_json::json!({"device": documents.dev(), "inode": inode});
+        let member = |inode: u64| {
+            serde_json::json!({"identity": identity(inode), "size": 1,
+            "modified_s": 0, "modified_ns": 0, "changed_s": 0, "changed_ns": 0})
+        };
+
         // The registry spelling resolves exactly as `prepare` resolves it:
         // canonical scope parent plus the manifest's relative spelling.
         let image =
@@ -208,18 +215,117 @@ mod mac {
             "generation": "a".repeat(32), "attempt_id": "b".repeat(32), "disk_id": null,
             "operation": "c".repeat(32), "phase": "stopped",
             "utm_import": {
-                "schema": 1, "owner": owner, "machine": "demo",
+                "schema": 2, "owner": owner, "machine": "demo",
                 "generation": "a".repeat(32), "attempt": "b".repeat(32),
                 "reservation": "c".repeat(32),
                 "uuid": "16E71E6A-33FE-4EFA-A603-882EC3E3D869",
                 "package": image,
                 "package_device": metadata.dev(), "package_inode": metadata.ino(),
                 "config_sha256": "cd".repeat(32),
+                "boot_digest": format!("sha256:{}", "a".repeat(64)),
+                "documents": {"device": documents.dev(), "inode": documents.ino()},
+                "staging": {
+                    "bundle": identity(11), "data": identity(12),
+                    "config": member(13), "kernel": member(14), "initramfs": member(15)
+                },
             },
         }}})
         .to_string();
         fs::write(state.join("project.json"), &content).unwrap();
         (p, parent)
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    fn registered_plan_fixture() -> (Project, PathBuf, PathBuf, Value) {
+        let (p, parent) = registered_project();
+        let manifest = p.0.join("veltile.yaml").canonicalize().unwrap();
+        let owner = format!(
+            "p{:x}",
+            Sha256::digest(manifest.as_os_str().as_encoded_bytes())
+        );
+        let registry = parent.join("p").join(&owner[..25]).join("project.json");
+        let mut record: Value = serde_json::from_slice(&fs::read(&registry).unwrap()).unwrap();
+        let config = fs::read(p.0.join("guest.utm/config.plist")).unwrap();
+        record["machines"]["demo"]["utm_import"]["config_sha256"] =
+            format!("{:x}", Sha256::digest(&config)).into();
+        (p, parent, registry, record)
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    fn invoke_registered_plan(
+        p: &Project,
+        parent: &std::path::Path,
+        registry: &std::path::Path,
+        record: &Value,
+    ) -> std::process::Output {
+        let bundle = p.0.join("guest.utm");
+        let config = fs::read(bundle.join("config.plist")).unwrap();
+        let raw = serde_json::to_vec(record).unwrap();
+        fs::write(registry, &raw).unwrap();
+        let result = Command::new(env!("CARGO_BIN_EXE_vmcrate"))
+            .current_dir(&p.0)
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("HOME", p.0.join("no-home"))
+            .env("VMCRATE_STATE_DIR", parent)
+            .args(["project", "plan", "-o", "json"])
+            .output()
+            .unwrap();
+        assert_eq!(fs::read(registry).unwrap(), raw);
+        assert_eq!(fs::read(bundle.join("config.plist")).unwrap(), config);
+        assert_eq!(fs::read(bundle.join("Data/Image")).unwrap(), b"kernel");
+        assert_eq!(
+            fs::read(bundle.join("Data/outer.cpio")).unwrap(),
+            b"initramfs"
+        );
+        assert!(!registry.parent().unwrap().join("logs").exists());
+        assert!(!p.0.join("no-home").exists());
+        result
+    }
+
+    #[test]
+    #[cfg(target_arch = "aarch64")]
+    fn registered_static_plan_reads_one_exact_receipt_without_provider_or_writes() {
+        let (p, parent, registry, mut record) = registered_plan_fixture();
+        let invoke = |record: &Value| invoke_registered_plan(&p, &parent, &registry, record);
+        for (phase, progress, action) in [
+            ("stopped", "idle", "start"),
+            ("stopped", "stop_confirmed", "start"),
+            ("starting", "start_may_have_dispatched", "verify"),
+            ("provider_started", "start_confirmed", "verify"),
+            ("stopping", "stop_prepared", "verify"),
+            ("destroying", "delete_prepared", "finish-destroy"),
+        ] {
+            record["machines"]["demo"]["phase"] = phase.into();
+            record["machines"]["demo"]["utm_import"]["progress"] = progress.into();
+            let result = invoke(&record);
+            assert!(result.status.success(), "{phase}/{progress}: {result:?}");
+            let plan = json(&result);
+            assert_eq!(plan["static"], true);
+            assert_eq!(plan["machines"][0]["action"], action);
+            assert_eq!(plan["machines"][0]["runtime_evidence"], true);
+        }
+        let base = record.clone();
+        for (field, bad) in [
+            ("attempt", "d".repeat(32)),
+            ("reservation", "d".repeat(32)),
+            ("boot_digest", format!("sha256:{}", "d".repeat(64))),
+            ("uuid", "not-a-uuid".into()),
+            ("config_sha256", "d".repeat(64)),
+            ("progress", "start_confirmed".into()),
+        ] {
+            let mut invalid = base.clone();
+            invalid["machines"]["demo"]["utm_import"][field] = bad.into();
+            let result = invoke(&invalid);
+            assert!(!result.status.success(), "{field}: {result:?}");
+        }
+        let mut pending = base;
+        pending["machines"]["demo"]
+            .as_object_mut()
+            .unwrap()
+            .remove("utm_import");
+        let result = invoke(&pending);
+        assert!(!result.status.success(), "{result:?}");
     }
 
     #[test]
@@ -269,6 +375,44 @@ mod mac {
                 "{args:?}: {result:?}"
             );
         }
+    }
+
+    #[test]
+    #[cfg(target_arch = "aarch64")]
+    fn destroy_prepared_cannot_forget_a_run_when_only_the_package_disappears() {
+        let (p, parent) = registered_project();
+        let manifest = p.0.join("veltile.yaml").canonicalize().unwrap();
+        let owner = format!(
+            "p{:x}",
+            Sha256::digest(manifest.as_os_str().as_encoded_bytes())
+        );
+        let scope = parent.join("p").join(&owner[..25]);
+        let registry = scope.join("project.json");
+        let mut record: Value = serde_json::from_slice(&fs::read(&registry).unwrap()).unwrap();
+        record["machines"]["demo"]["phase"] = "destroying".into();
+        record["machines"]["demo"]["utm_import"]["progress"] = "delete_prepared".into();
+        let before = serde_json::to_vec(&record).unwrap();
+        fs::write(&registry, &before).unwrap();
+        let retired = p.0.join("outside-provider.utm");
+        fs::rename(p.0.join("guest.utm"), &retired).unwrap();
+        let staging = scope.join(format!("utm-stage-{}.utm", "c".repeat(32)));
+        fs::create_dir(&staging).unwrap();
+        fs::write(staging.join("sentinel"), b"preserve").unwrap();
+        let result = Command::new(env!("CARGO_BIN_EXE_vmcrate"))
+            .current_dir(&p.0)
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("VMCRATE_STATE_DIR", &parent)
+            .args(["project", "destroy", "--confirm"])
+            .output()
+            .unwrap();
+        assert_eq!(result.status.code(), Some(6));
+        assert!(
+            String::from_utf8_lossy(&result.stderr).contains("UTM observation was not confirmed")
+        );
+        assert_eq!(fs::read(registry).unwrap(), before);
+        assert_eq!(fs::read(staging.join("sentinel")).unwrap(), b"preserve");
+        assert!(retired.is_dir());
     }
 
     #[test]

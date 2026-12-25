@@ -367,13 +367,21 @@ fn output_lines(result: &ExecResult) -> Vec<String> {
     let mut lines = vec![match result.exit {
         GuestExit::Code(code) => format!("Guest exited with code {code}"),
         GuestExit::Signal(signal) => {
-            format!("Runtime stopped by signal {signal}; guest outcome unknown")
+            format!("Guest terminated by signal {signal}")
         }
     }];
     for (label, bytes) in [("stdout", &result.stdout), ("stderr", &result.stderr)] {
         lines.push(format!("{label}:"));
-        let contents = String::from_utf8_lossy(&bytes[..bytes.len().min(DISPLAY_LIMIT)]);
-        lines.extend(contents.lines().map(visible));
+        let display = &bytes[..bytes.len().min(DISPLAY_LIMIT)];
+        if let Ok(contents) = std::str::from_utf8(display) {
+            lines.extend(contents.lines().map(visible));
+        } else {
+            let escaped: String = display
+                .iter()
+                .flat_map(|byte| byte.escape_ascii().map(char::from))
+                .collect();
+            lines.push(escaped);
+        }
         if bytes.len() > DISPLAY_LIMIT {
             lines.push(format!(
                 "[{label} display truncated after {DISPLAY_LIMIT} bytes]"

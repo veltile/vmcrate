@@ -44,6 +44,7 @@ fn empty_preview_cannot_create_project_state_or_a_ticket() {
     assert!(!parent.state.dir.exists());
 }
 
+#[cfg(not(target_os = "linux"))]
 #[test]
 fn stale_manifest_never_saves_or_calls_a_provider() {
     let fixture = populated_fixture();
@@ -120,8 +121,10 @@ exit 2
         let generation = "b".repeat(32);
         let disk_id = "d".repeat(32);
         let digest = format!("sha256:{}", "a".repeat(64));
+        let config = crate::backends::micro::app_instance_path(&scope.ctx.cfg, name);
+        fs::create_dir_all(config.parent().unwrap()).unwrap();
         fs::write(
-            instance.join("instance.conf"),
+            config,
             format!(
                 "OWNER_RUN_ID={}\nIMAGE_DIGEST={digest}\nDELEGATION={}\n",
                 scope.owner,
@@ -140,6 +143,15 @@ exit 2
             instance.join("overlay.img")
         };
         fs::write(&disk, b"disk").unwrap();
+        #[cfg(target_os = "macos")]
+        crate::backends::micro::seed_preview_stop(
+            &micro,
+            name,
+            &scope.owner,
+            &generation,
+            &"c".repeat(32),
+            &disk_id,
+        );
         state.machines.insert(
             name.into(),
             MachineRun {
@@ -173,6 +185,7 @@ exit 2
     }
 }
 
+#[cfg(not(target_os = "linux"))]
 #[test]
 fn second_target_disk_replacement_fences_first_target_before_mutation() {
     let fixture = populated_fixture();
@@ -190,6 +203,7 @@ fn second_target_disk_replacement_fences_first_target_before_mutation() {
     assert_eq!(fs::read(registry).unwrap(), before);
 }
 
+#[cfg(not(target_os = "linux"))]
 #[test]
 fn purge_failure_with_valid_preview_stops_before_next_target() {
     let fixture = populated_fixture();
@@ -224,16 +238,32 @@ fn firecracker_workspace_binds_the_expected_hard_link_count() {
 
 #[cfg(target_os = "linux")]
 #[test]
-fn linux_preview_accepts_provider_workspace_link_and_fences_link_changes() {
+fn linux_destroy_tickets_hold_without_typed_retirement_even_with_disk() {
     let fixture = populated_fixture();
+    let detached = fixture.scope.read().unwrap();
+    let run = &detached.machines["worker-two"];
+    let before = fs::read(fixture.scope.ctx.state.dir.join("project.json")).unwrap();
     let jail_disk = fixture.disk.with_extension("jail-disk.ext4");
     fs::hard_link(&fixture.disk, &jail_disk).unwrap();
-    let preview = project_destroy_preview(&fixture.parent, &fixture.manifest).unwrap();
-    assert_eq!(preview.targets, ["worker", "worker-two"]);
+    assert!(destroy_revision(&fixture.scope, "worker-two", run).is_err());
+    let refusal = project_destroy_preview(&fixture.parent, &fixture.manifest)
+        .err()
+        .unwrap();
+    assert_eq!(exit::exit_code(&refusal), Failure::Unsupported.code());
     fs::remove_file(jail_disk).unwrap();
-    let result = project_destroy_confirm(&fixture.parent, &preview);
-    assert!(result.result.unwrap_err().to_string().contains("stale"));
+    // Physical link-count observations alone no longer mint a Linux ticket.
+    assert!(destroy_revision(&fixture.scope, "worker-two", run).is_err());
+    assert!(
+        destroy(&fixture.scope, true)
+            .unwrap_err()
+            .to_string()
+            .contains("on HOLD")
+    );
     assert!(!fixture.purges.exists());
+    assert_eq!(
+        fs::read(fixture.scope.ctx.state.dir.join("project.json")).unwrap(),
+        before
+    );
 }
 
 #[test]
@@ -349,6 +379,13 @@ mod utm_identity {
     #[allow(clippy::unwrap_used)] // fixture helper: unwrap mirrors the #[test]-body allowance
     fn registered_run(scope: &ProjectScope, package: &Path) -> MachineRun {
         let metadata = package.symlink_metadata().unwrap();
+        let parent = package.parent().unwrap().symlink_metadata().unwrap();
+        let identity = |inode: u64| serde_json::json!({"device": parent.dev(), "inode": inode});
+        let member = |inode: u64| {
+            serde_json::json!({"identity": identity(inode), "size": 1,
+            "modified_s": 0, "modified_ns": 0, "changed_s": 0, "changed_ns": 0})
+        };
+
         MachineRun {
             desired: DesiredMachine {
                 image: package.to_str().unwrap().into(),
@@ -368,7 +405,7 @@ mod utm_identity {
             // carries it; build it through that shape.
             utm_import: Some(
                 serde_json::from_value(serde_json::json!({
-                    "schema": 1,
+                    "schema": 2,
                     "owner": scope.owner,
                     "machine": "demo",
                     "generation": GENERATION,
@@ -379,6 +416,13 @@ mod utm_identity {
                     "package_device": metadata.dev(),
                     "package_inode": metadata.ino(),
                     "config_sha256": format!("{:x}", Sha256::digest(CONFIG)),
+                    "boot_digest": format!("sha256:{}", "a".repeat(64)),
+                    "documents": {"device": parent.dev(), "inode": parent.ino()},
+                    "staging": {
+                    "bundle": identity(11), "data": identity(12),
+                    "config": member(13), "kernel": member(14), "initramfs": member(15)
+                },
+
                 }))
                 .unwrap(),
             ),
@@ -468,6 +512,66 @@ mod utm_identity {
     }
 
     #[test]
+    fn bound_stopped_utm_dashboard_destroy_ticket_requires_owned_readback() {
+        let fixture = utm_fixture();
+        let registry = fixture.scope.ctx.state.dir.join("project.json");
+        let before = fs::read(&registry).unwrap();
+        let original_package = fixture.package.symlink_metadata().unwrap();
+        // The real package revision is independently verified by this
+        // preview. Only the provider's stopped readback is simulated here.
+        let stopped = |scope: &ProjectScope, name: &str, run: &MachineRun| -> Result<bool> {
+            let receipt = run.utm_import.as_ref().context("fixture receipt missing")?;
+            receipt.check_binding(
+                &scope.owner,
+                name,
+                &run.generation,
+                &run.attempt_id,
+                run.operation.as_deref(),
+            )?;
+            receipt.check_desired_digest(&run.desired.digest)?;
+            Ok(run.phase == Phase::Stopped)
+        };
+        let preview =
+            project_destroy_preview_with_utm(&fixture.parent, &fixture.manifest, stopped).unwrap();
+        assert_eq!(preview.targets, ["demo"]);
+        assert_eq!(preview.proof.revisions.len(), 1);
+        assert!(matches!(
+            preview.proof.revisions[0].1,
+            DestroyRevision::Utm { .. }
+        ));
+        let running =
+            project_destroy_preview_with_utm(&fixture.parent, &fixture.manifest, |_, _, _| {
+                Ok(false)
+            });
+        assert!(running.is_err());
+        let unavailable =
+            project_destroy_preview_with_utm(&fixture.parent, &fixture.manifest, |_, _, _| {
+                bail!("fixture UTM observation unavailable")
+            });
+        assert!(unavailable.is_err());
+        assert_eq!(fs::read(&registry).unwrap(), before);
+        assert_eq!(
+            fixture.package.symlink_metadata().unwrap().ino(),
+            original_package.ino()
+        );
+
+        fs::write(
+            &fixture.manifest,
+            "# changed after Destroy preview
+",
+        )
+        .unwrap();
+        let outcome = project_destroy_confirm(&fixture.parent, &preview);
+        assert!(outcome.result.is_err());
+        assert_eq!(outcome.rows, [] as [String; 0]);
+        assert_eq!(fs::read(&registry).unwrap(), before);
+        assert_eq!(
+            fixture.package.symlink_metadata().unwrap().ino(),
+            original_package.ino()
+        );
+    }
+
+    #[test]
     fn the_preview_refusal_is_the_identity_proof_not_an_upfront_utm_refusal() {
         let fixture = utm_fixture();
         tamper_config(&fixture.config);
@@ -483,4 +587,38 @@ mod utm_identity {
         assert!(!text.contains("cannot prove the exact UTM package identity"));
         assert_eq!(fs::read(&registry).unwrap(), before);
     }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn generic_purge_exit_zero_cannot_clear_registry_and_resolved_disk_is_persisted() {
+    let fixture = populated_fixture();
+    let provider = Path::new(&fixture.parent.cfg.micro_bin);
+    let script = fs::read_to_string(provider).unwrap();
+    fs::write(provider, script.replace("exit 4", "exit 0")).unwrap();
+    let mut state = fixture.scope.read().unwrap();
+    state.machines.get_mut("worker").unwrap().disk_id = None;
+    fixture.scope.save(&state).unwrap();
+    // The late disk candidate must be validated by typed Stop before dispatch.
+    assert!(destroy(&fixture.scope, false).is_ok());
+    let result = destroy(&fixture.scope, true).unwrap_err();
+    assert!(format!("{result:#}").contains("purge refused"));
+    let current = fixture.scope.read().unwrap();
+    assert_eq!(current.machines.len(), 2);
+    assert_eq!(current.machines["worker"].phase, Phase::Destroying);
+    assert_eq!(
+        current.machines["worker"].disk_id.as_deref(),
+        Some("dddddddddddddddddddddddddddddddd")
+    );
+    assert_eq!(current.machines["worker-two"].phase, Phase::Stopped);
+    assert!(
+        fixture
+            .scope
+            .ctx
+            .state
+            .dir
+            .join("micro/worker/overlay.img")
+            .exists()
+    );
+    assert_eq!(fs::read_to_string(fixture.purges).unwrap(), "worker\n");
 }

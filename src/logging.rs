@@ -10,11 +10,17 @@
 //! trace, `-q` limits stderr to errors. Every written line passes through the
 //! secret redaction filter (`secrets::redact`) before it leaves the process.
 
-use anyhow::{Result, anyhow};
+use anyhow::Result;
+#[cfg(unix)]
+use anyhow::anyhow;
+#[cfg(unix)]
 use jiff::ToSpan;
 use std::fs;
+#[cfg(any(unix, test))]
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(any(not(windows), test))]
+use std::path::PathBuf;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 use tracing_subscriber::Layer;
@@ -146,107 +152,37 @@ mod unix {
     }
 }
 
-#[cfg(any(not(unix), test))]
+#[cfg(not(unix))]
 mod windows {
-    //! Fail-closed Windows implementation of the [`crate::logging`] file
-    //! seam. Private audit/event files (POSIX modes, `O_NOFOLLOW`) are a
-    //! security guarantee, so until an ACL-aware port exists every operation
-    //! fails closed with a clear error instead of silently degrading — the
-    //! house pattern of `backends::BackendKind::select` and `fsx`.
-    //!
-    //! Compiled on non-Unix targets and for test builds everywhere, so the
-    //! fail-closed contract is unit-testable on Unix hosts too.
-    use std::fs;
+    //! No pathname operation can open, register, or prune Windows private
+    //! logs. Production writes require a qualified held NTFS directory.
     use std::io;
-    use std::path::Path;
-
-    const UNSUPPORTED: &str =
-        "private log files (POSIX modes + O_NOFOLLOW) are not supported on Windows hosts yet";
 
     pub(super) fn unsupported() -> io::Error {
-        io::Error::new(io::ErrorKind::Unsupported, UNSUPPORTED)
-    }
-
-    /// Fail closed: no ACL-aware private log-dir creation yet.
-    pub(super) fn create_dir_all(_dir: &Path, _mode: u32) -> io::Result<()> {
-        Err(unsupported())
-    }
-
-    /// Fail closed: no private append open yet.
-    pub(super) fn open_append(_path: &Path, _mode: u32) -> io::Result<fs::File> {
-        Err(unsupported())
-    }
-
-    /// Fail closed: no `O_NOFOLLOW`-equivalent append open yet.
-    #[cfg(test)]
-    pub(super) fn open_append_nofollow(_path: &Path, _mode: u32) -> io::Result<fs::File> {
-        Err(unsupported())
-    }
-
-    /// Fail closed: POSIX mode bits do not exist on NTFS; report, don't fake.
-    // Mirror of the Unix seam (same surface on both sides); no platform-neutral
-    // caller yet, so silence dead_code on targets where tests don't compile.
-    #[allow(dead_code)]
-    pub(super) fn file_mode(_path: &Path) -> io::Result<u32> {
-        Err(unsupported())
-    }
-
-    #[cfg(test)]
-    mod tests {
-        use super::*;
-
-        /// Runs on every host the crate is tested on: on Unix because the
-        /// module compiles under `cfg(test)`, on Windows because it is the
-        /// real seam.
-        #[test]
-        fn every_seam_operation_fails_closed_with_unsupported() {
-            let probe = std::env::temp_dir();
-            let results = [
-                create_dir_all(&probe, 0o700),
-                open_append(&probe.join("vmcrate-log-probe"), 0o600).map(|_| ()),
-                open_append_nofollow(&probe.join("vmcrate-log-probe"), 0o600).map(|_| ()),
-                file_mode(&probe).map(|_| ()),
-            ];
-            for result in results {
-                let error = result.unwrap_err();
-                assert_eq!(
-                    error.kind(),
-                    io::ErrorKind::Unsupported,
-                    "seam must fail closed, got: {error}"
-                );
-                assert!(
-                    error
-                        .to_string()
-                        .contains("not supported on Windows hosts yet"),
-                    "error must name the gap: {error}"
-                );
-            }
-        }
-
-        /// The stubs must be side-effect free: probing them never touches disk.
-        #[test]
-        fn failed_calls_leave_no_probe_files_behind() {
-            let probe = std::env::temp_dir().join("vmcrate-log-probe");
-            drop(open_append(&probe, 0o600));
-            drop(open_append_nofollow(&probe, 0o600));
-            assert!(!probe.exists(), "fail-closed stubs must not create files");
-        }
+        io::Error::new(
+            io::ErrorKind::Unsupported,
+            "pathname-based private logs are not supported on this host",
+        )
     }
 }
 
 #[cfg(unix)]
 use unix as host;
-#[cfg(not(unix))]
-use windows as host;
 
 /// How many daily log files to keep under `<state_dir>/logs/`.
+#[cfg(unix)]
 const LOG_RETENTION_DAYS: i64 = 14;
 
 /// Where audit lines go; unset until `init` succeeds, `audit` then no-ops.
+#[cfg(any(not(windows), test))]
 static AUDIT_PATH: OnceLock<PathBuf> = OnceLock::new();
 
 /// Structured guest/egress event stream; unset until `init`/`init_paths`.
+#[cfg(any(not(windows), test))]
 static EVENTS_PATH: OnceLock<PathBuf> = OnceLock::new();
+
+#[cfg(windows)]
+static WINDOWS_LOGS: OnceLock<crate::fsx::ProtectedDirectory> = OnceLock::new();
 
 /// Install the event/audit paths without installing a tracing subscriber.
 ///
@@ -262,8 +198,25 @@ pub fn init_paths(state_dir: &Path) {
     let _ = EVENTS_PATH.set(log_dir.join("events.jsonl"));
 }
 
+/// Admit the qualified held state/log directories before registering them.
+///
+/// # Errors
+///
+/// Returns an error unless private held Windows state is qualified and available.
+#[cfg(windows)]
+pub fn init_paths(state_dir: &Path) -> std::io::Result<()> {
+    let state = crate::fsx::ProtectedDirectory::open_qualified(state_dir)?;
+    let logs = state.open_child(std::ffi::OsStr::new("logs"))?;
+    WINDOWS_LOGS.set(logs).map_err(|_| {
+        std::io::Error::new(
+            std::io::ErrorKind::AlreadyExists,
+            "a held Windows log sink is already installed",
+        )
+    })
+}
+
 /// Refuse unsupported private log paths before creating or registering them.
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 pub fn init_paths(_state_dir: &Path) -> std::io::Result<()> {
     Err(windows::unsupported())
 }
@@ -303,6 +256,7 @@ where
 ///
 /// Returns an error when the log directory cannot be created, the retained
 /// logs cannot be pruned, or the rotating file appender cannot be opened.
+#[cfg(unix)]
 pub fn init(verbose: u8, quiet: bool, state_dir: &Path) -> Result<()> {
     let log_dir = state_dir.join("logs");
     host::create_dir_all(&log_dir, 0o700)?;
@@ -312,21 +266,7 @@ pub fn init(verbose: u8, quiet: bool, state_dir: &Path) -> Result<()> {
     #[cfg(unix)]
     init_paths(state_dir);
 
-    let stderr_filter = match std::env::var("RUST_LOG") {
-        Ok(v) if !v.trim().is_empty() => tracing_subscriber::EnvFilter::new(v),
-        _ => {
-            let level = if quiet {
-                "error"
-            } else {
-                match verbose {
-                    0 => "warn",
-                    1 => "debug",
-                    _ => "trace",
-                }
-            };
-            tracing_subscriber::EnvFilter::new(format!("vmcrate={level}"))
-        }
-    };
+    let stderr_filter = stderr_filter(verbose, quiet);
     let stderr_layer = tracing_subscriber::fmt::layer()
         .event_format(RedactingFormat::default())
         .with_writer(std::io::stderr)
@@ -351,9 +291,51 @@ pub fn init(verbose: u8, quiet: bool, state_dir: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Windows installs only the native held audit/event sink and stderr layer.
+/// Never call the pathname rotator, appender, or retention cleanup there.
+///
+/// # Errors
+///
+/// Returns an error when no qualified held Windows log sink can be installed.
+#[cfg(windows)]
+pub fn init(verbose: u8, quiet: bool, state_dir: &Path) -> Result<()> {
+    init_paths(state_dir)?;
+    let stderr_layer = tracing_subscriber::fmt::layer()
+        .event_format(RedactingFormat::default())
+        .with_writer(std::io::stderr)
+        .with_filter(stderr_filter(verbose, quiet));
+    let _ = tracing_subscriber::registry().with(stderr_layer).try_init();
+    Ok(())
+}
+
+#[cfg(not(any(unix, windows)))]
+pub fn init(_verbose: u8, _quiet: bool, state_dir: &Path) -> Result<()> {
+    init_paths(state_dir)?;
+    Ok(())
+}
+
+fn stderr_filter(verbose: u8, quiet: bool) -> tracing_subscriber::EnvFilter {
+    match std::env::var("RUST_LOG") {
+        Ok(v) if !v.trim().is_empty() => tracing_subscriber::EnvFilter::new(v),
+        _ => {
+            let level = if quiet {
+                "error"
+            } else {
+                match verbose {
+                    0 => "warn",
+                    1 => "debug",
+                    _ => "trace",
+                }
+            };
+            tracing_subscriber::EnvFilter::new(format!("vmcrate={level}"))
+        }
+    }
+}
+
 /// Append one security-relevant decision to `logs/audit.log`:
 /// `timestamp event subject detail` on a single line, redacted.
 /// No-op until `init` succeeded (unit tests stay silent).
+#[cfg(not(windows))]
 pub fn audit(event: &str, subject: &str, detail: &str) {
     static REPORTED: AtomicBool = AtomicBool::new(false);
     let Some(path) = AUDIT_PATH.get() else {
@@ -366,16 +348,41 @@ pub fn audit(event: &str, subject: &str, detail: &str) {
     );
 }
 
+/// Append a redacted line relative to the held NTFS log root.
+#[cfg(windows)]
+pub fn audit(event: &str, subject: &str, detail: &str) {
+    static REPORTED: AtomicBool = AtomicBool::new(false);
+    let Some(logs) = WINDOWS_LOGS.get() else {
+        return;
+    };
+    let line = render_audit_line(event, subject, detail);
+    let result = logs
+        .append(std::ffi::OsStr::new("audit.log"), line.as_bytes())
+        .map_err(anyhow::Error::from);
+    report_append_failure("audit", &REPORTED, result);
+}
+
 /// Append one redacted audit record with the platform privacy checks.
 ///
 /// # Errors
 ///
 /// Returns an error when the file cannot be opened for a private append or
 /// the line cannot be written.
+#[cfg(unix)]
 pub fn append_audit_line(path: &Path, event: &str, subject: &str, detail: &str) -> Result<()> {
     let mut file = host::open_append(path, 0o600)?;
     file.write_all(render_audit_line(event, subject, detail).as_bytes())?;
     Ok(())
+}
+
+/// A caller-supplied pathname never conveys NTFS append authority.
+///
+/// # Errors
+///
+/// Always returns an unsupported error without opening the path.
+#[cfg(not(unix))]
+pub fn append_audit_line(_path: &Path, _event: &str, _subject: &str, _detail: &str) -> Result<()> {
+    Err(windows::unsupported().into())
 }
 
 fn render_audit_line(event: &str, subject: &str, detail: &str) -> String {
@@ -388,6 +395,7 @@ fn render_audit_line(event: &str, subject: &str, detail: &str) -> String {
 }
 
 /// Append one structured JSONL event (guest activity, egress decisions).
+#[cfg(not(windows))]
 pub fn event(kind: &str, subject: &str, fields: &[(&str, &str)]) {
     static REPORTED: AtomicBool = AtomicBool::new(false);
     let Some(path) = EVENTS_PATH.get() else {
@@ -398,6 +406,20 @@ pub fn event(kind: &str, subject: &str, fields: &[(&str, &str)]) {
         &REPORTED,
         append_event_line(path, kind, subject, fields),
     );
+}
+
+/// Append a redacted JSONL event relative to the held NTFS log root.
+#[cfg(windows)]
+pub fn event(kind: &str, subject: &str, fields: &[(&str, &str)]) {
+    static REPORTED: AtomicBool = AtomicBool::new(false);
+    let Some(logs) = WINDOWS_LOGS.get() else {
+        return;
+    };
+    let result = render_event_line(kind, subject, fields).and_then(|payload| {
+        logs.append(std::ffi::OsStr::new("events.jsonl"), &payload)?;
+        Ok(())
+    });
+    report_append_failure("events", &REPORTED, result);
 }
 
 // Suppress floods and omit paths, payloads and OS error strings from the warning.
@@ -446,7 +468,7 @@ pub fn append_event_line(
     Ok(())
 }
 
-#[cfg(any(unix, test))]
+#[cfg(any(unix, windows, test))]
 fn render_event_line(kind: &str, subject: &str, fields: &[(&str, &str)]) -> Result<Vec<u8>> {
     let mut object = serde_json::Map::new();
     object.insert(
@@ -473,6 +495,10 @@ fn render_event_line(kind: &str, subject: &str, fields: &[(&str, &str)]) -> Resu
 }
 
 /// Refuse unsupported private event logs before inspecting or mutating paths.
+///
+/// # Errors
+///
+/// Always returns an unsupported error without opening the path.
 #[cfg(not(unix))]
 pub fn append_event_line(
     _path: &Path,
@@ -488,7 +514,7 @@ pub fn append_event_line(
 ///
 /// # Errors
 ///
-/// Returns an error when the file cannot be opened, seeked, or read.
+/// Returns an error when the file cannot be opened, positioned, or read.
 pub fn read_tail(path: &Path, max_bytes: u64) -> Result<String> {
     tail_from_file(fs::File::open(path)?, max_bytes)
 }
@@ -541,6 +567,7 @@ fn one_line(s: &str) -> String {
 ///
 /// Returns an error when the log directory cannot be read or a removal
 /// fails.
+#[cfg(unix)]
 pub fn prune_logs(log_dir: &Path, keep_days: i64) -> Result<usize> {
     let cutoff = jiff::Zoned::now().date() - keep_days.days();
     let mut removed = 0;
@@ -557,7 +584,18 @@ pub fn prune_logs(log_dir: &Path, keep_days: i64) -> Result<usize> {
     Ok(removed)
 }
 
+/// A pathname never authorizes Windows log retention deletes.
+///
+/// # Errors
+///
+/// Always returns an unsupported error without reading or pruning the path.
+#[cfg(not(unix))]
+pub fn prune_logs(_log_dir: &Path, _keep_days: i64) -> Result<usize> {
+    Err(windows::unsupported().into())
+}
+
 /// `vmcrate.YYYY-MM-DD.log` → the civil date; anything else → None.
+#[cfg(unix)]
 fn parse_log_date(name: &str) -> Option<jiff::civil::Date> {
     let rest = name.strip_prefix("vmcrate.")?.strip_suffix(".log")?;
     rest.parse::<jiff::civil::Date>().ok()
@@ -575,6 +613,7 @@ mod tests {
         TempDir::new(&Path::new(&base).join("Dev"), &format!("vmcrate-log-{tag}"))
     }
 
+    #[cfg(unix)]
     #[test]
     fn prune_removes_only_old_daily_files() {
         use jiff::ToSpan;
@@ -767,6 +806,7 @@ mod tests {
         assert!(!state.try_exists()?);
         assert_eq!(AUDIT_PATH.get(), prior_audit.as_ref());
         assert_eq!(EVENTS_PATH.get(), prior_events.as_ref());
+        assert!(WINDOWS_LOGS.get().is_none());
 
         let event = root.join("events.jsonl");
         let retained = event.with_extension("jsonl.1");
@@ -784,6 +824,13 @@ mod tests {
         }
         assert_eq!(fs::read(&event)?, b"current fixture");
         assert_eq!(fs::read(&retained)?, b"retained fixture");
+        let older = root.join("vmcrate.2020-01-01.log");
+        fs::write(&older, b"must retain")?;
+        assert!(prune_logs(&root, 14).is_err());
+        assert_eq!(fs::read(&older)?, b"must retain");
+        assert!(append_audit_line(&event, "fixture", "example", "detail").is_err());
+        assert_eq!(fs::read(&event)?, b"current fixture");
+        fs::remove_file(older)?;
         assert!(!missing.try_exists()?);
         fs::remove_file(event)?;
         fs::remove_file(retained)?;

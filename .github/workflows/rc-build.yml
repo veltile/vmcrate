@@ -7,6 +7,15 @@ name: rc-build
 on:
   workflow_dispatch:
     inputs:
+      ref:
+        description: Exact reviewed refs/heads/... workflow ref
+        required: true
+        type: string
+      lane:
+        description: Build-only qualification or protected candidate (never publication)
+        required: true
+        type: choice
+        options: [qualification, protected-candidate]
       vmcrate_sha:
         description: Exact vmcrate commit SHA to build (full 40 hex)
         required: true
@@ -15,8 +24,14 @@ on:
         description: Exact vmicro commit SHA to build (full 40 hex)
         required: true
         type: string
-  push:
-    tags: ['v*']
+      vmcrate_tree:
+        description: Independently reviewed vmcrate Git tree SHA (full 40 hex)
+        required: true
+        type: string
+      vmicro_tree:
+        description: Independently reviewed vmicro Git tree SHA (full 40 hex)
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -30,25 +45,69 @@ jobs:
     name: rc artefact pair from pinned SHAs (no publishing)
     runs-on: macos-15
     env:
-      # On workflow_dispatch both SHAs are inputs. On a v* tag push the vmcrate
-      # SHA is the tagged commit and the vmicro SHA comes from the
-      # VMICRO_RC_SHA repository variable (checked by the guard step).
-      VMCRATE_SHA: ${{ inputs.vmcrate_sha || github.sha }}
-      VMICRO_SHA: ${{ inputs.vmicro_sha || vars.VMICRO_RC_SHA }}
+      EXPECTED_REF: ${{ inputs.ref }}
+      BUILD_LANE: ${{ inputs.lane }}
+      VMCRATE_SHA: ${{ inputs.vmcrate_sha }}
+      VMICRO_SHA: ${{ inputs.vmicro_sha }}
+      VMCRATE_TREE: ${{ inputs.vmcrate_tree }}
+      VMICRO_TREE: ${{ inputs.vmicro_tree }}
     steps:
       - name: Require pinned revisions
-        run: '[[ "$VMCRATE_SHA" =~ ^[0-9a-f]{40}$ && "$VMICRO_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "vmcrate_sha must be the full 40-hex commit to build and vmicro_sha must be a full 40-hex commit (set the vmicro_sha input, or the VMICRO_RC_SHA repository variable for tag pushes)" >&2; exit 1; }'
-      - uses: actions/checkout@v5
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REPOSITORY" == veltile/vmcrate &&
+             "$GITHUB_EVENT_NAME" == workflow_dispatch &&
+             "$GITHUB_REF" == "$EXPECTED_REF" &&
+             "$GITHUB_REF_TYPE" == branch &&
+             "$GITHUB_SHA" == "$VMCRATE_SHA" ]] || exit 2
+          case "$BUILD_LANE" in
+            qualification) ;;
+            protected-candidate)
+              [[ "$GITHUB_REF" == refs/heads/main && "$GITHUB_REF_PROTECTED" == true ]] || exit 2
+              ;;
+            *) exit 2 ;;
+          esac
+          for pin in "$VMCRATE_SHA" "$VMICRO_SHA" "$VMCRATE_TREE" "$VMICRO_TREE"; do
+            [[ "$pin" =~ ^[0-9a-f]{40}$ && "$pin" != 0000000000000000000000000000000000000000 ]] || exit 2
+          done
+      - name: Require protected engine revision for protected candidates
+        if: inputs.lane == 'protected-candidate'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api repos/veltile/vmicro/branches/main | python3 -c 'import json,os,sys; b=json.load(sys.stdin); sys.exit(0 if b.get("name")=="main" and b.get("protected") is True and b.get("commit",{}).get("sha")==os.environ["VMICRO_SHA"] else 2)'
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
+          persist-credentials: false
           repository: veltile/vmcrate
-          ref: ${{ inputs.vmcrate_sha || github.sha }}
+          ref: ${{ inputs.vmcrate_sha }}
           path: veltile/vmcrate
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
+          persist-credentials: false
           repository: veltile/vmicro
-          ref: ${{ inputs.vmicro_sha || vars.VMICRO_RC_SHA }}
+          ref: ${{ inputs.vmicro_sha }}
           path: veltile/vmicro
+      - name: Compare exact checkout commits and trees
+        run: |
+          test "$(git -C veltile/vmcrate rev-parse HEAD)" = "$VMCRATE_SHA"
+          test "$(git -C veltile/vmcrate rev-parse 'HEAD^{tree}')" = "$VMCRATE_TREE"
+          test "$(git -C veltile/vmicro rev-parse HEAD)" = "$VMICRO_SHA"
+          test "$(git -C veltile/vmicro rev-parse 'HEAD^{tree}')" = "$VMICRO_TREE"
+      - name: Fetch locked dependencies for both exact checkouts
+        run: |
+          set -euo pipefail
+          rustup toolchain install 1.100.1 --profile minimal
+          for repo in veltile/vmcrate veltile/vmicro; do
+            test "$(grep -c '^channel = "1.100.1"$' "$repo/rust-toolchain.toml")" = 1
+          done
+          (cd veltile/vmcrate && cargo +1.100.1 fetch --locked)
+          (cd veltile/vmicro && cargo +1.100.1 fetch --locked)
       - name: Build the RC artefact pair
+        env:
+          CARGO_NET_OFFLINE: "true"
+          RUSTUP_TOOLCHAIN: "1.100.1"
         run: |
           cd veltile/vmcrate
           bash scripts/rc-build.sh \
@@ -56,8 +115,8 @@ jobs:
             --vmicro ../vmicro --vmicro-sha "$VMICRO_SHA" \
             --out "$RUNNER_TEMP/rc-out"
       - name: Upload the RC output directory (never a release)
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
-          name: veltile-rc-${{ inputs.vmcrate_sha || github.sha }}
+          name: veltile-pair-only-${{ inputs.lane }}-${{ inputs.vmcrate_sha }}
           path: ${{ runner.temp }}/rc-out/veltile-rc-*/
           if-no-files-found: error

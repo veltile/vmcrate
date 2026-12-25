@@ -20,6 +20,10 @@ mod unix;
 #[cfg(any(not(unix), test))]
 mod windows;
 
+#[cfg(windows)]
+#[allow(clippy::redundant_pub_crate)]
+pub(crate) use windows::ntfs::ProtectedDirectory;
+
 #[cfg(unix)]
 use unix as host;
 #[cfg(not(unix))]

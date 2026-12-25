@@ -21,9 +21,9 @@
 #
 # The VZ helper is deliberately NOT part of the artefact: it is a separate
 # SwiftPM product of the vmicro repository that must be ad hoc signed before
-# vmicro's own check script accepts it (see docs/rc-build.md).
+# vmicro's own check script accepts it (see README.md#development).
 set -euo pipefail
-export LC_ALL=C TZ=UTC COPYFILE_DISABLE=1
+export LC_ALL=C TZ=UTC COPYFILE_DISABLE=1 GIT_NO_REPLACE_OBJECTS=1
 umask 022
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY \
   GIT_ALTERNATE_OBJECT_DIRECTORIES || true
@@ -125,6 +125,8 @@ build_repo() { # <wt> <bin-name> <label>
   fi
   [[ -x "$wt/target/release/$bin" ]] ||
     refuse "$label: build did not produce target/release/$bin"
+  [[ -z "$(git -C "$wt" status --porcelain)" ]] ||
+    refuse "$label: build changed the pinned source checkout"
 }
 
 # --- vmcrate --------------------------------------------------------------------
@@ -132,6 +134,7 @@ prepare_repo "$vmcrate_repo" "$vmcrate_sha" "$wt_crate" vmcrate
 # SOURCE_DATE_EPOCH reproducibility aid: the vmcrate commit time, read from the
 # verified worktree while it exists.
 epoch=$(git -C "$wt_crate" show -s --format=%ct HEAD)
+vmcrate_tree=$(git -C "$wt_crate" rev-parse "HEAD^{tree}")
 build_repo "$wt_crate" vmcrate vmcrate
 vmcrate_version=$(awk -F'"' '/^version = "/{print $2; exit}' "$wt_crate/Cargo.toml")
 [[ "$vmcrate_version" =~ ^[0-9A-Za-z.+_-]+$ ]] ||
@@ -145,6 +148,7 @@ git -C "$vmcrate_repo" worktree remove "$wt_crate"
 
 # --- vmicro ---------------------------------------------------------------------
 prepare_repo "$vmicro_repo" "$vmicro_sha" "$wt_micro" vmicro
+vmicro_tree=$(git -C "$wt_micro" rev-parse "HEAD^{tree}")
 build_repo "$wt_micro" vmicro vmicro
 vmicro_version=$(awk -F'"' '/^version = "/{print $2; exit}' "$wt_micro/Cargo.toml")
 [[ "$vmicro_version" =~ ^[0-9A-Za-z.+_-]+$ ]] ||
@@ -203,8 +207,10 @@ COMMANDS
 )
 
 RC_VMCRATE_SHA=$vmcrate_sha \
+RC_VMCRATE_TREE=$vmcrate_tree \
 RC_VMCRATE_VERSION=$vmcrate_version \
 RC_VMICRO_SHA=$vmicro_sha \
+RC_VMICRO_TREE=$vmicro_tree \
 RC_VMICRO_VERSION=$vmicro_version \
 RC_RPC_PROTOCOL_VERSION=$rpc_protocol_version \
 RC_RUSTC_VV=$rustc_vv \
@@ -229,8 +235,10 @@ manifest = {
     "schema_version": 1,
     "kind": "veltile-rc",
     "vmcrate_sha": os.environ["RC_VMCRATE_SHA"],
+    "vmcrate_tree": os.environ["RC_VMCRATE_TREE"],
     "vmcrate_version": os.environ["RC_VMCRATE_VERSION"],
     "vmicro_sha": os.environ["RC_VMICRO_SHA"],
+    "vmicro_tree": os.environ["RC_VMICRO_TREE"],
     "vmicro_version": os.environ["RC_VMICRO_VERSION"],
     "rpc_protocol_version": int(os.environ["RC_RPC_PROTOCOL_VERSION"]),
     "rustc_version_verbose": os.environ["RC_RUSTC_VV"],

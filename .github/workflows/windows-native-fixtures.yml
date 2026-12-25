@@ -1,0 +1,136 @@
+name: Windows native host fixtures
+
+on:
+  push:
+    branches: [main, 'rc/**']
+  pull_request:
+    branches: [main, 'rc/**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows-native-fixtures:
+    name: Windows ${{ matrix.arch }} local fixtures (not Hyper-V)
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-2022
+            arch: X64
+            target: x86_64-pc-windows-msvc
+          - runner: windows-11-arm
+            arch: ARM64
+            target: aarch64-pc-windows-msvc
+    env:
+      EXPECTED_RUNNER_ARCH: ${{ matrix.arch }}
+      EXPECTED_RUST_HOST: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Install and verify the pinned native Rust toolchain
+        shell: pwsh
+        run: |
+          if ($env:RUNNER_ARCH -ne $env:EXPECTED_RUNNER_ARCH) {
+            throw "Expected a native $env:EXPECTED_RUNNER_ARCH runner, got $env:RUNNER_ARCH"
+          }
+          $pin = [regex]::Match((Get-Content rust-toolchain.toml -Raw), '(?m)^channel\s*=\s*"([^"]+)"\s*$')
+          if (!$pin.Success) {
+            throw 'No pinned Rust release in rust-toolchain.toml'
+          }
+          $toolchain = "$($pin.Groups[1].Value)-$env:EXPECTED_RUST_HOST"
+          rustup toolchain install "$toolchain" --profile minimal
+          if ($LASTEXITCODE -ne 0) { throw 'Native toolchain installation failed' }
+          $compiler = rustc "+$toolchain" -vV
+          if ($LASTEXITCODE -ne 0 -or $compiler -notcontains "host: $env:EXPECTED_RUST_HOST") {
+            throw "The Rust compiler did not report native host $env:EXPECTED_RUST_HOST"
+          }
+          "WINDOWS_TEST_TOOLCHAIN=$toolchain" | Add-Content -Path $env:GITHUB_ENV -Encoding utf8
+      - name: Select actual local NTFS fixture scratch
+        shell: pwsh
+        run: |
+          $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+          $principal = [Security.Principal.WindowsPrincipal]::new($identity)
+          $effectiveAdmin = $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+          $osArch = [Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString().ToUpperInvariant()
+          $processArch = [Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture.ToString().ToUpperInvariant()
+          Write-Output "Native fixture: OS=$osArch Process=$processArch System=$($identity.IsSystem) Admin=$effectiveAdmin"
+          if ($identity.IsSystem -or $osArch -ne $env:EXPECTED_RUNNER_ARCH -or $processArch -ne $env:EXPECTED_RUNNER_ARCH) {
+            throw 'Native test requires the actual selected architecture and non-SYSTEM identity'
+          }
+          # Current Windows runner workspace on D: can be ReFS. Never count
+          # a non-NTFS temporary volume as the NTFS test prerequisite.
+          $disk = Get-CimInstance Win32_LogicalDisk -Filter "DeviceID='C:'" -OperationTimeoutSec 10
+          Write-Output "Fixture volume C: DriveType=$($disk.DriveType) FileSystem=$($disk.FileSystem)"
+          if ($disk.DriveType -ne 3 -or $disk.FileSystem -ne 'NTFS') {
+            throw 'Expected local fixed C: NTFS volume'
+          }
+          $profile = [Environment]::GetFolderPath('UserProfile')
+          if ([IO.Path]::GetPathRoot($profile) -ne 'C:\') {
+            throw 'Expected local C: profile'
+          }
+          $ancestor = Get-Item -LiteralPath $profile -Force
+          while ($null -ne $ancestor) {
+            if (($ancestor.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+              throw 'Reparse point in native test scratch ancestors'
+            }
+            $ancestor = $ancestor.Parent
+          }
+          $scratch = Join-Path $profile ("veltile-ntfs-" + [Guid]::NewGuid().ToString('N'))
+          if (Test-Path -LiteralPath $scratch) { throw 'Fixture scratch already exists' }
+          $sid = $identity.User
+          $security = [Security.AccessControl.DirectorySecurity]::new()
+          $security.SetOwner($sid)
+          $security.SetAccessRuleProtection($true, $false)
+          $inherit = [Security.AccessControl.InheritanceFlags]::ContainerInherit -bor [Security.AccessControl.InheritanceFlags]::ObjectInherit
+          $rule = [Security.AccessControl.FileSystemAccessRule]::new($sid, [Security.AccessControl.FileSystemRights]::FullControl, $inherit, [Security.AccessControl.PropagationFlags]::None, [Security.AccessControl.AccessControlType]::Allow)
+          $security.AddAccessRule($rule)
+          # Create with private ACL, never relax a pre-existing directory.
+          $created = [IO.FileSystemAclExtensions]::CreateDirectory($security, $scratch)
+          $acl = [IO.FileSystemAclExtensions]::GetAccessControl($created)
+          $rules = @($acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]))
+          if (($created.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0 -or
+              !$acl.AreAccessRulesProtected -or $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -ne $sid.Value -or
+              $rules.Count -ne 1 -or $rules[0].IdentityReference.Value -ne $sid.Value -or
+              $rules[0].AccessControlType -ne [Security.AccessControl.AccessControlType]::Allow -or
+              $rules[0].FileSystemRights -ne [Security.AccessControl.FileSystemRights]::FullControl -or $rules[0].IsInherited) {
+            throw 'Fixture scratch owner/protected DACL not proven'
+          }
+          # Leave only this disposable scratch for runner teardown. No
+          # pathname recursive cleanup of an uncertain fixture root.
+          "TEMP=$scratch" | Add-Content -Path $env:GITHUB_ENV -Encoding utf8
+          "TMP=$scratch" | Add-Content -Path $env:GITHUB_ENV -Encoding utf8
+      - name: Run native local fixtures and reject an empty or skipped suite
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          function Invoke-Fixtures {
+            param([string[]] $CargoArgs, [int] $Minimum)
+            $lines = @(& cargo "+$env:WINDOWS_TEST_TOOLCHAIN" @CargoArgs 2>&1 | ForEach-Object { "$_" })
+            $exit = $LASTEXITCODE
+            $lines | Add-Content -Path 'windows-native-fixtures.log' -Encoding utf8
+            $lines | Write-Output
+            $summary = [regex]::Matches(($lines -join [Environment]::NewLine), '(?m)^test result: ok\. ([0-9]+) passed; 0 failed; 0 ignored;')
+            if ($exit -ne 0 -or $summary.Count -ne 1 -or [int]$summary[0].Groups[1].Value -lt $Minimum) {
+              throw "Fixture command failed or ran fewer than $Minimum tests"
+            }
+          }
+          Invoke-Fixtures -CargoArgs @('test', '--locked', '--lib', 'fsx::windows::', '--', '--test-threads=1') -Minimum 6
+          Invoke-Fixtures -CargoArgs @('test', '--locked', '--lib', 'logging::tests::unsupported_private_log_operations_leave_paths_untouched', '--', '--exact', '--test-threads=1') -Minimum 1
+          Invoke-Fixtures -CargoArgs @('test', '--locked', '--lib', 'state::unqualified_windows_state_does_not_create_a_root_or_receipt', '--', '--exact', '--test-threads=1') -Minimum 1
+      - name: Upload local fixture output
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: windows-native-fixtures-${{ matrix.arch }}
+          path: windows-native-fixtures.log
+          if-no-files-found: ignore
+          retention-days: 7

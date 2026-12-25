@@ -1,15 +1,18 @@
 //! Diskless stopped-import experiment. Never starts a guest or adopts a VM.
-use super::{OwnedImport, canonical_package_spelling, canonical_uuid, lower_hex};
+use super::{
+    ControlProgress, DirectoryIdentity, OwnedImport, canonical_package_spelling, canonical_uuid,
+    lower_hex,
+};
 use anyhow::{Context as _, Result, bail};
 use sha2::{Digest, Sha256};
 use std::{
     ffi::{CStr, CString, OsStr},
     fs::{self, File, OpenOptions},
-    io::{Read as _, Write as _},
+    io::Write as _,
     os::fd::{AsRawFd as _, FromRawFd as _},
     os::unix::{
         ffi::OsStrExt as _,
-        fs::{DirBuilderExt as _, MetadataExt as _, OpenOptionsExt as _},
+        fs::{DirBuilderExt as _, FileExt as _, MetadataExt as _, OpenOptionsExt as _},
     },
     path::{Path, PathBuf},
     process::Command,
@@ -118,7 +121,11 @@ fn same_app(expected: AppIdentity) -> Result<()> {
 // trips rustc's `unreachable_pub`; the item is allowed, one per site.
 #[allow(clippy::redundant_pub_crate)]
 pub(crate) fn preflight_app() -> Result<ImportAdmission> {
-    let app = preflight_app_before(Instant::now() + Duration::from_secs(7))?;
+    preflight_custody_before(Instant::now() + Duration::from_secs(7))
+}
+
+pub(super) fn preflight_custody_before(deadline: Instant) -> Result<ImportAdmission> {
+    let app = preflight_app_before(deadline)?;
     let destination = open_documents_with(app_documents()?, open_documents)?;
     Ok(ImportAdmission { app, destination })
 }
@@ -141,7 +148,7 @@ pub(super) fn preflight_app_before(deadline: Instant) -> Result<AppIdentity> {
     Ok(identity)
 }
 
-fn owned_directory(path: &Path) -> Result<File> {
+pub(super) fn owned_directory(path: &Path) -> Result<File> {
     let handle = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
@@ -153,7 +160,7 @@ fn owned_directory(path: &Path) -> Result<File> {
     Ok(handle)
 }
 
-fn held_child(parent: &File, name: &CStr, flags: i32) -> Result<File> {
+pub(super) fn held_child(parent: &File, name: &CStr, flags: i32) -> Result<File> {
     // SAFETY: descriptor is kept open, name is a static C basename, and
     // O_CREAT is never allowed here.
     assert_eq!(flags & libc::O_CREAT, 0);
@@ -171,34 +178,31 @@ fn held_child(parent: &File, name: &CStr, flags: i32) -> Result<File> {
     Ok(unsafe { File::from_raw_fd(fd) })
 }
 
-// Structural debt (r11-s4c inventory): long orchestration function; a behavior-preserving split needs its own reviewed brief.
-#[allow(clippy::too_many_lines)]
-fn content_inventory(bundle: &File, write_to: Option<&Path>) -> Result<String> {
+pub(super) fn content_inventory(bundle: &File, write_to: Option<&Path>) -> Result<String> {
     let dir = held_child(bundle, c"Data", libc::O_RDONLY | libc::O_DIRECTORY)?;
     let dir_metadata = dir.metadata()?;
     if !dir_metadata.is_dir()
-        || dir_metadata.uid() != unsafe { libc::geteuid() }
+        || dir_metadata.uid() != effective_uid()
         || dir_metadata.mode() & 0o022 != 0
     {
         bail!("UTM Data directory is not owner-controlled");
     }
+    let kernel = held_child(&dir, c"Image", libc::O_RDONLY | libc::O_NONBLOCK)?;
+    let initramfs = held_child(&dir, c"outer.cpio", libc::O_RDONLY | libc::O_NONBLOCK)?;
+    held_boot_digest(&kernel, &initramfs, write_to)
+}
+
+pub(super) fn held_boot_digest(
+    kernel: &File,
+    initramfs: &File,
+    write_to: Option<&Path>,
+) -> Result<String> {
     let mut hash = Sha256::new();
     hash.update(b"veltile-utm-boot-v1\0");
-    for (file, name, maximum) in [
-        (c"Image", "Image", MAX_KERNEL),
-        (c"outer.cpio", "outer.cpio", MAX_INITRAMFS),
+    for (input, name, maximum) in [
+        (kernel, "Image", MAX_KERNEL),
+        (initramfs, "outer.cpio", MAX_INITRAMFS),
     ] {
-        let mut input = held_child(&dir, file, libc::O_RDONLY | libc::O_NONBLOCK)?;
-        let meta = input.metadata()?;
-        if !meta.is_file()
-            || meta.nlink() != 1
-            || meta.len() == 0
-            || meta.len() > maximum
-            || meta.mode() & 0o022 != 0
-            || meta.uid() != unsafe { libc::geteuid() }
-        {
-            bail!("UTM boot member has unsafe size, type, permissions or ownership");
-        }
         let mut output = write_to
             .map(|path| {
                 OpenOptions::new()
@@ -209,42 +213,63 @@ fn content_inventory(bundle: &File, write_to: Option<&Path>) -> Result<String> {
                     .open(path.join(name))
             })
             .transpose()?;
-        hash.update(name.as_bytes());
-        hash.update(b"\0");
-        hash.update(meta.len().to_be_bytes());
-        let mut bytes = vec![0u8; 32768];
-        let mut count = 0u64;
-        loop {
-            let n = input.read(&mut bytes)?;
-            if n == 0 {
-                break;
-            }
-            count = count
-                .checked_add(n as u64)
-                .context("UTM boot input too large")?;
-            if count > meta.len() {
-                bail!("UTM boot input changed while reading");
-            }
-            hash.update(&bytes[..n]);
-            if let Some(output) = output.as_mut() {
-                output.write_all(&bytes[..n])?;
-            }
-        }
-        let now = input.metadata()?;
-        if count != meta.len()
-            || now.len() != meta.len()
-            || now.mtime() != meta.mtime()
-            || now.mtime_nsec() != meta.mtime_nsec()
-            || now.ctime() != meta.ctime()
-            || now.ctime_nsec() != meta.ctime_nsec()
-        {
-            bail!("UTM boot input changed while reading");
-        }
+        hash_boot_member(input, name, maximum, &mut hash, output.as_mut())?;
         if let Some(output) = output {
             output.sync_all()?;
         }
     }
     Ok(format!("sha256:{:x}", hash.finalize()))
+}
+
+fn hash_boot_member(
+    input: &File,
+    name: &str,
+    maximum: u64,
+    hash: &mut Sha256,
+    mut output: Option<&mut File>,
+) -> Result<()> {
+    let meta = input.metadata()?;
+    if !meta.is_file()
+        || meta.nlink() != 1
+        || meta.len() == 0
+        || meta.len() > maximum
+        || meta.mode() & 0o022 != 0
+        || meta.uid() != effective_uid()
+    {
+        bail!("UTM boot member has unsafe size, type, permissions or ownership");
+    }
+    hash.update(name.as_bytes());
+    hash.update(b"\0");
+    hash.update(meta.len().to_be_bytes());
+    let mut bytes = vec![0u8; 32768];
+    let mut count = 0u64;
+    loop {
+        let n = input.read_at(&mut bytes, count)?;
+        if n == 0 {
+            break;
+        }
+        count = count
+            .checked_add(n as u64)
+            .context("UTM boot input too large")?;
+        if count > meta.len() {
+            bail!("UTM boot input changed while reading");
+        }
+        hash.update(&bytes[..n]);
+        if let Some(output) = output.as_mut() {
+            output.write_all(&bytes[..n])?;
+        }
+    }
+    let now = input.metadata()?;
+    if count != meta.len()
+        || now.len() != meta.len()
+        || now.mtime() != meta.mtime()
+        || now.mtime_nsec() != meta.mtime_nsec()
+        || now.ctime() != meta.ctime()
+        || now.ctime_nsec() != meta.ctime_nsec()
+    {
+        bail!("UTM boot input changed while reading");
+    }
+    Ok(())
 }
 
 pub(super) fn plain_inventory(bundle: &Path) -> Result<()> {
@@ -342,6 +367,44 @@ pub(super) fn open_documents_with(
 }
 
 impl DocumentsCustody {
+    pub(super) const fn identity(&self) -> DirectoryIdentity {
+        DirectoryIdentity {
+            device: self.device,
+            inode: self.inode,
+        }
+    }
+
+    pub(super) fn require_receipt(&self, receipt: &OwnedImport) -> Result<()> {
+        if receipt.documents != Some(self.identity()) {
+            bail!("UTM Documents does not match the directory retained at import");
+        }
+        self.require_current()
+    }
+
+    /// Absence is about this exact basename in the original held parent,
+    /// never a failed path canonicalization or a broken provider query.
+    pub(super) fn require_package_absence(&self, receipt: &OwnedImport) -> Result<()> {
+        self.require_receipt(receipt)?;
+        let path = Path::new(&receipt.package);
+        if path.parent() != Some(self.path.as_path()) {
+            bail!("the recorded UTM package is not in the retained directory");
+        }
+        let name = CString::new(
+            path.file_name()
+                .context("UTM registered package has no basename")?
+                .as_bytes(),
+        )?;
+        match held_child(&self.fd, &name, libc::O_RDONLY | libc::O_NONBLOCK) {
+            Err(error)
+                if error
+                    .downcast_ref::<std::io::Error>()
+                    .is_some_and(|error| error.kind() == std::io::ErrorKind::NotFound) => {}
+            Err(error) => return Err(error).context("inspect exact registered UTM package entry"),
+            Ok(_) => bail!("UTM registered package still exists; deletion is unconfirmed"),
+        }
+        self.require_receipt(receipt)
+    }
+
     pub(super) fn require_current(&self) -> Result<()> {
         if self.path.canonicalize()? != self.path {
             bail!("UTM Documents became non-canonical");
@@ -403,7 +466,7 @@ pub(crate) fn state_root(root: &Path) -> Result<&Path> {
     Ok(base)
 }
 
-fn private_state_directory(path: &Path) -> Result<File> {
+pub(super) fn private_state_directory(path: &Path) -> Result<File> {
     let directory = owned_directory(path)?;
     if directory.metadata()?.mode() & 0o077 != 0 {
         bail!("UTM state directories must be owner-only");
@@ -559,7 +622,7 @@ pub(crate) fn import_stopped(
         bail!("UTM staging changed before import");
     }
     let initial = OwnedImport {
-        schema: 1,
+        schema: 2,
         owner: scope.owner.into(),
         machine: scope.machine.into(),
         generation: scope.generation.into(),
@@ -574,6 +637,10 @@ pub(crate) fn import_stopped(
         package_device: dir.metadata()?.dev(),
         package_inode: dir.metadata()?.ino(),
         config_sha256: staged.config_sha.clone(),
+        boot_digest: staged.boot_digest.clone(),
+        documents: Some(destination.identity()),
+        staging: Some(super::staging::inventory(&dir)?),
+        progress: ControlProgress::Idle,
     };
     if !canonical_package_spelling(&initial.package) {
         bail!("UTM staging path is not a safe canonical spelling");
@@ -634,6 +701,11 @@ pub(crate) fn import_stopped(
         .require_current()
         .context("recheck held UTM Documents after readback")?;
     Ok(receipt)
+}
+
+fn effective_uid() -> u32 {
+    // SAFETY: geteuid requires no arguments.
+    unsafe { libc::geteuid() }
 }
 
 #[cfg(test)]

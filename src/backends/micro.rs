@@ -8,8 +8,7 @@
 //! `FAKE_MICRO_*` failure modes). No live vmicro run is exercised by CI —
 //! live runs follow the vmicro project's own milestones.
 //!
-//! Contract (`docs/micro/contract.md` is a byte-identical copy of vmicro's
-//! `docs/contract.md` at vmicro `5b7caa4`, resynced by copying):
+//! Contract (see the vmicro project README):
 //! - `vmicro spawn` takes the JSON spawn spec on **stdin**
 //!   (image, cpu, `memory_mb`, vsock endpoint) — never argv, so
 //!   parameters do not appear in process listings;
@@ -32,7 +31,8 @@
 //! carried); exec/files/secrets travel over the vmicro serial control
 //! channel, never SSH.
 //!
-//! Per-VM layout: `$STATE_DIR/micro/<vm>/instance.conf` (0600 marker:
+//! Per-VM app record: `micro-meta/<vm>/instance.conf` on Linux;
+//! `micro/<vm>/instance.conf` on other hosts (0600 marker:
 //! BINARY, PID, CPU, `MEMORY_MB`, IMAGE) and vmicro's
 //! `$VMICRO_STATE_DIR/<vm>/instance.json`, where `VMICRO_STATE_DIR` is set to
 //! `$STATE_DIR/micro`. The control-socket path `<dir>/rpc.sock` is handed to
@@ -72,6 +72,22 @@ pub(crate) static MICRO: MicroBackend = MicroBackend;
 #[allow(clippy::redundant_pub_crate)]
 pub(crate) struct MicroBackend;
 
+#[cfg(target_os = "linux")]
+mod app_metadata_linux;
+#[cfg(target_os = "linux")]
+pub(crate) use app_metadata_linux::retirement::{
+    Key as LinuxRetirementKey, Snapshot as LinuxRetirementSnapshot, admit_stop as admit_linux_stop,
+    preview as preview_linux_retirement, purge as purge_linux_retirement,
+    stop as stop_linux_project_run, verify_stopped as verify_linux_stopped,
+};
+
+#[cfg(all(test, target_os = "linux"))]
+mod app_retirement_contract_tests;
+#[cfg(any(target_os = "macos", all(unix, test)))]
+mod vz_purge;
+#[cfg(all(test, target_os = "macos"))]
+pub(crate) use vz_purge::seed_preview_stop;
+
 fn clone_record(
     cfg: &Config,
     image: &str,
@@ -103,8 +119,10 @@ fn clone_record(
     // not on the first start
     cpu_count(&cfg.default_cpu)?;
     memory_mib(&cfg.default_memory_mb)?;
-    let dir = instance_dir(cfg, name);
-    private_dir(&dir)?;
+    #[cfg(target_os = "linux")]
+    if !registry_slot_vacant(cfg, name)? {
+        bail!("Linux micro slot is occupied; refusing adoption");
+    }
     let mut inst = BTreeMap::new();
     inst.insert("IMAGE".to_string(), image.to_string());
     if let Some(digest) = expected_digest {
@@ -116,9 +134,7 @@ fn clone_record(
         "MEMORY_MB".to_string(),
         cfg.default_memory_mb.trim().to_string(),
     );
-    let marker = dir.join(INSTANCE_FILE);
-    crate::fsx::write_atomic(&marker, &conf_text(&inst), 0o600)
-        .with_context(|| format!("cannot write {}", marker.display()))?;
+    write_instance(cfg, name, &inst, true)?;
     Ok(())
 }
 
@@ -132,28 +148,17 @@ pub(crate) fn clone_with_digest(
     clone_record(cfg, image, name, expected_digest)
 }
 
-/// Per-VM state root under the vmcrate state dir, shared with vmicro:
-/// [`vmicro_command`] exports it as `VMICRO_STATE_DIR`, so `<root>/<vm>/`
-/// holds vmcrate's registry marker ([`INSTANCE_FILE`]) next to the runtime's
-/// own files (see [`instance_dir`]). `<state>/micro` for a standalone VM,
-/// `<state>/p/<owner>/micro` for a project machine (`ProjectScope::open`).
+/// Engine runtime root under the vmcrate state dir. On Linux no app
+/// metadata, lock or config is written under this tree.
 const REGISTRY_ROOT: &str = "micro";
-/// The registry marker inside a per-VM dir, written by `clone_record` and
-/// the project spawn path: a 0600 `KEY=value` conf with `IMAGE`,
-/// `IMAGE_DIGEST`, `BINARY`, `CPU`, `MEMORY_MB` and — for a project
-/// machine — `PROJECT_INTENT`, `ATTEMPT_ID`, `EXPECTED_DISK_ID`,
-/// `OWNER_RUN_ID`, `DELEGATION` (`set_delegation`) and `PID`
-/// (`run_detached`).
+/// App-side registry marker: a private 0600 KEY=value conf.
 const INSTANCE_FILE: &str = "instance.conf";
-/// The per-VM control socket vmcrate passes as the spawn spec's
-/// `vsock_socket`, so it lands inside the per-VM dir vmcrate already
-/// manages: `<root>/<vm>/rpc.sock` (docs/micro/contract.md, "Instance
-/// registry and socket layout"; `run_detached` builds the path).
+/// Engine-owned control socket inside the runtime slot.
 #[cfg(unix)]
 const SOCKET_NAME: &str = "rpc.sock";
 
-/// Reserved vmicro exit codes (docs/micro/contract.md) — must stay in sync
-/// with the contract table and the shims.
+/// Reserved vmicro exit codes must stay in sync with the runtime contract
+/// and the shims.
 const EXIT_PROTOCOL: i32 = 126;
 const EXIT_DIAL: i32 = 127;
 const EXIT_DEADLINE: i32 = 128;
@@ -169,20 +174,64 @@ const SPAWN_EXIT_PATIENCE: Duration = Duration::from_secs(2);
 #[cfg(unix)]
 const SPAWN_POLL: Duration = Duration::from_millis(50);
 
-/// `$STATE_DIR/micro` — the shared vmcrate/vmicro per-VM root.
+/// Engine-owned runtime namespace, exported as `VMICRO_STATE_DIR`.
 fn instance_root(cfg: &Config) -> PathBuf {
     cfg.state_dir.join(REGISTRY_ROOT)
 }
 
-/// `$STATE_DIR/micro/<vm>` — one instance dir: vmcrate's `instance.conf`
-/// (see [`INSTANCE_FILE`]) beside the files vmicro writes there — its
-/// registry record `instance.json`, the [`SOCKET_NAME`] control socket, the
-/// VZ `overlay.img` and the created disk's `disk.json` identity
-/// (docs/micro/contract.md; `require_project_disk` and the project start
-/// path read the last two). The run log is not here: it is
-/// `<state>/logs/<vm>.log` (`State::log_file`).
+/// Engine slot containing instance.json, disk.json and the control socket.
 fn instance_dir(cfg: &Config, name: &str) -> PathBuf {
     instance_root(cfg).join(name)
+}
+
+/// The app namespace is disjoint from engine-owned files on Linux.
+fn app_instance_root(cfg: &Config) -> PathBuf {
+    #[cfg(target_os = "linux")]
+    {
+        cfg.state_dir.join("micro-meta")
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        instance_root(cfg)
+    }
+}
+
+fn app_instance_dir(cfg: &Config, name: &str) -> PathBuf {
+    app_instance_root(cfg).join(name)
+}
+
+#[allow(clippy::redundant_pub_crate)]
+pub(crate) fn app_instance_path(cfg: &Config, name: &str) -> PathBuf {
+    app_instance_dir(cfg, name).join(INSTANCE_FILE)
+}
+
+fn write_instance(
+    cfg: &Config,
+    name: &str,
+    record: &BTreeMap<String, String>,
+    create: bool,
+) -> Result<()> {
+    #[cfg(target_os = "linux")]
+    {
+        let canonical = conf_text(record);
+        if record
+            .values()
+            .any(|value| value.contains(['\n', '\r', '\0']))
+            || crate::state::parse_conf(&canonical) != *record
+        {
+            bail!("Linux app metadata contains a non-canonical value");
+        }
+        app_metadata_linux::write(cfg, name, &canonical, create)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        if create {
+            private_dir(&app_instance_dir(cfg, name))?;
+        }
+        let path = app_instance_path(cfg, name);
+        crate::fsx::write_atomic(&path, &conf_text(record), 0o600)
+            .with_context(|| format!("cannot write {}", path.display()))
+    }
 }
 
 const VMICRO_DIGEST_ENV: &str = "VMCRATE_MICRO_SHA256";
@@ -260,7 +309,28 @@ fn resolve_vmicro(cfg: &Config, expected: Option<&OsStr>) -> Result<PathBuf> {
     Ok(path)
 }
 
+#[cfg(all(test, target_os = "linux"))]
+#[derive(Clone)]
+enum TestEnginePin {
+    Inherit,
+    Explicit(Option<OsString>),
+}
+
+#[cfg(all(test, target_os = "linux"))]
+std::thread_local! {
+    // Unit fixtures pin only their exact synthetic executable. The production
+    // binary has no override, and no test mutates the process environment.
+    static TEST_EXPECTED_ENGINE_DIGEST: std::cell::RefCell<TestEnginePin> =
+        const { std::cell::RefCell::new(TestEnginePin::Inherit) };
+}
+
 fn vmicro_digest_expectation() -> Option<OsString> {
+    #[cfg(all(test, target_os = "linux"))]
+    if let TestEnginePin::Explicit(expectation) =
+        TEST_EXPECTED_ENGINE_DIGEST.with(|cell| cell.borrow().clone())
+    {
+        return expectation;
+    }
     std::env::var_os(VMICRO_DIGEST_ENV)
 }
 
@@ -290,8 +360,14 @@ fn validate_instance_name(name: &str) -> Result<()> {
 /// All names with an `instance.conf` registry marker, sorted. A missing
 /// registry root is an empty registry (nothing was created yet); anything
 /// else fails closed.
+#[cfg(target_os = "linux")]
 fn registry_names(cfg: &Config) -> Result<Vec<String>> {
-    let entries = match fs::read_dir(instance_root(cfg)) {
+    app_metadata_linux::names(cfg)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn registry_names(cfg: &Config) -> Result<Vec<String>> {
+    let entries = match fs::read_dir(app_instance_root(cfg)) {
         Ok(entries) => entries,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             return Ok(Vec::new());
@@ -299,17 +375,17 @@ fn registry_names(cfg: &Config) -> Result<Vec<String>> {
         Err(error) => {
             return Err(anyhow::Error::new(error).context(format!(
                 "cannot enumerate the micro instance registry in {}",
-                instance_root(cfg).display()
+                app_instance_root(cfg).display()
             )));
         }
     };
     let mut names = Vec::new();
     for entry in entries {
         let path = entry.map_err(anyhow::Error::from)?.path();
-        if path.join(INSTANCE_FILE).is_file()
-            && let Some(name) = path.file_name()
+        if let Some(name) = path.file_name().and_then(|name| name.to_str())
+            && registry_exists(cfg, name)?
         {
-            names.push(name.to_string_lossy().to_string());
+            names.push(name.to_owned());
         }
     }
     names.sort();
@@ -318,13 +394,29 @@ fn registry_names(cfg: &Config) -> Result<Vec<String>> {
 
 fn registry_exists(cfg: &Config, name: &str) -> Result<bool> {
     validate_instance_name(name)?;
-    Ok(instance_dir(cfg, name).join(INSTANCE_FILE).is_file())
+    #[cfg(target_os = "linux")]
+    {
+        app_metadata_linux::exists(cfg, name)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        Ok(app_instance_path(cfg, name).is_file())
+    }
 }
 
 /// An incomplete registry entry is not evidence that a name is free.
 /// A non-directory or symlink is never a usable registered instance.
 #[allow(clippy::redundant_pub_crate)]
 pub(crate) fn registry_slot_vacant(cfg: &Config, name: &str) -> Result<bool> {
+    validate_instance_name(name)?;
+    #[cfg(target_os = "linux")]
+    if app_metadata_linux::app_slot_exists(cfg, name)? {
+        return Ok(false);
+    }
+    runtime_slot_vacant(cfg, name)
+}
+
+fn runtime_slot_vacant(cfg: &Config, name: &str) -> Result<bool> {
     validate_instance_name(name)?;
     for path in [instance_root(cfg), instance_dir(cfg, name)] {
         match fs::symlink_metadata(path) {
@@ -342,6 +434,8 @@ pub(crate) fn registry_slot_vacant(cfg: &Config, name: &str) -> Result<bool> {
 #[allow(clippy::redundant_pub_crate)]
 pub(crate) fn require_project_purge_marker_absent(cfg: &Config, name: &str) -> Result<()> {
     crate::security::check_vm_name(name)?;
+    #[cfg(target_os = "linux")]
+    app_metadata_linux::require_no_legacy(cfg, name)?;
     let root = instance_root(cfg);
     let locks = root.join("locks");
     for path in [&root, &locks] {
@@ -487,7 +581,7 @@ pub(crate) fn validate_project_disk(
     if registry_slot_vacant(cfg, name)? {
         return Ok(());
     }
-    let path = instance_dir(cfg, name).join(INSTANCE_FILE);
+    let path = app_instance_path(cfg, name);
     if !fs::symlink_metadata(&path)?.is_file() {
         bail!("project instance metadata is not a regular file");
     }
@@ -510,30 +604,54 @@ pub(crate) fn set_project_spawn_intent(cfg: &Config, name: &str, intent: &str) -
     if intent == "create" {
         inst.remove("EXPECTED_DISK_ID");
     }
-    let path = instance_dir(cfg, name).join(INSTANCE_FILE);
-    crate::fsx::write_atomic(&path, &conf_text(&inst), 0o600)?;
-    Ok(())
+    write_instance(cfg, name, &inst, false)
 }
 
 #[allow(clippy::redundant_pub_crate)]
 pub(crate) fn set_project_attempt(cfg: &Config, name: &str, attempt: &str) -> Result<()> {
     let mut inst = read_instance(cfg, name)?;
     inst.insert("ATTEMPT_ID".into(), attempt.into());
-    let path = instance_dir(cfg, name).join(INSTANCE_FILE);
-    crate::fsx::write_atomic(&path, &conf_text(&inst), 0o600)?;
-    Ok(())
+    write_instance(cfg, name, &inst, false)
 }
 
 #[allow(clippy::redundant_pub_crate)]
 pub(crate) fn set_expected_disk_id(cfg: &Config, name: &str, disk_id: &str) -> Result<()> {
     let mut inst = read_instance(cfg, name)?;
     inst.insert("EXPECTED_DISK_ID".into(), disk_id.into());
-    let path = instance_dir(cfg, name).join(INSTANCE_FILE);
-    crate::fsx::write_atomic(&path, &conf_text(&inst), 0o600)?;
-    Ok(())
+    write_instance(cfg, name, &inst, false)
 }
 
-// Structural debt (r11-s4c inventory): the signature mirrors the pinned CLI/provider call shape; reshaping deferred to a dedicated brief.
+/// An authenticated engine completion retains its native lifecycle lock
+/// through the application registry write.
+#[allow(clippy::redundant_pub_crate)]
+pub(crate) struct PurgeCompletion {
+    #[cfg(target_os = "macos")]
+    proof: vz_purge::Verified,
+}
+
+impl PurgeCompletion {
+    #[cfg(target_os = "macos")]
+    pub(crate) fn recheck(&self) -> Result<()> {
+        self.proof.recheck()
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[allow(clippy::too_many_arguments)]
+#[allow(clippy::redundant_pub_crate)]
+pub(crate) fn purge_recovery(
+    cfg: &Config,
+    name: &str,
+    owner: &str,
+    generation: &str,
+    attempt_id: &str,
+    disk_id: &str,
+) -> Result<bool> {
+    let key = vz_purge::Binding::new(name, owner, generation, attempt_id, disk_id)?;
+    vz_purge::recovery(&instance_root(cfg), &key)
+}
+
+#[cfg(target_os = "macos")]
 #[allow(clippy::too_many_arguments)]
 #[allow(clippy::redundant_pub_crate)]
 pub(crate) fn purge_bound(
@@ -543,21 +661,10 @@ pub(crate) fn purge_bound(
     generation: &str,
     attempt_id: &str,
     disk_id: &str,
-) -> Result<()> {
-    validate_instance_name(name)?;
-    if !registry_slot_vacant(cfg, name)? {
-        let record = read_instance(cfg, name)?;
-        let meta: serde_json::Value = serde_json::from_str(
-            record
-                .get("DELEGATION")
-                .context("missing project binding")?,
-        )?;
-        if meta.get("owner_run_id").and_then(serde_json::Value::as_str) != Some(owner)
-            || meta.get("generation").and_then(serde_json::Value::as_str) != Some(generation)
-        {
-            bail!("refusing purge of foreign project binding '{name}'");
-        }
-    }
+) -> Result<PurgeCompletion> {
+    let key = vz_purge::Binding::new(name, owner, generation, attempt_id, disk_id)?;
+    let root = instance_root(cfg);
+    let prior = vz_purge::prepare(&root, &key)?;
     let out = super::run_bounded(
         vmicro_command(cfg)?.args([
             "purge",
@@ -571,6 +678,7 @@ pub(crate) fn purge_bound(
             owner,
             "--disk-id",
             disk_id,
+            "--flush-guest",
         ]),
         Duration::from_secs(30),
         "vmicro purge",
@@ -578,7 +686,31 @@ pub(crate) fn purge_bound(
     if !out.status.success() {
         bail!("{}", micro_exit_error("vmicro purge", &out));
     }
-    Ok(())
+    Ok(PurgeCompletion {
+        proof: vz_purge::verify(&root, &key, prior, &out.stdout)?,
+    })
+}
+
+/// The generic typed VZ completion is never available on other hosts.
+/// Linux has its own exact retirement transaction; other platforms must
+/// not dispatch a legacy Purge or infer completion from its exit status.
+#[allow(clippy::too_many_arguments)]
+#[cfg(not(target_os = "macos"))]
+#[allow(clippy::redundant_pub_crate)]
+pub(crate) fn purge_bound(
+    _cfg: &Config,
+    name: &str,
+    _owner: &str,
+    _generation: &str,
+    _attempt_id: &str,
+    _disk_id: &str,
+) -> Result<PurgeCompletion> {
+    validate_instance_name(name)?;
+    #[cfg(target_os = "linux")]
+    let reason = "Linux micro Destroy is on HOLD until a typed retirement receipt can be verified";
+    #[cfg(not(target_os = "linux"))]
+    let reason = "Managed micro Destroy is on HOLD: this host has no verified typed retirement";
+    crate::application::exit::fail(crate::application::exit::Failure::Unsupported, reason)
 }
 
 #[allow(clippy::redundant_pub_crate)]
@@ -638,16 +770,28 @@ fn require_retained_project_disk(
 
 /// Read the instance metadata (0600 `instance.conf`, written by `clone` /
 /// `run_detached` / `set_resources`).
-fn read_instance(cfg: &Config, name: &str) -> Result<BTreeMap<String, String>> {
+#[allow(clippy::redundant_pub_crate)]
+pub(crate) fn read_instance(cfg: &Config, name: &str) -> Result<BTreeMap<String, String>> {
     validate_instance_name(name)?;
-    let path = instance_dir(cfg, name).join(INSTANCE_FILE);
-    let src = fs::read_to_string(&path).with_context(|| {
-        format!(
-            "VM '{name}' is not a micro instance (missing {}); clone it first",
-            path.display()
-        )
+    #[cfg(target_os = "linux")]
+    let src = app_metadata_linux::read(cfg, name).with_context(|| {
+        format!("VM '{name}' is not a micro instance with verified app metadata")
     })?;
-    Ok(crate::state::parse_conf(&src))
+    #[cfg(not(target_os = "linux"))]
+    let src = fs::read_to_string(app_instance_path(cfg, name))
+        .with_context(|| format!("VM '{name}' is not a micro instance; clone it first"))?;
+    #[cfg(target_os = "linux")]
+    {
+        let fields = crate::state::parse_conf(&src);
+        if conf_text(&fields) != src {
+            bail!("Linux app metadata is not a canonical record; state preserved");
+        }
+        Ok(fields)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        Ok(crate::state::parse_conf(&src))
+    }
 }
 
 #[cfg(unix)]
@@ -711,7 +855,7 @@ fn micro_exit_error(operation: &str, status: &std::process::Output) -> String {
     match meaning {
         Some((code, meaning)) => format!(
             "{operation} failed ({code}: {meaning}): {detail} \
-             (vmicro contract exit code {code}, see docs/micro/contract.md)"
+             (vmicro contract exit code {code}, see https://github.com/veltile/vmicro#command-contract)"
         ),
         None => format!("{operation} failed ({}): {detail}", status.status),
     }
@@ -884,6 +1028,53 @@ fn spawn_spec_json(
     Ok(spec.to_string())
 }
 
+/// Return whether this is an exact managed Linux handoff. Partial project
+/// fields are not a standalone request. The engine repeats the checks.
+#[cfg(target_os = "linux")]
+fn validate_linux_launch_record(
+    cfg: &Config,
+    name: &str,
+    record: &BTreeMap<String, String>,
+) -> Result<bool> {
+    let Some(intent) = record.get("PROJECT_INTENT") else {
+        if record.contains_key("OWNER_RUN_ID") || record.contains_key("ATTEMPT_ID") {
+            bail!("partial managed Linux launch record; preserving metadata");
+        }
+        return Ok(false);
+    };
+    let meta: DelegationMeta = serde_json::from_str(instance_value(record, "DELEGATION")?)?;
+    let owner = instance_value(record, "OWNER_RUN_ID")?;
+    let attempt = instance_value(record, "ATTEMPT_ID")?;
+    let disk = instance_value(record, "EXPECTED_DISK_ID")?;
+    let digest = instance_value(record, "IMAGE_DIGEST")?;
+    let hex = |s: &str, width| {
+        s.len() == width
+            && s.bytes().any(|byte| byte != b'0')
+            && s.bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    };
+    if owner != meta.owner_run_id
+        || meta.cmd != ["project"]
+        || record.contains_key("PID")
+        || !owner.strip_prefix('p').is_some_and(|id| hex(id, 64))
+        || !hex(&meta.generation, 32)
+        || !hex(attempt, 32)
+        || !hex(disk, 32)
+        || !digest
+            .strip_prefix("sha256:")
+            .is_some_and(|hash| hex(hash, 64))
+    {
+        bail!("invalid managed Linux launch binding; preserving metadata");
+    }
+    match intent.as_str() {
+        "create" if disk == attempt && runtime_slot_vacant(cfg, name)? => {}
+        "resume" => {}
+        _ => bail!("unverified Linux launch intent or occupied Create slot; preserving state"),
+    }
+    require_project_capabilities(cfg)?;
+    Ok(true)
+}
+
 /// Host-side delegation metadata as written by [`set_delegation`]. Unknown
 /// keys are a metadata corruption, not an optional extension.
 #[cfg(unix)]
@@ -908,9 +1099,7 @@ pub(crate) fn set_delegation(
         serde_json::json!({"owner_run_id": owner_run_id, "generation": generation, "cmd": cmd});
     inst.insert("OWNER_RUN_ID".into(), owner_run_id.into());
     inst.insert("DELEGATION".into(), data.to_string());
-    let path = instance_dir(cfg, name).join(INSTANCE_FILE);
-    crate::fsx::write_atomic(&path, &conf_text(&inst), 0o600)
-        .with_context(|| format!("cannot update {}", path.display()))
+    write_instance(cfg, name, &inst, false)
 }
 
 #[allow(clippy::redundant_pub_crate)]
@@ -918,7 +1107,9 @@ pub(crate) fn require_project_capabilities(cfg: &Config) -> Result<()> {
     require_bound_spawn(cfg, true)
 }
 
-fn require_bound_spawn(cfg: &Config, project: bool) -> Result<()> {
+/// Capabilities describe the pinned executable. Launch-tool readiness is
+/// deliberately not a prerequisite for retiring already-owned Linux state.
+fn read_capabilities(cfg: &Config) -> Result<serde_json::Value> {
     let output = super::run_bounded(
         vmicro_command(cfg)?.arg("capabilities"),
         QUERY_TIMEOUT,
@@ -932,10 +1123,60 @@ fn require_bound_spawn(cfg: &Config, project: bool) -> Result<()> {
         .get("schema_version")
         .and_then(serde_json::Value::as_u64)
         != Some(1)
-        || capability
-            .get("delegated_spawn")
-            .and_then(serde_json::Value::as_bool)
-            != Some(true)
+    {
+        bail!("vmicro/provider does not advertise generation-bound delegation");
+    }
+    Ok(capability)
+}
+
+#[cfg(target_os = "linux")]
+fn require_linux_implementation(capability: &serde_json::Value) -> Result<()> {
+    if capability["managed_firecracker_lifecycle_implementation_v2"].as_bool() != Some(true) {
+        bail!(
+            "versioned managed Firecracker lifecycle implementation is unavailable; Linux project operations are on HOLD"
+        );
+    }
+    Ok(())
+}
+
+/// Existing exact Linux Stop/Purge admission uses the versioned, externally
+/// pinned engine implementation, not fresh host launch capacity. Callers
+/// must still independently verify the exact held state and terminal chain.
+#[cfg(target_os = "linux")]
+fn require_linux_retirement_capabilities(cfg: &Config) -> Result<()> {
+    require_linux_engine_pin()?;
+    // vmicro_command rehashes the independently supplied expectation for
+    // this capability query; every later backend command repeats the pin.
+    require_linux_implementation(&read_capabilities(cfg)?)
+}
+
+#[cfg(target_os = "linux")]
+fn require_linux_engine_pin() -> Result<()> {
+    if vmicro_digest_expectation().is_none() {
+        bail!("managed Linux lifecycle requires an externally pinned vmicro SHA-256");
+    }
+    Ok(())
+}
+
+fn require_bound_spawn(cfg: &Config, project: bool) -> Result<()> {
+    #[cfg(target_os = "linux")]
+    if project {
+        require_linux_engine_pin()?;
+    }
+    let capability = read_capabilities(cfg)?;
+    #[cfg(target_os = "linux")]
+    if project {
+        require_linux_implementation(&capability)?;
+        if capability["managed_firecracker_lifecycle_v2"].as_bool() != Some(true) {
+            bail!(
+                "qualified managed Firecracker lifecycle is unavailable; Linux project growth is on HOLD"
+            );
+        }
+    }
+    if capability
+        .get("delegated_spawn")
+        .and_then(serde_json::Value::as_bool)
+        != Some(true)
     {
         bail!("vmicro/provider does not advertise generation-bound delegation");
     }
@@ -1022,6 +1263,8 @@ fn read_delegated_status(
     name: &str,
     remaining: impl FnOnce() -> Result<Duration>,
 ) -> Result<DelegatedStatusReply> {
+    #[cfg(target_os = "linux")]
+    app_metadata_linux::require_no_legacy(cfg, name)?;
     if crate::api::vm_backend_kind(cfg, name)? != BackendKind::Micro {
         bail!("delegation backend binding mismatch for '{name}'");
     }
@@ -1228,6 +1471,7 @@ impl std::ops::Deref for DelegatedObservation {
 // Structural debt (r11-s4c inventory): the signature mirrors the pinned CLI/provider call shape; reshaping deferred to a dedicated brief.
 #[allow(clippy::too_many_arguments)]
 #[allow(clippy::redundant_pub_crate)]
+#[cfg(not(target_os = "linux"))]
 pub(crate) fn stop_bound(
     cfg: &Config,
     name: &str,
@@ -1257,6 +1501,9 @@ pub(crate) fn stop_bound(
     if flush_guest {
         command.arg("--flush-guest");
     }
+    #[cfg(target_os = "macos")]
+    let out = super::checked_stop_command::run(&mut command)?;
+    #[cfg(not(target_os = "macos"))]
     let out = super::run_bounded(&mut command, Duration::from_secs(12), "vmicro bound stop")?;
     if !out.status.success() {
         bail!("{}", micro_exit_error("vmicro lease stop", &out));
@@ -1276,6 +1523,23 @@ pub(crate) fn stop_bound(
         bail!("runtime did not confirm absence for lease '{name}'");
     }
     Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn await_linux_supervisor(child: &mut std::process::Child) -> Result<()> {
+    let deadline = std::time::Instant::now() + Duration::from_secs(130);
+    loop {
+        match child.try_wait()? {
+            Some(status) if status.success() => return Ok(()),
+            Some(status) => {
+                bail!("managed Linux supervisor refused launch: {status}; preserving state")
+            }
+            None if std::time::Instant::now() >= deadline => {
+                bail!("managed Linux supervisor handoff timed out; preserving uncertain state");
+            }
+            None => std::thread::sleep(SPAWN_POLL),
+        }
+    }
 }
 
 impl Backend for MicroBackend {
@@ -1412,10 +1676,7 @@ impl Backend for MicroBackend {
         let mut inst = read_instance(cfg, name)?;
         inst.insert("CPU".to_string(), cpu.to_string());
         inst.insert("MEMORY_MB".to_string(), memory_mb.to_string());
-        let path = instance_dir(cfg, name).join(INSTANCE_FILE);
-        crate::fsx::write_atomic(&path, &conf_text(&inst), 0o600)
-            .with_context(|| format!("cannot update {}", path.display()))?;
-        Ok(())
+        write_instance(cfg, name, &inst, false)
     }
 
     /// vmicro owns the disk layer: there is no adapter-level disk to resize.
@@ -1435,6 +1696,12 @@ impl Backend for MicroBackend {
 
     /// Stop only an instance whose runtime state can be observed.
     fn stop_checked(&self, cfg: &Config, name: &str, timeout: Duration) -> Result<()> {
+        #[cfg(target_os = "linux")]
+        if registry_exists(cfg, name)? && read_instance(cfg, name)?.contains_key("PROJECT_INTENT") {
+            bail!(
+                "Linux project Stop requires the exact owner and attempt; use the checked project path"
+            );
+        }
         let started = std::time::Instant::now();
         let state = self.state_checked_timeout(cfg, name, timeout.min(QUERY_TIMEOUT))?;
         match state.as_deref() {
@@ -1494,6 +1761,13 @@ impl Backend for MicroBackend {
         let _ = self.delete_checked_timeout(cfg, name, QUERY_TIMEOUT);
     }
 
+    #[cfg(target_os = "linux")]
+    fn delete_checked_timeout(&self, _cfg: &Config, name: &str, _timeout: Duration) -> Result<()> {
+        validate_instance_name(name)?;
+        bail!("Linux micro deletion is on HOLD until exact typed engine retirement is available")
+    }
+
+    #[cfg(not(target_os = "linux"))]
     fn delete_checked_timeout(&self, cfg: &Config, name: &str, timeout: Duration) -> Result<()> {
         validate_instance_name(name)?;
         self.stop_checked(cfg, name, timeout)?;
@@ -1534,12 +1808,26 @@ impl Backend for MicroBackend {
         if !registry_exists(cfg, name)? {
             bail!("VM '{name}' is not a micro instance (missing {INSTANCE_FILE}); clone it first");
         }
+        #[cfg(not(target_os = "linux"))]
         match self.state_checked(cfg, name)?.as_deref() {
             Some("stopped") => {}
             Some("running") => bail!("VM '{name}' is already running"),
             other => bail!("cannot start VM '{name}': runtime state is uncertain ({other:?})"),
         }
         let inst = read_instance(cfg, name)?;
+        #[cfg(target_os = "linux")]
+        let managed = validate_linux_launch_record(cfg, name, &inst)?;
+        // The managed Linux engine acquires its own exact lifecycle lock,
+        // validates retained history, and publishes READY only after
+        // commitment. No ownerless status guess is a launch prerequisite.
+        #[cfg(target_os = "linux")]
+        if !managed {
+            match self.state_checked(cfg, name)?.as_deref() {
+                Some("stopped") => {}
+                Some("running") => bail!("VM '{name}' is already running"),
+                other => bail!("cannot start VM '{name}': runtime state is uncertain ({other:?})"),
+            }
+        }
         let dir = instance_dir(cfg, name);
         let socket = dir.join(SOCKET_NAME);
         let overlay = dir.join("overlay.img");
@@ -1567,6 +1855,15 @@ impl Backend for MicroBackend {
                 .context("failed to write the vmicro spawn spec")?;
         }
         let pid = child.id();
+        #[cfg(target_os = "linux")]
+        if managed {
+            // Unlike a detached legacy launcher, vmicro spawn is a
+            // transient supervisor handshake. Polling status before it
+            // exits races the worker's held lifecycle lock and is not
+            // liveness evidence. Never kill or retry the worker on timeout.
+            await_linux_supervisor(&mut child)?;
+            return Ok(pid);
+        }
         // early-exit watch: a broken spawn dies within milliseconds
         let deadline = std::time::Instant::now() + SPAWN_EXIT_PATIENCE;
         while std::time::Instant::now() < deadline {
@@ -1601,13 +1898,11 @@ impl Backend for MicroBackend {
         // deliberately drop the still-running child handle: the CLI parent
         // exits right after the spawn and the child (own process group)
         // re-parents on exit — no zombie, same contract as the vetu path.
-        // The recorded PID is bookkeeping only; liveness is `vmicro status`.
+        // The standalone/non-Linux bookkeeping PID is never liveness.
         let mut inst = inst;
         inst.insert("PID".to_string(), pid.to_string());
         inst.insert("BINARY".to_string(), cfg.micro_bin.clone());
-        let marker = instance_dir(cfg, name).join(INSTANCE_FILE);
-        crate::fsx::write_atomic(&marker, &conf_text(&inst), 0o600)
-            .with_context(|| format!("cannot update {}", marker.display()))?;
+        write_instance(cfg, name, &inst, false)?;
         Ok(pid)
     }
 
@@ -1973,7 +2268,10 @@ mod tests {
         };
         let err = failure(EXIT_PROTOCOL);
         assert!(err.contains("protocol violation"), "{err}");
-        assert!(err.contains("docs/micro/contract.md"), "{err}");
+        assert!(
+            err.contains("https://github.com/veltile/vmicro#command-contract"),
+            "{err}"
+        );
         assert!(err.contains("bad-thing-happened"), "{err}");
         let err = failure(EXIT_DIAL);
         assert!(err.contains("dial/connect failure"), "{err}");
@@ -2044,6 +2342,32 @@ mod tests {
             default_memory_mb: "1024".into(),
             state_dir: PathBuf::new(),
         }
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn generic_managed_purge_refuses_before_runtime_or_state_access() {
+        use crate::application::exit::{CommandError, Failure};
+        let dir = crate::testutil::TempDir::new(&std::env::temp_dir(), "untyped-purge");
+        let mut cfg = test_cfg();
+        cfg.state_dir = dir.path().join("state");
+        cfg.micro_bin = dir.path().join("missing-engine").display().to_string();
+        let error = purge_bound(
+            &cfg,
+            "worker",
+            "owner",
+            "12345678",
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        )
+        .err()
+        .unwrap();
+        assert_eq!(
+            error.downcast_ref::<CommandError>().unwrap().failure,
+            Failure::Unsupported
+        );
+        assert!(!cfg.state_dir.exists());
+        assert!(!Path::new(&cfg.micro_bin).exists());
     }
 
     #[test]
@@ -2132,9 +2456,19 @@ if [ -f "$FAKE/mode-exit" ]; then
 fi
 case "$cmd" in
   --version|-V) echo "vmicro 0.1.0-fake sha256-0123abcd"; exit 0 ;;
+  capabilities)
+    qualified=false
+    if [ -f "$FAKE/qualified-linux-lifecycle" ]; then qualified=true; fi
+    if [ -f "$FAKE/implementation-only-linux-lifecycle" ]; then
+      printf '{{"schema_version":1,"delegated_spawn":false,"project_flush":false,"managed_firecracker_lifecycle_implementation_v2":true,"managed_firecracker_lifecycle_v2":false,"helpers":{{"process_identity":false,"disk_id":false,"intent":false}}}}\n'
+    else
+      printf '{{"schema_version":1,"delegated_spawn":true,"project_flush":true,"managed_firecracker_lifecycle_implementation_v2":%s,"managed_firecracker_lifecycle_v2":%s,"helpers":{{"process_identity":true,"disk_id":true,"intent":true}}}}\n' "$qualified" "$qualified"
+    fi
+    exit 0 ;;
   spawn)
     spec=$(cat)
     printf '%s\n' "$spec" > "$FAKE/spawn-spec.json"
+    if [ -f "$FAKE/mode-spawn-delay" ]; then sleep "$(cat "$FAKE/mode-spawn-delay")"; fi
     name=$(printf '%s' "$spec" | sed -n 's/.*"name":"\([^"]*\)".*/\1/p')
     if [ -f "$FAKE/mode-spawn-exit" ]; then
       echo "fake vmicro spawn failure" >&2
@@ -2366,7 +2700,7 @@ exit 2
             Some("sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),
         )
         .unwrap();
-        let conf = fs::read_to_string(instance_dir(&cfg, "vm-digest").join(INSTANCE_FILE)).unwrap();
+        let conf = fs::read_to_string(app_instance_path(&cfg, "vm-digest")).unwrap();
         assert!(conf.contains("IMAGE_DIGEST=sha256:aaaaaaaa"));
         let mut inst = read_instance(&cfg, "vm-digest").unwrap();
         let spec = spawn_spec_json(
@@ -2407,7 +2741,7 @@ exit 2
             .clone(&cfg, image.to_str().unwrap(), "vm-no-gen")
             .unwrap();
         fs::write(fake_dir(&dir).join("state.vm-no-gen"), "running").unwrap();
-        let metadata = instance_dir(&cfg, "vm-no-gen").join(INSTANCE_FILE);
+        let metadata = app_instance_path(&cfg, "vm-no-gen");
         // Make the shim emit a valid status record without generation.
         fs::write(fake_dir(&dir).join("mode-no-generation"), "1").unwrap();
         let err = backend
@@ -2434,7 +2768,7 @@ exit 2
             MICRO.clone(&cfg, image.to_str().unwrap(), name).unwrap();
             set_mode(&dir, "state.vm-followup", "running");
             set_mode(&dir, "mode-status-followup", followup);
-            let metadata = instance_dir(&cfg, name).join(INSTANCE_FILE);
+            let metadata = app_instance_path(&cfg, name);
             let saved = fs::read(&metadata).unwrap();
             let result = MICRO.stop_checked(&cfg, name, Duration::from_secs(5));
             let calls = calls_log(&dir);
@@ -2483,7 +2817,7 @@ exit 2
             !calls.lines().any(|line| line.starts_with("stop ")),
             "{calls}"
         );
-        assert!(instance_dir(&cfg, name).join(INSTANCE_FILE).is_file());
+        assert!(app_instance_path(&cfg, name).is_file());
     }
 
     #[test]
@@ -2497,9 +2831,10 @@ exit 2
         set_mode(&dir, "state.vm-ambiguous", "stopped");
         set_mode(&dir, "mode-stop-exit", "129");
         let slot = instance_dir(&cfg, name);
-        let meta = slot.join(INSTANCE_FILE);
+        let meta = app_instance_path(&cfg, name);
         let before = fs::read(&meta).unwrap();
         let overlay = slot.join("overlay.img");
+        fs::create_dir_all(&slot).unwrap();
         fs::write(&overlay, b"owned synthetic overlay").unwrap();
         let error = MICRO
             .stop_checked(&cfg, name, Duration::from_secs(5))
@@ -2515,6 +2850,276 @@ exit 2
                 .count(),
             1
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    struct TestPinGuard(TestEnginePin);
+
+    #[cfg(target_os = "linux")]
+    impl TestPinGuard {
+        fn set(pin: Option<OsString>) -> Self {
+            Self(
+                TEST_EXPECTED_ENGINE_DIGEST.with(|cell| cell.replace(TestEnginePin::Explicit(pin))),
+            )
+        }
+
+        #[allow(clippy::unwrap_used)] // test helper pins the exact fixture bytes
+        fn fixture(cfg: &Config) -> Self {
+            let pin = format!("{:x}", Sha256::digest(fs::read(&cfg.micro_bin).unwrap()));
+            Self::set(Some(pin.into()))
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    impl Drop for TestPinGuard {
+        fn drop(&mut self) {
+            let _ = TEST_EXPECTED_ENGINE_DIGEST
+                .with(|cell| cell.replace(std::mem::replace(&mut self.0, TestEnginePin::Inherit)));
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[allow(clippy::unwrap_used)] // fixture construction: same as test-body assertions
+    fn managed_linux_fixture() -> (TempDir, Config, String, String, String) {
+        let dir = tmpdir("micro-meta");
+        write_shim(&dir);
+        let cfg = new_cfg(&dir);
+        let owner = format!("p{}", "1".repeat(64));
+        let generation = "2".repeat(32);
+        let attempt = "3".repeat(32);
+        let image = local_image(&dir);
+        clone_with_digest(
+            &cfg,
+            image.to_str().unwrap(),
+            "dev",
+            Some(&format!("sha256:{}", "4".repeat(64))),
+        )
+        .unwrap();
+        set_project_spawn_intent(&cfg, "dev", "create").unwrap();
+        set_project_attempt(&cfg, "dev", &attempt).unwrap();
+        set_expected_disk_id(&cfg, "dev", &attempt).unwrap();
+        set_delegation(&cfg, "dev", &owner, &generation, &["project".into()]).unwrap();
+        (dir, cfg, owner, generation, attempt)
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn managed_linux_app_record_and_engine_destination_are_disjoint_after_fake_handoff() {
+        use std::os::unix::fs::MetadataExt as _;
+        let (dir, cfg, owner, generation, attempt) = managed_linux_fixture();
+        let _pin = TestPinGuard::fixture(&cfg);
+        let path = app_instance_path(&cfg, "dev");
+        let before = fs::read(&path).unwrap();
+        let before_record = fs::metadata(&path).unwrap();
+        set_mode(&dir, "qualified-linux-lifecycle", "true");
+        assert!(runtime_slot_vacant(&cfg, "dev").unwrap());
+        let pid = MICRO
+            .run_detached(&cfg, &["dev".into()], &dir.join("spawn.log"))
+            .unwrap();
+        assert!(pid > 0);
+        let after_record = fs::metadata(&path).unwrap();
+        assert_eq!(before_record.ino(), after_record.ino());
+        assert_eq!(before_record.mode() & 0o777, 0o600);
+        assert_eq!(fs::read(&path).unwrap(), before);
+        assert!(!read_instance(&cfg, "dev").unwrap().contains_key("PID"));
+        assert!(runtime_slot_vacant(&cfg, "dev").unwrap());
+        assert_eq!(path, cfg.state_dir.join("micro-meta/dev/instance.conf"));
+        assert_eq!(
+            spawn_spec(&dir),
+            serde_json::json!({
+                "name": "dev",
+                "image": dir.join("base.img").to_string_lossy(),
+                "cpu": 2,
+                "memory_mb": 1024,
+                "vsock_port_id": 1024,
+                "owner_run_id": owner,
+                "generation": generation,
+                "attempt_id": attempt,
+                "disk_id": attempt,
+                "intent": "create",
+                "image_digest": format!("sha256:{}", "4".repeat(64)),
+                "vsock_socket": cfg.state_dir.join("micro/dev/rpc.sock").to_string_lossy(),
+                "overlay": cfg.state_dir.join("micro/dev/overlay.img").to_string_lossy()
+            })
+        );
+        assert!(!calls_log(&dir).contains("purge"));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn managed_linux_handoff_waits_for_delayed_supervisor_refusal() {
+        let (dir, cfg, _, _, _) = managed_linux_fixture();
+        let _pin = TestPinGuard::fixture(&cfg);
+        let marker = app_instance_path(&cfg, "dev");
+        let original = fs::read(&marker).unwrap();
+        set_mode(&dir, "qualified-linux-lifecycle", "true");
+        set_mode(&dir, "mode-spawn-delay", "2.1");
+        set_mode(&dir, "mode-spawn-exit", "2");
+        assert!(
+            MICRO
+                .run_detached(&cfg, &["dev".into()], &dir.join("spawn.log"))
+                .is_err()
+        );
+        assert_eq!(fs::read(&marker).unwrap(), original);
+        assert!(
+            calls_log(&dir)
+                .lines()
+                .any(|line| line.starts_with("spawn"))
+        );
+        assert!(
+            !calls_log(&dir)
+                .lines()
+                .any(|line| line.starts_with("status"))
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_growth_missing_or_wrong_engine_pin_refuses_before_candidate_invocation() {
+        let (dir, cfg, _, _, _) = managed_linux_fixture();
+        set_mode(&dir, "qualified-linux-lifecycle", "true");
+        let before = calls_log(&dir);
+        {
+            let _pin = TestPinGuard::set(None);
+            assert!(
+                require_project_capabilities(&cfg)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("externally pinned")
+            );
+        }
+        {
+            let _pin = TestPinGuard::set(Some("0".repeat(64).into()));
+            assert!(
+                require_project_capabilities(&cfg)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("SHA-256 mismatch")
+            );
+        }
+        assert_eq!(calls_log(&dir), before);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_implementation_capability_does_not_admit_growth_without_host_readiness() {
+        let (dir, cfg, _, _, _) = managed_linux_fixture();
+        let _pin = TestPinGuard::fixture(&cfg);
+        set_mode(&dir, "implementation-only-linux-lifecycle", "true");
+        let error = require_project_capabilities(&cfg).unwrap_err().to_string();
+        assert!(error.contains("Linux project growth is on HOLD"), "{error}");
+        assert!(
+            !calls_log(&dir)
+                .lines()
+                .any(|line| line.starts_with("spawn"))
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn managed_linux_legacy_mixed_and_unqualified_engine_never_spawn_or_delete() {
+        let (dir, cfg, owner, generation, attempt) = managed_linux_fixture();
+        let _pin = TestPinGuard::fixture(&cfg);
+        let path = app_instance_path(&cfg, "dev");
+        let before = fs::read(&path).unwrap();
+        assert!(
+            require_project_capabilities(&cfg)
+                .unwrap_err()
+                .to_string()
+                .contains("on HOLD")
+        );
+        assert!(
+            MICRO
+                .run_detached(&cfg, &["dev".into()], &dir.join("spawn.log"))
+                .is_err()
+        );
+        assert!(!dir.join("spawn.log").exists());
+        let legacy = instance_dir(&cfg, "dev");
+        fs::create_dir_all(&legacy).unwrap();
+        fs::write(legacy.join(INSTANCE_FILE), b"foreign sentinel").unwrap();
+        assert!(registry_slot_vacant(&cfg, "dev").is_err());
+        assert!(read_instance(&cfg, "dev").is_err());
+        assert!(set_project_spawn_intent(&cfg, "dev", "resume").is_err());
+        assert!(purge_bound(&cfg, "dev", &owner, &generation, &attempt, &attempt).is_err());
+        assert!(
+            MICRO
+                .delete_checked_timeout(&cfg, "dev", Duration::from_secs(1))
+                .is_err()
+        );
+        assert_eq!(
+            fs::read(legacy.join(INSTANCE_FILE)).unwrap(),
+            b"foreign sentinel"
+        );
+        assert_eq!(fs::read(&path).unwrap(), before);
+        assert!(
+            !calls_log(&dir)
+                .lines()
+                .any(|line| matches!(line, "spawn") || line.starts_with("purge "))
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn managed_linux_unresolved_metadata_transaction_stays_on_hold() {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        let (_dir, cfg, _, _, _) = managed_linux_fixture();
+        let path = app_instance_path(&cfg, "dev");
+        let before = fs::read(&path).unwrap();
+        let pending = path.with_extension("conf.pending");
+        let interrupted = fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .mode(0o600)
+            .open(&pending)
+            .unwrap();
+        drop(interrupted);
+        assert!(read_instance(&cfg, "dev").is_err());
+        assert!(set_project_spawn_intent(&cfg, "dev", "resume").is_err());
+        assert!(pending.is_file());
+        assert_eq!(fs::read(&path).unwrap(), before);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "cross-repository preflight fixture; requires a fresh private ext-family export directory"]
+    fn export_canonical_linux_app_handoff_fixture() {
+        let dir = tmpdir("linux-metadata-export");
+        write_shim(&dir);
+        set_mode(&dir, "qualified-linux-lifecycle", "true");
+        let scope = PathBuf::from(std::env::var_os("VMCRATE_TEST_LINUX_HANDOFF_EXPORT").unwrap());
+        let mut cfg = new_cfg(&dir);
+        let _pin = TestPinGuard::fixture(&cfg);
+        cfg.state_dir = scope.join("project");
+        let image = scope.join("image");
+        let name = "dev";
+        let owner = format!("p{}", "1".repeat(64));
+        let generation = "2".repeat(32);
+        let attempt = "3".repeat(32);
+        let digest = crate::api::micro_bundle_digest(&image).unwrap();
+        clone_with_digest(&cfg, image.to_str().unwrap(), name, Some(&digest)).unwrap();
+        set_project_spawn_intent(&cfg, name, "create").unwrap();
+        set_project_attempt(&cfg, name, &attempt).unwrap();
+        set_expected_disk_id(&cfg, name, &attempt).unwrap();
+        set_delegation(&cfg, name, &owner, &generation, &["project".into()]).unwrap();
+        let record = read_instance(&cfg, name).unwrap();
+        assert!(validate_linux_launch_record(&cfg, name, &record).unwrap());
+        assert!(runtime_slot_vacant(&cfg, name).unwrap());
+        let engine = instance_dir(&cfg, name);
+        let spec = spawn_spec_json(
+            &record,
+            name,
+            &engine.join(SOCKET_NAME),
+            &engine.join("overlay.img"),
+        )
+        .unwrap();
+        let path = scope.join("spawn-spec.json");
+        let mut output = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path)
+            .unwrap();
+        output.write_all(spec.as_bytes()).unwrap();
+        output.sync_all().unwrap();
     }
 
     #[test]
@@ -2826,6 +3431,7 @@ exit 2
         assert!(err.contains("vmicro serial control channel"), "{err}");
     }
 
+    #[cfg(not(target_os = "linux"))]
     #[test]
     fn delete_stops_and_removes_the_instance_dir() {
         let dir = tmpdir("micro-delete");

@@ -225,6 +225,15 @@ fn project_json(f: &Fixture) -> std::path::PathBuf {
 }
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+fn stop_receipt(f: &Fixture, name: &str) -> std::path::PathBuf {
+    let registry: serde_json::Value =
+        serde_json::from_slice(&fs::read(project_json(f)).unwrap()).unwrap();
+    let attempt = registry["machines"][name]["attempt_id"].as_str().unwrap();
+    f.project_dir
+        .join(format!("micro/receipts/{name}/{attempt}.json"))
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 fn set_phase(f: &Fixture, machine: &str, phase: &str) {
     let path = project_json(f);
     let mut state: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
@@ -335,7 +344,7 @@ fn interrupted_start_requires_terminal_proof_before_resume() {
     let f = fixture("r5", &["w"]);
     set_phase(&f, "w", "starting");
     let _ = fs::remove_file(f.env.tmp.join("fake/state.w"));
-    let _ = fs::remove_file(f.project_dir.join("micro/receipts/w.json"));
+    fs::remove_file(stop_receipt(&f, "w")).unwrap();
     let project = project_json(&f);
     let disk = f.slot.join("disk.json");
     let before = byte_snapshot(&[&project, &f.conf, &f.overlay, &disk]);
@@ -641,7 +650,7 @@ fn resume_from_interrupted_stop_without_receipt_refuses_without_mutation() {
     let f = fixture("r19", &["w"]);
     set_phase(&f, "w", "stopping");
     let _ = fs::remove_file(f.env.tmp.join("fake/state.w"));
-    let _ = fs::remove_file(f.project_dir.join("micro/receipts/w.json"));
+    fs::remove_file(stop_receipt(&f, "w")).unwrap();
     let project = project_json(&f);
     let before = byte_snapshot(&[&project, &f.conf, &f.overlay, &f.slot.join("disk.json")]);
     let calls = f.env.micro_calls_log();
@@ -667,7 +676,14 @@ fn resume_from_interrupted_stop_without_receipt_refuses_without_mutation() {
 fn stop_flush_receipt_outcomes_map_to_distinct_safe_phases() {
     for (tag, receipt, force, succeeds, phase, diagnostic) in [
         ("r20", "matching", false, true, "stopped", None),
-        ("r21", "skipped", true, true, "stopped", None),
+        (
+            "r21",
+            "skipped",
+            true,
+            false,
+            "stopping",
+            Some("requires --flush-guest"),
+        ),
         (
             "r22",
             "failed",
@@ -813,7 +829,9 @@ fn starting_running_recovery_rechecks_exec_and_records_disk_id_before_ready() {
     );
     let state: serde_json::Value = serde_json::from_slice(&fs::read(&project).unwrap()).unwrap();
     assert_eq!(state["machines"]["w"]["phase"], "ready");
-    assert_eq!(state["machines"]["w"]["disk_id"], "fake-disk-w");
+    let disk: serde_json::Value =
+        serde_json::from_slice(&fs::read(f.slot.join("disk.json")).unwrap()).unwrap();
+    assert_eq!(state["machines"]["w"]["disk_id"], disk["disk_id"]);
 }
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
@@ -823,6 +841,8 @@ fn destroy_refuses_missing_slot_and_stops_on_mid_destroy_binding_change() {
     let f = fixture("r9", &["w"]);
     set_phase(&f, "w", "destroying");
     fs::remove_dir_all(&f.slot).unwrap();
+    let before_calls = f.env.micro_calls_log();
+    let before_registry = fs::read(project_json(&f)).unwrap();
     let out = run(
         &f,
         &[
@@ -835,17 +855,19 @@ fn destroy_refuses_missing_slot_and_stops_on_mid_destroy_binding_change() {
         &[],
     );
     assert_fail(&out, "missing slot cannot authorize provider deletion");
-    assert!(String::from_utf8_lossy(&out.stderr).contains("purge refused"));
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("VZ purge source absent without completion"),
+        "{}",
+        out_str_of(&out)
+    );
     let state: serde_json::Value =
         serde_json::from_slice(&fs::read(project_json(&f)).unwrap()).unwrap();
     assert!(state["machines"].get("w").is_some());
-    let calls = f.env.micro_calls_log();
-    assert!(
-        calls
-            .lines()
-            .any(|line| line.starts_with("purge --name w --generation "))
+    assert_eq!(fs::read(project_json(&f)).unwrap(), before_registry);
+    assert_eq!(
+        f.env.micro_calls_log().matches("purge ").count(),
+        before_calls.matches("purge ").count()
     );
-    assert!(!calls.contains("rm -rf"));
 
     let f = fixture("r0", &["a", "b"]);
     // fixture initialized alpha's local slot; beta gets its corresponding slot and proof.
@@ -986,9 +1008,14 @@ fn purge_refusal_preserves_provider_files_and_partial_destroy_reports_split() {
     assert_eq!(byte_snapshot(&[&b_conf, &b_overlay, &b_disk]), b_before);
     assert!(!f.project_dir.join("micro/a").exists());
     assert!(b_project.exists(), "project journal survives slot removal");
+    let receipt_scope = f.project_dir.join("micro/receipts/a");
+    let pointer: serde_json::Value =
+        serde_json::from_slice(&fs::read(receipt_scope.join("resume.json")).unwrap()).unwrap();
     assert!(
-        f.project_dir.join("micro/receipts/a.json").exists(),
-        "stop receipt survives slot removal"
+        receipt_scope
+            .join(format!("{}.json", pointer["attempt_id"].as_str().unwrap()))
+            .exists(),
+        "exact Stop receipt survives slot removal"
     );
     let state: serde_json::Value = serde_json::from_slice(&fs::read(b_project).unwrap()).unwrap();
     assert!(state["machines"].get("a").is_none());
@@ -997,6 +1024,44 @@ fn purge_refusal_preserves_provider_files_and_partial_destroy_reports_split() {
         "state={state:#}; stdout={}; stderr={}",
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
+fn old_stop_receipt_without_exact_retirement_proof_refuses_destroy_before_dispatch() {
+    let f = fixture("ror", &["w"]);
+    let receipt_path = stop_receipt(&f, "w");
+    let mut old: serde_json::Value =
+        serde_json::from_slice(&fs::read(&receipt_path).unwrap()).unwrap();
+    old.as_object_mut()
+        .unwrap()
+        .remove("vz_retirement_proof")
+        .unwrap();
+    fs::write(&receipt_path, serde_json::to_vec(&old).unwrap()).unwrap();
+    let project = project_json(&f);
+    let disk = f.slot.join("disk.json");
+    let before = byte_snapshot(&[&project, &f.conf, &f.overlay, &disk, &receipt_path]);
+    let prior = f.env.micro_calls_log();
+    let out = run(
+        &f,
+        &[
+            "project",
+            "destroy",
+            "-f",
+            f.manifest.to_str().unwrap(),
+            "--confirm",
+        ],
+        &[],
+    );
+    assert_fail(&out, "old Stop receipt cannot authorize modern Purge");
+    assert_eq!(
+        byte_snapshot(&[&project, &f.conf, &f.overlay, &disk, &receipt_path]),
+        before
+    );
+    assert_eq!(
+        f.env.micro_calls_log().matches("purge ").count(),
+        prior.matches("purge ").count()
     );
 }
 
@@ -1033,18 +1098,14 @@ fn corrupt_disk_proof_refuses_purge_and_preserves_all_files() {
 fn admitted_resume_waits_for_its_pending_claim_then_becomes_ready() {
     use std::os::unix::fs::PermissionsExt;
     let f = fixture("rp", &["worker"]);
-    let mut previous: serde_json::Value =
+    let previous: serde_json::Value =
         serde_json::from_slice(&fs::read(project_json(&f)).unwrap()).unwrap();
-    // This synthetic provider normally uses a human-readable disk label.
-    // Seed both ends with a real-shaped disk ID for the v1 pending contract.
-    let disk_id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-    previous["machines"]["worker"]["disk_id"] = serde_json::json!(disk_id);
-    fs::write(project_json(&f), serde_json::to_vec(&previous).unwrap()).unwrap();
-    let disk_path = f.slot.join("disk.json");
-    let mut disk: serde_json::Value =
-        serde_json::from_slice(&fs::read(&disk_path).unwrap()).unwrap();
-    disk["disk_id"] = serde_json::json!(disk_id);
-    fs::write(disk_path, serde_json::to_vec(&disk).unwrap()).unwrap();
+    let disk_id = previous["machines"]["worker"]["disk_id"].as_str().unwrap();
+    assert_eq!(
+        disk_id.len(),
+        32,
+        "fixture already has a canonical exact disk"
+    );
     let spawn_count = || {
         f.env
             .micro_calls_log()

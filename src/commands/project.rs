@@ -89,7 +89,8 @@ const fn json_requested(action: &ProjectAction) -> bool {
         // is a `veltile.dev/error/v1` document unless the sample was asked
         // for as text.
         ProjectAction::Stats { output, .. } => !matches!(output, Some(ProjectOutput::Human)),
-        ProjectAction::Prepare { .. }
+        ProjectAction::AdmissionInit { .. }
+        | ProjectAction::Prepare { .. }
         | ProjectAction::Apply { .. }
         | ProjectAction::Tui { .. }
         | ProjectAction::Logs { .. }
@@ -164,6 +165,9 @@ pub fn dispatch(ctx: &Ctx, action: ProjectAction) -> Result<i32> {
     let exec = matches!(action, ProjectAction::Exec { .. });
     let result = match action {
         ProjectAction::Validate { file, output } => validate(ctx, &file, output),
+        ProjectAction::AdmissionInit { confirm } => {
+            crate::application::admission::authority::initialize(confirm)
+        }
         action => lifecycle::run(ctx, action),
     };
     match result {

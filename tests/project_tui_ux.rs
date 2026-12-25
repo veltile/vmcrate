@@ -2,6 +2,9 @@
 
 #[cfg(unix)]
 mod common;
+#[cfg(unix)]
+#[path = "support/micro_record.rs"]
+mod micro_record;
 
 use std::{
     fs,
@@ -287,6 +290,18 @@ mod pty {
         }
     }
 
+    fn confirm_unsupported_plan(mut terminal: Terminal, fixture: &Fixture) {
+        terminal.until("unsupported target mode=micro/driver=micro");
+        let before_back = terminal.output.len();
+        terminal.send(b"\x1b");
+        terminal.until_after("No machines applied", before_back);
+        terminal.send(b"q");
+        let (exit, output) = terminal.finish();
+        assert!(exit.success(), "{output}");
+        assert!(!fixture.0.join("state").exists());
+        assert!(!fixture.0.join("unexpected-provider-call").exists());
+    }
+
     #[test]
     fn project_plan_preview_can_return_to_dashboard_without_writes() {
         // Project plan validates the eventual Unix socket path as well as the
@@ -323,6 +338,13 @@ esac
         terminal.until("No machines applied");
         terminal.send(b"p");
         terminal.until("Project plan | Read-only preview");
+        if !cfg!(all(
+            target_arch = "aarch64",
+            any(target_os = "linux", target_os = "macos")
+        )) {
+            confirm_unsupported_plan(terminal, &fixture);
+            return;
+        }
         terminal.until("demo: create");
         let before_back = terminal.output.len();
         terminal.send(b"\x1b");
@@ -393,8 +415,7 @@ esac
             Sha256::digest(manifest.as_os_str().as_encoded_bytes())
         );
         let scope = fixture.0.join("state/p").join(&owner[..25]);
-        let slot = scope.join("micro/demo");
-        fs::create_dir_all(&slot).unwrap();
+        fs::create_dir_all(&scope).unwrap();
         let attempt = "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd";
         let generation = "abababababababababababababababab";
         let state = scope.join("project.json");
@@ -403,11 +424,7 @@ esac
             "desired": {"image": "fixture", "digest": "fixture", "cpu": 1, "memory": 384, "exec": false}
         }}}).to_string();
         fs::write(&state, &original).unwrap();
-        fs::write(
-            slot.join("instance.conf"),
-            format!("ATTEMPT_ID={attempt}\n"),
-        )
-        .unwrap();
+        micro_record::write_record(&scope, "demo", &format!("ATTEMPT_ID={attempt}\n"));
         let fake = fixture.0.join("fake-provider");
         fs::write(&fake, format!("#!/bin/sh\nprintf '%s\\n' \"$*\" >> calls\n[ \"$*\" = 'status --name demo --read-only' ] || exit 2\nprintf '%s\\n' '{}'\n", serde_json::json!({
             "schema_version": 2, "name":"demo", "pid":123, "image":"fixture", "state":"agent_unreachable",
@@ -425,6 +442,16 @@ esac
         assert!(cli.status.success(), "{cli:?}");
         let cli_text = String::from_utf8(cli.stdout).unwrap();
         assert!(cli_text.contains("provider marker") && !cli_text.contains('\0'));
+        assert!(cli_text.contains("[agent] unavailable (unreachable or timed out)"));
+        // CLI must establish one live observation and must not query the guest.
+        let calls = fixture.0.join("calls");
+        assert_eq!(
+            fs::read_to_string(&calls).unwrap(),
+            "status --name demo --read-only\n"
+        );
+        // TUI gets its own single observed row. The logs panel must use that
+        // existing unverified row without a second probe or guest query.
+        fs::write(&calls, "").unwrap();
         let before = walkdir::WalkDir::new(fixture.0.join("state"))
             .sort_by_file_name()
             .into_iter()
@@ -485,8 +512,7 @@ esac
             Sha256::digest(manifest.as_os_str().as_encoded_bytes())
         );
         let scope = fixture.0.join("state/p").join(&owner[..25]);
-        let slot = scope.join("micro/demo");
-        fs::create_dir_all(&slot).unwrap();
+        fs::create_dir_all(&scope).unwrap();
         let attempt = "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd";
         let generation = "abababababababababababababababab";
         let journal = scope.join("project.json");
@@ -495,11 +521,7 @@ esac
             "desired": {"image": "fixture", "digest": "fixture", "cpu": 1, "memory": 384, "exec": false}
         }}}).to_string();
         fs::write(&journal, &original).unwrap();
-        fs::write(
-            slot.join("instance.conf"),
-            format!("ATTEMPT_ID={attempt}\n"),
-        )
-        .unwrap();
+        micro_record::write_record(&scope, "demo", &format!("ATTEMPT_ID={attempt}\n"));
         let fake = fixture.0.join("fake-provider");
         fs::write(&fake, format!(r#"#!/bin/sh
 printf '%s\n' "$*" >> calls
@@ -515,6 +537,109 @@ esac
         (fixture, journal, original, attempt)
     }
 
+    fn bound_log_fixture(guest_reply: &str) -> (Fixture, String, String) {
+        let (fixture, journal, original, attempt) = verified_sample_fixture("exit 2");
+        let registry: serde_json::Value = serde_json::from_str(&original).unwrap();
+        let owner = registry["owner"].as_str().unwrap();
+        let generation = registry["machines"]["demo"]["generation"].as_str().unwrap();
+        let command = format!(
+            "guest-logs --name demo --owner {owner} --generation {generation} --attempt {attempt}"
+        );
+        let reply = serde_json::json!({
+            "schema_version":1,"source":"live_agent","name":"demo",
+            "owner_run_id":owner,"generation":generation,"attempt_id":attempt,
+            "oldest":0,"next":1,"events":[{"sequence":0,"millis":42,"kind":"exec_replied"}]
+        })
+        .to_string();
+        let fake = fixture.0.join("fake-provider");
+        let script = fs::read_to_string(&fake).unwrap().replace(
+            "  stats)",
+            &format!(
+                "  guest-logs)\n    [ \"$*\" = '{command}' ] || exit 2\n    {} ;;\n  stats)",
+                guest_reply.replace("JSON_REPLY", &reply)
+            ),
+        );
+        fs::write(fake, script).unwrap();
+        let log_dir = journal.parent().unwrap().join("logs");
+        fs::create_dir(&log_dir).unwrap();
+        fs::write(log_dir.join("demo.log"), "provider log marker\n").unwrap();
+        (fixture, command, generation.to_owned())
+    }
+
+    #[test]
+    fn verified_logs_cli_and_tui_each_query_exact_binding_once() {
+        let (fixture, command, _) = bound_log_fixture("printf '%s\n' 'JSON_REPLY'");
+        let calls = fixture.0.join("calls");
+        let expected = format!("status --name demo --read-only\n{command}\n");
+        let output = fixture
+            .command(&["project", "logs", "-f", "veltile.yaml", "demo"])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let text = String::from_utf8(output.stdout).unwrap();
+        assert!(
+            text.contains("[agent] live (bounded event journal)")
+                && text.contains("42ms exec_replied")
+        );
+        assert!(text.contains("provider log marker"));
+        assert_eq!(fs::read_to_string(&calls).unwrap(), expected);
+        fs::write(&calls, "").unwrap();
+        let mut terminal = Terminal::start(
+            fixture.command(&["project", "tui", "-f", "veltile.yaml", "--refresh", "60"]),
+            100,
+            24,
+        );
+        terminal.until("running  verified");
+        terminal.send(b"l");
+        terminal.until("Project logs | demo");
+        terminal.until("42ms exec_replied");
+        terminal.send(b"q");
+        let (exit, output) = terminal.finish();
+        assert!(exit.success(), "{output}");
+        assert!(output.contains("[agent] live"));
+        assert_eq!(fs::read_to_string(calls).unwrap(), expected);
+    }
+
+    #[test]
+    fn stale_log_status_does_not_query_guest_and_keeps_provider_tail() {
+        let (fixture, _, generation) = bound_log_fixture("exit 131");
+        let fake = fixture.0.join("fake-provider");
+        let script = fs::read_to_string(&fake).unwrap().replace(
+            &format!("\"generation\":\"{generation}\""),
+            "\"generation\":\"ffffffffffffffffffffffffffffffff\"",
+        );
+        fs::write(fake, script).unwrap();
+        let output = fixture
+            .command(&["project", "logs", "-f", "veltile.yaml", "demo"])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let text = String::from_utf8(output.stdout).unwrap();
+        assert!(text.contains("provider log marker"));
+        assert!(text.contains("[agent] unavailable (read or binding unconfirmed)"));
+        assert_eq!(
+            fs::read_to_string(fixture.0.join("calls")).unwrap(),
+            "status --name demo --read-only\n"
+        );
+    }
+
+    #[test]
+    fn unsupported_log_peer_keeps_provider_tail_with_distinct_diagnostic() {
+        let (fixture, command, _) = bound_log_fixture("exit 131");
+        let output = fixture
+            .command(&["project", "logs", "-f", "veltile.yaml", "demo"])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let text = String::from_utf8(output.stdout).unwrap();
+        assert!(text.contains("provider log marker"));
+        assert!(text.contains("[agent] unavailable (unsupported)"));
+        assert_eq!(
+            fs::read_to_string(fixture.0.join("calls")).unwrap(),
+            format!("status --name demo --read-only\n{command}\n")
+        );
+    }
+
     #[cfg(any(all(target_os = "macos", target_arch = "aarch64"), target_os = "linux"))]
     #[test]
     #[allow(clippy::too_many_lines)] // Structural debt (r11-s4d inventory): one pinned terminal-interaction sequence
@@ -525,17 +650,11 @@ esac
         fs::write(&state, registry.to_string()).unwrap();
         fs::set_permissions(state.parent().unwrap(), fs::Permissions::from_mode(0o700)).unwrap();
         let owner = registry["owner"].as_str().unwrap();
-        let mut marker = state.parent().unwrap().join("micro/demo");
-        marker.push("instance.conf");
-        fs::write(
-            &marker,
-            format!(
-                "ATTEMPT_ID={attempt}
-OWNER_RUN_ID={owner}
-"
-            ),
-        )
-        .unwrap();
+        micro_record::write_record(
+            state.parent().unwrap(),
+            "demo",
+            &format!("ATTEMPT_ID={attempt}\nOWNER_RUN_ID={owner}\n"),
+        );
         let image = fixture.0.join("bundle");
         fs::create_dir(&image).unwrap();
         fs::write(image.join("vmlinux"), "kernel").unwrap();
@@ -564,11 +683,10 @@ machines:
     while [ "$1" != "--" ] && [ "$#" -gt 0 ]; do shift; done
     shift
     [ "$#" -eq 3 ] && [ "$1" = printf ] && [ "$2" = "%s" ] && [ "$3" = 'a b; $HOME' ] || exit 126
-    printf 'guest-exec-stdout
-'
-    printf 'guest-exec-stderr
-' >&2
-    exit 17 ;;
+    exec python3 -c 'import struct, sys
+out = b"guest-exec-stdout\n"
+err = b"guest-exec-stderr\n"
+sys.stdout.buffer.write(b"VMEX\0\0\0\1" + struct.pack(">BBII", 0, 17, len(out), len(err)) + out + err)' ;;
   stats)"#,
         );
         fs::write(&fake, script).unwrap();
@@ -599,6 +717,22 @@ machines:
         terminal.send(b"\r");
         thread::sleep(Duration::from_millis(100));
         terminal.send(b"\r");
+        if !cfg!(target_arch = "aarch64") {
+            terminal.until("Exec did not return a guest exit: unsupported target");
+            terminal.send(b"\x1b");
+            thread::sleep(Duration::from_millis(150));
+            terminal.send(b"q");
+            let (exit, output) = terminal.finish();
+            assert!(exit.success(), "{output}");
+            assert!(
+                !fs::read_to_string(fixture.0.join("calls"))
+                    .unwrap()
+                    .lines()
+                    .any(|line| line.starts_with("exec "))
+            );
+            assert_eq!(fs::read_to_string(&state).unwrap(), registry.to_string());
+            return;
+        }
         terminal.until("Guest exited with code 17");
         terminal.until("guest-exec-stdout");
         terminal.until("guest-exec-stderr");
@@ -751,8 +885,7 @@ machines:
             Sha256::digest(manifest.as_os_str().as_encoded_bytes())
         );
         let scope = fixture.0.join("state/p").join(&owner[..25]);
-        let slot = scope.join("micro/demo");
-        fs::create_dir_all(&slot).unwrap();
+        fs::create_dir_all(&scope).unwrap();
         let gen1 = "abababababababababababababababab";
         let att1 = "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd";
         let gen2 = "11111111111111111111111111111111";
@@ -770,7 +903,7 @@ machines:
         };
         let state = scope.join("project.json");
         fs::write(&state, registry(gen1, att1)).unwrap();
-        fs::write(slot.join("instance.conf"), format!("ATTEMPT_ID={att1}\n")).unwrap();
+        micro_record::write_record(&scope, "demo", &format!("ATTEMPT_ID={att1}\n"));
         let fake_dir = fake.display();
         let provider = fixture.0.join("fake-provider");
         fs::write(&provider, format!(r#"#!/bin/sh
@@ -802,7 +935,7 @@ esac
         fs::rename(&staged, &state).unwrap();
         fs::write(fake.join("gen.txt"), gen2).unwrap();
         fs::write(fake.join("att.txt"), att2).unwrap();
-        fs::write(slot.join("instance.conf"), format!("ATTEMPT_ID={att2}\n")).unwrap();
+        micro_record::write_record(&scope, "demo", &format!("ATTEMPT_ID={att2}\n"));
         terminal.until("up 9.000s");
         let rendered = String::from_utf8_lossy(&terminal.output);
         let first = rendered.find("up 1.000s").unwrap();
@@ -838,13 +971,7 @@ esac
         let mut machines = serde_json::Map::new();
         for index in 1..=8 {
             let name = format!("row-{index:02}");
-            let slot = scope.join("micro").join(&name);
-            fs::create_dir_all(&slot).unwrap();
-            fs::write(
-                slot.join("instance.conf"),
-                format!("ATTEMPT_ID={attempt}\n"),
-            )
-            .unwrap();
+            micro_record::write_record(&scope, &name, &format!("ATTEMPT_ID={attempt}\n"));
             machines.insert(name, serde_json::json!({
                 "phase":"ready", "generation": generation, "attempt_id": attempt,
                 "desired": {"image": "fixture", "digest": "fixture", "cpu": 1, "memory": 384, "exec": false}

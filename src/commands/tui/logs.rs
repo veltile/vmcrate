@@ -2,7 +2,7 @@
 
 use super::{model::View, shell::wrap_action_detail, truncate};
 use crate::{
-    application::project::{Binding, ProbeBudget},
+    application::project::ProbeBudget,
     commands::project::lifecycle::{self, ProjectLogs},
     ctx::Ctx,
 };
@@ -42,12 +42,7 @@ impl LogsPanel {
             return;
         }
         let key = row.key.clone();
-        let expected = match &row.binding {
-            Binding::Verified(run) if run.machine == key => {
-                Some((run.generation.clone(), run.attempt.clone()))
-            }
-            _ => None,
-        };
+        let binding = row.binding.clone();
         let budget = lifecycle::project_logs_budget();
         let read = Ctx {
             cfg: ctx.cfg.clone(),
@@ -57,10 +52,7 @@ impl LogsPanel {
         match thread::Builder::new()
             .name("vmcrate-tui-logs".into())
             .spawn(move || {
-                let expected = expected
-                    .as_ref()
-                    .map(|(generation, attempt)| (generation.as_str(), attempt.as_str()));
-                let result = lifecycle::tui_project_logs(&read, &key, expected, budget)
+                let result = lifecycle::tui_project_logs(&read, &key, &binding, budget)
                     .map_err(|error| crate::secrets::redact(&format!("{error:#}")).into_owned());
                 let _ = send.try_send(result);
             }) {
@@ -117,7 +109,8 @@ impl LogsPanel {
                 "[provider]",
                 logs.provider.as_deref().unwrap_or("(no provider log yet)"),
                 "[boot] unavailable",
-                "[agent] unavailable",
+                logs.agent.heading(),
+                logs.agent.text().unwrap_or(""),
             ],
         };
         let details: Vec<_> = details
@@ -170,6 +163,7 @@ mod tests {
         );
         send.try_send(Ok(ProjectLogs {
             provider: Some("late reply".into()),
+            agent: crate::api::AgentLogs::Unverified,
         }))
         .unwrap();
         assert!(!panel.poll());

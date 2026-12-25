@@ -372,8 +372,8 @@ impl Backend for TartBackend {
 // the `tart run` process rather than by name. Every mutation is bounded.
 // ---------------------------------------------------------------------------
 
-/// Kernel identity of one process: its PID plus its start time. A reused PID
-/// can never pass for the process that was recorded.
+/// A sampled process discriminator: PID plus start time (seconds on macOS,
+/// clock ticks on Linux). Not a held object or safe signal authority.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 // The strict-lint ping-pong pair: clippy's `redundant_pub_crate` rejects this
@@ -400,57 +400,112 @@ const EXEC_OUTPUT_CAP: usize = 8 * 1024 * 1024;
 const POWEROFF_COMMAND: &str = "nohup /usr/bin/sudo -n /bin/systemctl poweroff >/dev/null 2>&1 &";
 
 #[cfg(target_os = "macos")]
-#[allow(clippy::redundant_pub_crate)]
-pub(crate) fn process_identity(pid: u32) -> Option<ProcessIdentity> {
-    if pid < 2 {
-        return None;
+fn probe_pid(pid: u32) -> Result<Option<ProcessIdentity>> {
+    let native_pid = i32::try_from(pid).context("invalid Tart PID")?;
+    if native_pid < 2 {
+        bail!("invalid Tart PID");
     }
+    // SAFETY: this plain C record is fully initialized before proc_pidinfo.
     let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
-    let size = i32::try_from(size_of::<libc::proc_bsdinfo>()).ok()?;
-    // SAFETY: the buffer is a zeroed `proc_bsdinfo` of the declared size.
-    // libproc takes the pid as `pid_t` (i32); kernel pids always fit.
-    #[allow(clippy::cast_possible_wrap)]
+    let size = i32::try_from(size_of::<libc::proc_bsdinfo>())?;
+    // SAFETY: errno is thread-local; the supplied record is correctly sized.
     let written = unsafe {
+        *libc::__error() = 0;
         libc::proc_pidinfo(
-            pid as i32,
+            native_pid,
             libc::PROC_PIDTBSDINFO,
             0,
             (&raw mut info).cast::<libc::c_void>(),
             size,
         )
     };
-    // A short answer means the process no longer exists; a zombie is gone too.
-    if written != size || info.pbi_pid != pid || info.pbi_status == libc::SZOMB {
-        return None;
+    if written == 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH) {
+        return Ok(None);
     }
-    Some(ProcessIdentity {
+    if written != size || info.pbi_pid != pid {
+        bail!("Tart process observation is unavailable or incomplete");
+    }
+    if info.pbi_status == libc::SZOMB {
+        return Ok(None);
+    }
+    if !matches!(
+        info.pbi_status,
+        libc::SIDL | libc::SRUN | libc::SSLEEP | libc::SSTOP
+    ) || info.pbi_start_tvsec == 0
+    {
+        bail!("Tart process state or start time is unavailable");
+    }
+    Ok(Some(ProcessIdentity {
         pid,
         start_seconds: info.pbi_start_tvsec,
-    })
+    }))
 }
 
 #[cfg(target_os = "linux")]
-pub(crate) fn process_identity(pid: u32) -> Option<ProcessIdentity> {
+fn probe_pid(pid: u32) -> Result<Option<ProcessIdentity>> {
     if pid < 2 {
-        return None;
+        bail!("invalid Tart PID");
     }
-    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-    // The command name may contain spaces and parentheses: everything after
-    // the final ')' is fixed-width; `starttime` is field 22 counted from 1.
-    let tail = stat.rsplit_once(") ")?.1;
-    let start_seconds = tail.split_whitespace().nth(19)?.parse().ok()?;
-    Some(ProcessIdentity { pid, start_seconds })
+    // Only a definite missing proc entry is absence; permission or malformed
+    // content is not a terminal process observation.
+    let stat = match fs::read_to_string(format!("/proc/{pid}/stat")) {
+        Ok(stat) => stat,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    parse_linux_stat(pid, &stat)
+}
+
+#[cfg(target_os = "linux")]
+fn parse_linux_stat(pid: u32, stat: &str) -> Result<Option<ProcessIdentity>> {
+    let (prefix, tail) = stat.rsplit_once(") ").context("malformed proc stat")?;
+    let actual_pid: u32 = prefix
+        .split_once(" (")
+        .context("malformed proc stat PID")?
+        .0
+        .parse()?;
+    if actual_pid != pid {
+        bail!("proc stat PID does not match");
+    }
+    let mut fields = tail.split_whitespace();
+    let state = fields.next().context("missing proc stat state")?;
+    let start_seconds: u64 = fields
+        .nth(18)
+        .context("missing proc stat start time")?
+        .parse()?;
+    if matches!(state, "Z" | "X") {
+        return Ok(None);
+    }
+    if !matches!(state, "R" | "S" | "D" | "T" | "t" | "I" | "W" | "P") || start_seconds == 0 {
+        bail!("invalid proc stat identity");
+    }
+    Ok(Some(ProcessIdentity { pid, start_seconds }))
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-pub(crate) fn process_identity(_pid: u32) -> Option<ProcessIdentity> {
-    None
+fn probe_pid(_pid: u32) -> Result<Option<ProcessIdentity>> {
+    bail!("Tart process observation is unavailable on this platform")
 }
 
-/// Whether the kernel still reports exactly this process.
+/// A successful sample of one running process (launch helper only).
+#[cfg(unix)]
+#[allow(clippy::redundant_pub_crate)]
+pub(crate) fn process_identity(pid: u32) -> Option<ProcessIdentity> {
+    probe_pid(pid).ok().flatten()
+}
+
+/// Result of reading the recorded process discriminator. Unavailable and
+/// malformed kernel observations are errors, never confirmed absence.
+#[allow(clippy::redundant_pub_crate)]
+pub(crate) fn observe_process(identity: ProcessIdentity) -> Result<bool> {
+    Ok(probe_pid(identity.pid)? == Some(identity))
+}
+
+/// A positive live sample (never use its false result as a terminal proof).
+#[cfg(unix)]
 #[allow(clippy::redundant_pub_crate)]
 pub(crate) fn identity_alive(identity: ProcessIdentity) -> bool {
-    process_identity(identity.pid) == Some(identity)
+    observe_process(identity).unwrap_or(false)
 }
 
 /// The Tart registry name of a project machine. The owner prefix binds the
@@ -616,6 +671,7 @@ pub(crate) fn project_vm_state(cfg: &Config, vm_name: &str) -> Result<Option<Str
 
 /// Clone the pinned reference into a fresh project VM. Refuses to touch an
 /// existing name: Tart's `--overwrite` is never used.
+#[cfg(unix)]
 #[allow(clippy::redundant_pub_crate)]
 pub(crate) fn clone_project_vm(
     cfg: &Config,
@@ -696,17 +752,29 @@ pub(crate) fn launch_isolated(
     // bound covers a slow first start of the Virtualization framework.
     let deadline = Instant::now() + Duration::from_secs(15);
     loop {
-        if let Some(identity) = crate::isolated_network::read_published_identity(runtime_path)
-            && process_identity(identity.pid) == Some(identity)
+        let publication = crate::isolated_network::read_published_identity(runtime_path);
+        if let Ok(Some(identity)) = &publication
+            && observe_process(*identity).kind_with(Failure::Uncertain, || {
+                "cannot verify published Tart child".to_owned()
+            })?
         {
-            return Ok(identity);
+            return Ok(*identity);
         }
-        if !identity_alive(holder) {
+        if !observe_process(holder).kind_with(Failure::Uncertain, || {
+            "cannot verify Tart holder".to_owned()
+        })? {
             let tail = crate::logging::read_tail(log_file, 4096).unwrap_or_default();
-            // Nothing runs and nothing was published: the outcome is known.
+            if matches!(publication, Ok(None)) {
+                return Err(exit::error(
+                    Failure::Provider,
+                    format!("isolated launch exited before publishing the VM identity: {tail}"),
+                ));
+            }
+            // An incomplete or ended published attempt is evidence, not a
+            // clean refusal. No retry or pathname replacement is authorized.
             return Err(exit::error(
-                Failure::Provider,
-                format!("isolated launch exited before publishing the VM identity: {tail}"),
+                Failure::Uncertain,
+                format!("isolated launch ended with retained or unverified publication: {tail}"),
             ));
         }
         if Instant::now() >= deadline {
@@ -777,14 +845,14 @@ pub(crate) fn launch_shared_network(
     ))
 }
 
-/// Ask the guest to power itself off through the guest agent. The request is
-/// fire-and-forget: the agent's channel closes when the guest goes down, so
-/// the result is verified by waiting for the Tart process to exit.
+/// Ask the guest to power itself off through the guest agent. A successful
+/// command status only acknowledges submission of the asynchronous request;
+/// actual completion must also be checked by the lifecycle caller.
 #[allow(clippy::redundant_pub_crate)]
 pub(crate) fn request_poweroff(
     transport: &crate::guest_transport::TartGuestTransport,
 ) -> Result<()> {
-    transport.exec(
+    let output = transport.exec(
         &["/bin/sh".into(), "-c".into(), POWEROFF_COMMAND.into()],
         None,
         crate::guest_transport::ExecLimits {
@@ -794,36 +862,10 @@ pub(crate) fn request_poweroff(
             max_stderr_bytes: 4096,
         },
     )?;
-    Ok(())
-}
-
-/// The last resort behind an explicit `--force`: terminate exactly the
-/// verified Tart process. For Tart this is a power cut, not a shutdown —
-/// unwritten guest data is lost — which is why it is never the default.
-#[cfg(unix)]
-#[allow(clippy::redundant_pub_crate)]
-pub(crate) fn power_cut(identity: ProcessIdentity) -> Result<()> {
-    if !identity_alive(identity) {
-        return Ok(());
-    }
-    // SAFETY: the signal goes to the one PID whose kernel identity was just
-    // verified; `kill` has no other effect. `kill` takes the pid as `pid_t`
-    // (i32); kernel pids always fit.
-    #[allow(clippy::cast_possible_wrap)]
-    if unsafe { libc::kill(identity.pid as i32, libc::SIGTERM) } != 0 {
-        return Err(std::io::Error::last_os_error()).context("cannot signal the Tart process");
+    if !output.status.success() {
+        bail!("Tart guest power-off request returned {}", output.status);
     }
     Ok(())
-}
-
-/// Non-Unix counterpart: there is no verified process to signal, so a power
-/// cut is refused — it must never guess.
-#[cfg(not(unix))]
-pub(crate) fn power_cut(_identity: ProcessIdentity) -> Result<()> {
-    Err(exit::error(
-        Failure::Unsupported,
-        "Tart machines run on macOS/arm64 hosts only",
-    ))
 }
 
 /// Wait until the Tart process is gone from the kernel. `false` at the
@@ -831,7 +873,7 @@ pub(crate) fn power_cut(_identity: ProcessIdentity) -> Result<()> {
 #[allow(clippy::redundant_pub_crate)]
 pub(crate) fn wait_for_exit(identity: ProcessIdentity, deadline: Instant) -> Result<bool> {
     loop {
-        if !identity_alive(identity) {
+        if !observe_process(identity)? {
             return Ok(true);
         }
         let remaining = deadline.saturating_duration_since(Instant::now());
@@ -909,6 +951,20 @@ const HOLDER_SUBCOMMAND: &str = "__net-holder";
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn proc_stat_identity_requires_complete_exact_kernel_fields() {
+        let pid = std::process::id();
+        let bytes = fs::read_to_string(format!("/proc/{pid}/stat")).unwrap();
+        assert_eq!(
+            parse_linux_stat(pid, &bytes).unwrap(),
+            process_identity(pid)
+        );
+        assert!(parse_linux_stat(pid.saturating_add(1), &bytes).is_err());
+        assert!(parse_linux_stat(pid, "not stat").is_err());
+        assert!(parse_linux_stat(pid, &format!("{pid} (fake) S 0")).is_err());
+    }
 
     /// The listing is read as JSON; a localized or truncated answer is an
     /// error, never a guessed state.

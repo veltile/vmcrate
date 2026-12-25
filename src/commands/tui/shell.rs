@@ -8,7 +8,8 @@ use super::{
 };
 use crate::{
     application::project::{
-        Binding, Condition, MachineKey, ProbeBudget, ProjectPlan, ProjectReport, RuntimePhase,
+        Binding, Condition, MachineKey, ProbeBudget, ProjectPlan, ProjectReport,
+        ProviderRuntimePhase, RuntimePhase,
     },
     commands::project::lifecycle::{
         self, ProjectApplyPreview, ProjectDestroyPreview, ProjectStopPreview, TUI_PROBE_QUEUED,
@@ -1143,6 +1144,13 @@ fn project_lines(
                     .find_map(|condition| match condition {
                         Condition::Runtime(RuntimePhase::Running) => Some("running"),
                         Condition::Runtime(RuntimePhase::Stopped) => Some("stopped"),
+                        Condition::ProviderRuntime(ProviderRuntimePhase::Started) => Some("utm-up"),
+                        Condition::ProviderRuntime(ProviderRuntimePhase::Stopped) => {
+                            Some("utm-down")
+                        }
+                        Condition::ProviderRuntime(ProviderRuntimePhase::Transition) => {
+                            Some("utm-busy")
+                        }
                         _ => None,
                     })
                     .unwrap_or("unknown");
@@ -1313,6 +1321,39 @@ mod tests {
         let wrapped = wrap_action_detail(path, 14);
         assert!(wrapped.len() > 1);
         assert_eq!(wrapped.concat(), path);
+    }
+
+    #[test]
+    fn utm_runtime_rows_show_provider_state_but_never_verified_guest_binding() {
+        let now = Instant::now();
+        let mut view = View::new("fixture.yaml".into());
+        let ticket = view.start().unwrap();
+        let mut fixture = report("/fixture.yaml");
+        for (row, phase) in fixture.machines.iter_mut().zip([
+            ProviderRuntimePhase::Started,
+            ProviderRuntimePhase::Stopped,
+            ProviderRuntimePhase::Transition,
+        ]) {
+            row.binding = Binding::Unknown("utm_no_authenticated_guest_binding".into());
+            row.conditions = vec![
+                Condition::ProviderRuntime(phase),
+                Condition::Binding(row.binding.clone()),
+            ];
+            row.diagnostics.clear();
+        }
+        assert!(view.preview(&ticket, report("/fixture.yaml"), now));
+        assert!(view.finish(&ticket, Ok(fixture), now));
+        let lines = project_lines(&view, 80, 24, false, now);
+        for (name, runtime) in [
+            ("agent", "utm-up"),
+            ("batch-builder", "utm-down"),
+            ("control", "utm-busy"),
+        ] {
+            let row = lines.iter().find(|(_, text)| text.contains(name)).unwrap();
+            assert!(row.1.contains(runtime), "{row:?}");
+            assert!(row.1.contains("unknown"), "{row:?}");
+            assert!(!row.1.contains("verified"), "{row:?}");
+        }
     }
 
     #[test]

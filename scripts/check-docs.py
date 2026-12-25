@@ -17,11 +17,7 @@ Rules over every tracked ``*.md`` file:
     removed verbs (the round-2 gate list) are still flagged wherever they
     appear, substring-wise, so e.g. ``vmcrate stops`` is caught just like the
     gate grep catches it. ``__net-holder`` must not appear at all.
-    Both rules skip the history/archive/test paths: ``docs/releases/``,
-    ``docs/adr/``, ``docs/migration/``, ``tests/`` — release notes and ADRs
-    legitimately describe superseded surfaces.
-3.  ``README.md`` and ``README.ru.md`` must show the same set of ``vmcrate …``
-    command lines (compared as a normalized set, prompts stripped).
+3.  The tracked Markdown inventory is exactly the root README.
 
 Standard library only.
 """
@@ -33,15 +29,6 @@ import posixpath
 import re
 import subprocess
 import sys
-
-# Paths rule (2) skips (task D7); rule (1) skips them for the same reason —
-# they legitimately reference files that were deleted with the old surface.
-SKIP_PREFIXES = (
-    "docs/releases/",
-    "docs/adr/",
-    "docs/migration/",
-    "tests/",
-)
 
 ALLOWED_TOKENS = {"project", "--help", "-h", "--version", "-V"}
 
@@ -57,7 +44,7 @@ REMOVED_VERB_RE = re.compile(
 )
 # Next token after "vmcrate " up to whitespace or a backtick.
 TOKEN_RE = re.compile(r"vmcrate[ \t]+([^\s`]+)")
-LINK_RE = re.compile(r"!?\[[^\]]*\]\(([^)]*)\)")
+LINK_RE = re.compile(r"!?\[[^\]]*\]\(([^)]*)\)|<img\s+[^>]*?src=\"([^\"]+)\"")
 PROMPT_RE = re.compile(r"^(?:[$>]\s+)+")
 
 
@@ -71,11 +58,6 @@ def tracked_markdown_files() -> list[str]:
     return sorted(line for line in out.splitlines() if line)
 
 
-def is_skipped(path: str) -> bool:
-    normalized = path.replace(os.sep, "/")
-    return any(normalized.startswith(prefix) for prefix in SKIP_PREFIXES)
-
-
 def link_errors(path: str, lines: list[str]) -> list[str]:
     errors: list[str] = []
     base_dir = posixpath.dirname(path)
@@ -83,7 +65,7 @@ def link_errors(path: str, lines: list[str]) -> list[str]:
         # Deliberately light parsing: a link-shaped pattern inside a code
         # block is still checked, which errs towards strictness.
         for match in LINK_RE.finditer(line):
-            target = match.group(1).strip()
+            target = (match.group(1) or match.group(2) or "").strip()
             if not target or target.startswith("#"):
                 continue
             if target.startswith(("http://", "https://", "mailto:")):
@@ -101,7 +83,7 @@ def link_errors(path: str, lines: list[str]) -> list[str]:
                 resolved = posixpath.normpath(posixpath.join(base_dir, target))
             if not os.path.lexists(resolved):
                 errors.append(
-                    f"{path}:{number}: broken link: {match.group(1)!r} "
+                    f"{path}:{number}: broken link: {target!r} "
                     f"(resolves to {resolved!r})"
                 )
     return errors
@@ -141,29 +123,11 @@ def verb_errors(path: str, lines: list[str]) -> list[str]:
     return errors
 
 
-def extract_command_lines(path: str, lines: list[str]) -> set[str]:
-    """Command lines a README shows: line-start or backticked vmcrate runs."""
-    commands: set[str] = set()
-    for line in lines:
-        stripped = PROMPT_RE.sub("", line.strip())
-        candidates: list[str] = []
-        if stripped.startswith("vmcrate"):
-            candidates.append(stripped)
-        for span in line.split("`")[1::2]:
-            span = PROMPT_RE.sub("", span.strip())
-            if span.startswith("vmcrate"):
-                candidates.append(span)
-        for candidate in candidates:
-            run = TOKEN_RE.match(candidate)
-            if run:
-                # Normalise internal whitespace so wrapped lines compare equal.
-                commands.add(re.sub(r"\s+", " ", candidate).strip())
-    return commands
-
-
 def main() -> int:
     files = tracked_markdown_files()
     errors: list[str] = []
+    if files != ["README.md"]:
+        errors.append(f"unexpected tracked Markdown inventory: {files!r}")
     for path in files:
         try:
             with open(path, encoding="utf-8") as handle:
@@ -171,26 +135,8 @@ def main() -> int:
         except OSError as error:
             errors.append(f"{path}:0: cannot read: {error}")
             continue
-        errors.extend(link_errors(path, lines) if not is_skipped(path) else [])
-        if not is_skipped(path):
-            errors.extend(verb_errors(path, lines))
-
-    readme_en = {"README.md": None, "README.ru.md": None}
-    for path in readme_en:
-        if path in files:
-            with open(path, encoding="utf-8") as handle:
-                readme_en[path] = extract_command_lines(path, handle.read().splitlines())
-    if readme_en["README.md"] is not None and readme_en["README.ru.md"] is not None:
-        en, ru = readme_en["README.md"], readme_en["README.ru.md"]
-        for label, extra in (
-            ("only in README.md", en - ru),
-            ("only in README.ru.md", ru - en),
-        ):
-            for command in sorted(extra):
-                errors.append(
-                    "README command mismatch: "
-                    f"{label}: {command!r}"
-                )
+        errors.extend(link_errors(path, lines))
+        errors.extend(verb_errors(path, lines))
 
     if errors:
         for error in errors:

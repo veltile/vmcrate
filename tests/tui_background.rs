@@ -1,6 +1,10 @@
 //! TUI background rendering and layout helper tests.
 use crossterm::event::KeyCode;
 use crossterm::style::Color;
+#[cfg(unix)]
+#[path = "support/micro_record.rs"]
+mod micro_record;
+
 use vmcrate::commands::tui::{
     CommandInputAction, FilterAction, backdrop_fits, backdrop_offset, backdrop_visible,
     column_widths, command_input_key, divider_visible, filter_key, output_tail, pane_widths,
@@ -75,7 +79,7 @@ fn green_filter_key_handles_text_backspace_escape_and_enter() {
 
 #[test]
 fn green_backdrop_asset_is_thirty_lines_of_braille_and_spaces() {
-    let art = include_str!("../docs/assets/tui-bg.txt");
+    let art = include_str!("../assets/tui-bg.txt");
     let lines: Vec<_> = art.lines().collect();
     assert_eq!(lines.len(), 30);
     for line in lines {
@@ -413,6 +417,7 @@ exit 2
             let state = root.join("state");
             let scope = state.join("p").join(&owner[..25]);
             fs::create_dir_all(&scope).unwrap();
+            super::micro_record::write_record(&scope, &machine, &format!("ATTEMPT_ID={attempt}\n"));
             let registry = serde_json::json!({"owner": owner, "machines": {"demo": {
                 "phase": phase, "generation": generation, "attempt_id": attempt,
                 "desired": {"image": "fixture", "digest": "fixture", "cpu": 1, "memory": 384, "exec": false}

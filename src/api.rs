@@ -120,7 +120,7 @@ pub fn vm_backend_kind(cfg: &Config, name: &str) -> Result<BackendKind> {
 }
 
 /// The canonical vmicro image digest of a bundle directory, computed
-/// host-side with the documented recipe (`docs/micro/contract.md`), streamed
+/// host-side with the documented recipe (`vmicro README`), streamed
 /// in bounded chunks so peak memory never scales with the rootfs.
 pub(crate) fn micro_bundle_digest(dir: &Path) -> Result<String> {
     use sha2::Digest as _;
@@ -289,6 +289,7 @@ pub(crate) struct ProjectRunObservation {
 
 // Structural debt (r11-s4c inventory): the signature mirrors the pinned CLI/provider call shape; reshaping deferred to a dedicated brief.
 #[allow(clippy::too_many_arguments)]
+#[cfg(not(target_os = "linux"))]
 pub(crate) fn stop_project_run(
     cfg: &Config,
     name: &str,
@@ -298,6 +299,165 @@ pub(crate) fn stop_project_run(
     force: bool,
 ) -> Result<()> {
     backends::micro::stop_bound(cfg, name, owner, generation, attempt_id, !force)
+}
+
+/// Distinguish a verified live journal from a source we cannot read.
+#[derive(Debug)]
+pub(crate) enum AgentLogs {
+    Available(String),
+    /// This backend has no guest journal surface.
+    NoJournal,
+    Unsupported,
+    Unreachable,
+    Unverified,
+    Uncertain,
+}
+
+impl AgentLogs {
+    pub(crate) const fn heading(&self) -> &'static str {
+        match self {
+            Self::Available(_) => "[agent] live (bounded event journal)",
+            Self::NoJournal => "[agent] unavailable",
+            Self::Unsupported => "[agent] unavailable (unsupported)",
+            Self::Unreachable => "[agent] unavailable (unreachable or timed out)",
+            Self::Unverified => "[agent] unavailable (current run not verified)",
+            Self::Uncertain => "[agent] unavailable (read or binding unconfirmed)",
+        }
+    }
+
+    pub(crate) fn text(&self) -> Option<&str> {
+        match self {
+            Self::Available(text) => Some(text),
+            _ => None,
+        }
+    }
+}
+
+/// Read the actual live agent journal from the pinned runtime.
+/// The caller first requires a currently observed exact running binding.
+pub(crate) fn vm_project_guest_logs(
+    cfg: &Config,
+    name: &str,
+    binding: (&str, &str, &str),
+    timeout: std::time::Duration,
+) -> AgentLogs {
+    match query_project_guest_logs(cfg, name, binding, timeout) {
+        Ok(state) => state,
+        Err(error)
+            if error
+                .downcast_ref::<backends::BackendQueryTimeout>()
+                .is_some() =>
+        {
+            AgentLogs::Unreachable
+        }
+        Err(_) => AgentLogs::Uncertain,
+    }
+}
+
+fn query_project_guest_logs(
+    cfg: &Config,
+    name: &str,
+    binding: (&str, &str, &str),
+    timeout: std::time::Duration,
+) -> Result<AgentLogs> {
+    let (owner, generation, attempt) = binding;
+    let deadline = std::time::Instant::now()
+        .checked_add(timeout)
+        .context("guest log budget invalid")?;
+    if vm_backend_kind(cfg, name)? != BackendKind::Micro {
+        return Ok(AgentLogs::NoJournal);
+    }
+    let mut command = backends::micro::vmicro_command(cfg)?;
+    command.args([
+        "guest-logs",
+        "--name",
+        name,
+        "--owner",
+        owner,
+        "--generation",
+        generation,
+        "--attempt",
+        attempt,
+    ]);
+    let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+    let out = backends::run_bounded(
+        &mut command,
+        remaining.min(std::time::Duration::from_millis(2500)),
+        "vmicro guest logs",
+    )?;
+    match out.status.code() {
+        Some(0) => parse_live_agent_logs(&out.stdout, name, binding).map(AgentLogs::Available),
+        Some(131) => Ok(AgentLogs::Unsupported),
+        Some(128) => Ok(AgentLogs::Unreachable),
+        _ => Ok(AgentLogs::Uncertain),
+    }
+}
+
+fn parse_live_agent_logs(
+    raw: &[u8],
+    name: &str,
+    (owner, generation, attempt): (&str, &str, &str),
+) -> Result<String> {
+    if raw.len() > 16 * 1024 {
+        bail!("guest log document exceeds cap");
+    }
+    let value: serde_json::Value = serde_json::from_slice(raw)?;
+    if value["schema_version"].as_u64() != Some(1)
+        || value["source"].as_str() != Some("live_agent")
+        || value["name"].as_str() != Some(name)
+        || value["owner_run_id"].as_str() != Some(owner)
+        || value["generation"].as_str() != Some(generation)
+        || value["attempt_id"].as_str() != Some(attempt)
+    {
+        bail!("guest log binding differs");
+    }
+    let oldest = value["oldest"]
+        .as_u64()
+        .context("guest log oldest cursor missing")?;
+    let next = value["next"]
+        .as_u64()
+        .context("guest log next cursor missing")?;
+    let events = value["events"]
+        .as_array()
+        .context("guest log events missing")?;
+    if next.checked_sub(oldest) != Some(events.len() as u64)
+        || events.is_empty()
+        || events.len() > 128
+    {
+        bail!("invalid guest log retention range");
+    }
+    render_agent_entries(events, oldest)
+}
+
+fn render_agent_entries(events: &[serde_json::Value], oldest: u64) -> Result<String> {
+    use std::fmt::Write as _;
+    let mut text = String::new();
+    if oldest != 0 {
+        writeln!(text, "(older events evicted: {oldest})")?;
+    }
+    let mut last = 0;
+    for (index, event) in events.iter().enumerate() {
+        let millis = event["millis"].as_u64().context("agent log time missing")?;
+        let label = event["kind"].as_str().context("agent event missing")?;
+        if event["sequence"].as_u64() != Some(oldest + index as u64)
+            || millis < last
+            || !matches!(
+                label,
+                "agent_initialized"
+                    | "exec_replied"
+                    | "exec_refused"
+                    | "copy_completed"
+                    | "copy_refused"
+                    | "export_completed"
+                    | "export_refused"
+            )
+        {
+            bail!("invalid guest log event");
+        }
+        writeln!(text, "{millis}ms {label}")?;
+        last = millis;
+    }
+    Ok(text)
 }
 
 /// Read guest-agent metrics for one bound project machine without executing
@@ -440,8 +600,45 @@ pub(crate) fn purge_project_run(
     generation: &str,
     attempt_id: &str,
     disk_id: &str,
-) -> Result<()> {
+) -> Result<backends::micro::PurgeCompletion> {
     backends::micro::purge_bound(cfg, name, owner, generation, attempt_id, disk_id)
+}
+
+#[cfg(target_os = "macos")]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn project_purge_recovery(
+    cfg: &Config,
+    name: &str,
+    owner: &str,
+    generation: &str,
+    attempt_id: &str,
+    disk_id: &str,
+) -> Result<bool> {
+    backends::micro::purge_recovery(cfg, name, owner, generation, attempt_id, disk_id)
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) use backends::micro::{
+    LinuxRetirementKey, LinuxRetirementSnapshot, admit_linux_stop, stop_linux_project_run,
+    verify_linux_stopped,
+};
+
+#[cfg(target_os = "linux")]
+pub(crate) fn preview_linux_retirement(
+    cfg: &Config,
+    key: &LinuxRetirementKey,
+    recover: bool,
+) -> Result<LinuxRetirementSnapshot> {
+    backends::micro::preview_linux_retirement(cfg, key, recover)
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn purge_linux_retirement(
+    cfg: &Config,
+    key: &LinuxRetirementKey,
+    expected: &LinuxRetirementSnapshot,
+) -> Result<()> {
+    backends::micro::purge_linux_retirement(cfg, key, expected)
 }
 
 /// Start the VM detached (own process group, output into the log file).
@@ -713,7 +910,7 @@ mod tests {
 
     /// The micro backend runs Linux guests only and refuses GUI, host
     /// mounts and Rosetta — headless, mount-less, NIC-less by contract
-    /// (`docs/micro/contract.md`).
+    /// (`vmicro README`).
     #[test]
     fn micro_capabilities_linux_only_headless_and_mount_less() {
         use crate::platform::GuestOs;
@@ -776,6 +973,37 @@ mod tests {
         assert!(
             err.contains("Windows") || err.to_lowercase().contains("powershell"),
             "{err}"
+        );
+    }
+}
+
+#[cfg(test)]
+mod live_agent_log_tests {
+    #[test]
+    fn renders_only_bound_typed_agent_events() {
+        let mut value = serde_json::json!({
+            "schema_version":1,"name":"vm","owner_run_id":"scope","generation":"a",
+            "attempt_id":"b","source":"live_agent","oldest":2,"next":3,
+            "events":[{"sequence":2,"millis":42,"kind":"exec_replied"}]
+        });
+        let binding = ("scope", "a", "b");
+        assert_eq!(
+            super::parse_live_agent_logs(&value.to_string().into_bytes(), "vm", binding)
+                .ok()
+                .as_deref(),
+            Some("(older events evicted: 2)\n42ms exec_replied\n")
+        );
+        assert!(
+            super::parse_live_agent_logs(
+                &value.to_string().into_bytes(),
+                "vm",
+                ("scope", "a", "other")
+            )
+            .is_err()
+        );
+        value["events"][0]["kind"] = "unexpected secret".into();
+        assert!(
+            super::parse_live_agent_logs(&value.to_string().into_bytes(), "vm", binding).is_err()
         );
     }
 }

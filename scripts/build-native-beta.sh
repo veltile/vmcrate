@@ -101,7 +101,185 @@ builder_sha=$(shasum -a 256 "$repo/scripts/build-native-beta.sh" | awk '{print $
 printf 'build_timestamp=%s\nbuilder_script_sha256=%s\n' "$build_timestamp" "$builder_sha" > "$tmp/.veltile-native-beta"
 cp "$vmicro/target/aarch64-unknown-linux-musl/release/vmagent" "$tmp/demo/root/vmagent"
 cat > "$tmp/fixture.rs" <<'RUST'
-fn main() { let a: Vec<_> = std::env::args().collect(); match a.get(1).map(String::as_str) { Some("write") => { assert_eq!(a.get(2).map(String::as_str), Some("two words")); std::fs::write("/beta-state", "retained").unwrap(); println!("EXEC_OK"); }, Some("read") => { assert_eq!(std::fs::read_to_string("/beta-state").unwrap(), "retained"); println!("DATA_RETAINED"); }, Some("exit") => std::process::exit(37), _ => std::process::exit(2) } }
+use std::fs::{self, OpenOptions};
+use std::io::{self, Write};
+fn nonce(args: &[String]) -> &str {
+    let s = &args[2];
+    assert_eq!(args.len(), 3);
+    assert!(s.len() == 32 && s.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()));
+    s
+}
+// The Firecracker fixture uses the separate writable workspace disk. The
+// existing Mac VZ fixture uses the writable root overlay and remains distinct.
+const LINUX_STATE: &str = "/workspace/veltile-e2e-state";
+
+fn has_mount_mode(options: &str, expected: &str) -> bool {
+    let other = if expected == "ro" { "rw" } else { "ro" };
+    let flags: Vec<_> = options.split(',').collect();
+    flags.contains(&expected) && !flags.contains(&other)
+}
+
+fn expected_mount(mountinfo: &str, target: &str, mode: &str) -> Option<(u64, u64)> {
+    let mut rows = mountinfo.lines().filter_map(|line| {
+        let fields: Vec<_> = line.split_ascii_whitespace().collect();
+        (fields.get(4) == Some(&target)).then_some(fields)
+    });
+    let fields = rows.next()?;
+    if rows.next().is_some() { return None; }
+    let separator = fields.iter().position(|field| *field == "-")?;
+    // Require a whole ext4 filesystem at the exact mountpoint, not a
+    // bind-mounted subdirectory, a tmpfs fallback, or inherited mount flags.
+    if !(separator >= 6
+        && fields.len() == separator + 4
+        && fields[3] == "/"
+        && fields[separator + 1] == "ext4"
+        && has_mount_mode(fields[5], mode)
+        && has_mount_mode(fields[separator + 3], mode)) {
+        return None;
+    }
+    let (major, minor) = fields[2].split_once(':')?;
+    Some((major.parse().ok()?, minor.parse().ok()?))
+}
+
+type DeviceNumber = (u64, u64);
+
+fn linux_storage_mounts(mountinfo: &str) -> Option<(DeviceNumber, DeviceNumber)> {
+    let root = expected_mount(mountinfo, "/", "ro")?;
+    let workspace = expected_mount(mountinfo, "/workspace", "rw")?;
+    (root != workspace).then_some((root, workspace))
+}
+
+// Linux dev_t's major/minor layout, also used for block rdev.
+fn linux_device_number(device: u64) -> DeviceNumber {
+    (((device & 0x0000_0000_000f_ff00) >> 8) | ((device & 0xffff_f000_0000_0000) >> 32),
+     (device & 0xff) | ((device & 0x0000_0fff_fff0_0000) >> 12))
+}
+
+fn assert_linux_storage_layout() {
+    use std::os::unix::fs::{FileTypeExt, MetadataExt};
+    let mountinfo = fs::read_to_string("/proc/self/mountinfo").unwrap();
+    let (root_mount, workspace_mount) = linux_storage_mounts(&mountinfo)
+        .expect("expected separate read-only root and writable ext4 workspace mounts");
+    let root = fs::metadata("/").unwrap();
+    let workspace = fs::symlink_metadata("/workspace").unwrap();
+    let root_disk = fs::symlink_metadata("/dev/vda").unwrap();
+    let workspace_disk = fs::symlink_metadata("/dev/vdb").unwrap();
+    assert!(workspace.is_dir() && root_disk.file_type().is_block_device()
+        && workspace_disk.file_type().is_block_device(), "expected exact virtio block disks");
+    assert_ne!(root.dev(), workspace.dev(), "workspace is not a separate filesystem");
+    assert_eq!(root.dev(), root_disk.rdev(), "root uses the wrong disk");
+    assert_eq!(workspace.dev(), workspace_disk.rdev(), "workspace uses the wrong disk");
+    assert_eq!(root_mount, linux_device_number(root.dev()), "mountinfo root device mismatch");
+    assert_eq!(workspace_mount, linux_device_number(workspace.dev()), "mountinfo workspace device mismatch");
+}
+
+#[cfg(test)]
+mod linux_storage_tests {
+    use super::*;
+
+    const VALID: &str = "1 0 254:0 / / ro,relatime - ext4 /dev/root ro\n2 1 254:16 / /workspace rw,relatime - ext4 /dev/vdb rw\n";
+
+    #[test]
+    fn exact_root_and_workspace_mounts_are_accepted() {
+        assert_eq!(linux_storage_mounts(VALID), Some(((254, 0), (254, 16))));
+        assert_eq!(linux_device_number(0xfe10), (254, 16));
+        assert_eq!(linux_device_number(0x10_feff), (254, 511));
+        assert_eq!(linux_device_number(0x0001_2678_9ab3_45cd), (0x12345, 0x6789abcd));
+    }
+
+    #[test]
+    fn writable_root_and_read_only_workspace_are_rejected() {
+        assert!(linux_storage_mounts(&VALID.replace("ro", "rw")).is_none());
+        assert!(linux_storage_mounts(&VALID.replace("rw", "ro")).is_none());
+    }
+
+    #[test]
+    fn missing_duplicate_or_fallback_workspace_is_rejected() {
+        assert!(linux_storage_mounts(VALID.lines().next().unwrap()).is_none());
+        assert!(linux_storage_mounts(&(VALID.to_string() + VALID.lines().nth(1).unwrap())).is_none());
+        assert!(linux_storage_mounts(&VALID.replace("ext4 /dev/vdb", "tmpfs tmpfs")).is_none());
+        assert!(linux_storage_mounts(&VALID.replace("254:16", "254:0")).is_none());
+    }
+
+    #[test]
+    fn subdirectory_bind_and_malformed_options_are_rejected() {
+        assert!(linux_storage_mounts(&VALID.replace("/ /workspace", "/subdir /workspace")).is_none());
+        assert!(linux_storage_mounts(&VALID.replace("rw,relatime", "rw,ro,relatime")).is_none());
+        assert!(linux_storage_mounts(&VALID.replace("- ext4 /dev/vdb", "ext4 /dev/vdb")).is_none());
+    }
+}
+
+fn main() {
+    let a: Vec<_> = std::env::args().collect();
+    match a.get(1).map(String::as_str) {
+        Some("write") => {
+            assert_eq!(a.get(2).map(String::as_str), Some("two words"));
+            fs::write("/beta-state", "retained").unwrap();
+            println!("EXEC_OK");
+        }
+        Some("read") => {
+            assert_eq!(fs::read_to_string("/beta-state").unwrap(), "retained");
+            println!("DATA_RETAINED");
+        }
+        Some("exit") => std::process::exit(37),
+        Some("e2e-write") => {
+            let n = nonce(&a);
+            let mut f = OpenOptions::new().create_new(true).write(true).open("/veltile-e2e-state").unwrap();
+            writeln!(f, "{n}").unwrap();
+            f.sync_all().unwrap();
+            println!("WRITE {n}");
+        }
+        Some("e2e-read") => {
+            let n = nonce(&a);
+            assert_eq!(fs::read_to_string("/veltile-e2e-state").unwrap(), format!("{n}\n"));
+            println!("READ {n}");
+        }
+        Some("e2e-linux-storage") => {
+            let n = nonce(&a);
+            assert_linux_storage_layout();
+            let root_path = format!("/veltile-e2e-root-refusal-{n}");
+            let refused = OpenOptions::new().create_new(true).write(true).open(root_path)
+                .expect_err("the isolated root must refuse new files");
+            assert_eq!(refused.raw_os_error(), Some(30), "expected Linux EROFS on the root");
+            println!("STORAGE {n} root=ro workspace=rw distinct=yes root-write=EROFS");
+        }
+        Some("e2e-linux-write") => {
+            let n = nonce(&a);
+            assert_linux_storage_layout();
+            let mut f = OpenOptions::new().create_new(true).write(true).open(LINUX_STATE).unwrap();
+            writeln!(f, "{n}").unwrap();
+            f.sync_all().unwrap();
+            fs::File::open("/workspace").unwrap().sync_all().unwrap();
+            println!("WRITE {n}");
+        }
+        Some("e2e-linux-read") => {
+            let n = nonce(&a);
+            assert_linux_storage_layout();
+            assert_eq!(fs::read_to_string(LINUX_STATE).unwrap(), format!("{n}\n"));
+            println!("READ {n}");
+        }
+        Some("e2e-exit") => {
+            let n = nonce(&a);
+            let mut out = io::stdout().lock();
+            write!(out, "OUT {n}\n").unwrap();
+            out.write_all(&[0, 255]).unwrap();
+            out.flush().unwrap();
+            let mut err = io::stderr().lock();
+            writeln!(err, "ERR {n}").unwrap();
+            err.flush().unwrap();
+            std::process::exit(37);
+        }
+        Some("e2e-log") => {
+            let n = nonce(&a);
+            let mut console = OpenOptions::new().write(true).open("/dev/hvc0").unwrap();
+            writeln!(console, "VELTILE_E2E_LOG {n}").unwrap();
+            console.flush().unwrap();
+            println!("LOG {n}");
+        }
+        Some("e2e-contract-v1") => println!("VELTILE_E2E_FIXTURE_V1"),
+        _ => std::process::exit(2),
+    }
+}
 RUST
 rustc -C linker="$lld" -C linker-flavor=ld.lld --target aarch64-unknown-linux-musl "$tmp/fixture.rs" -o "$tmp/demo/root/fixture"
 # The generated source is build-only, not an accepted release entry.
@@ -145,7 +323,22 @@ machines:
     imageDigest: $digest
     resources: {cpu: 1, memory_mib: 384}
 EOF
-cp "$vmcrate/docs/native-beta.md" "$tmp/README.md"
+cat > "$tmp/README.md" <<'BUNDLE_README'
+# Veltile for Apple Silicon
+
+This local validation bundle pins vmicro and retains all files together.
+Verify SHA256SUMS, then validate and plan the demo before any provider effect.
+
+```sh
+shasum -a 256 -c SHA256SUMS
+./vmcrate project validate demo/veltile.yaml
+./vmcrate project plan -f demo/veltile.yaml
+```
+
+Keep the manifest at its original absolute path. Apply is a separate provider
+operation; Stop preserves disks and unknown ownership must remain unresolved.
+This bundle is not a production release.
+BUNDLE_README
 vmicro_hash=$(shasum -a 256 "$tmp/bin/vmicro" | awk '{print $1}')
 printf '%s  bin/vmicro\n' "$vmicro_hash" > "$tmp/vmicro.sha256"
 cat > "$tmp/vmcrate" <<'WRAPPER'

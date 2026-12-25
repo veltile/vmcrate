@@ -3,34 +3,33 @@
 # Format: <target-name> <min-passed> [host-tag]; untagged = required on every
 # host the gate runs on; a tagged target is required only on the matching host.
 #
-# macos-aarch64 counts are REAL: full `cargo test --workspace --locked
-# --all-targets --no-fail-fast` on darwin-arm64 (cargo 1.100.1, 2026-12-20),
-# 18 targets, 323 passed, exit 0. This crate has no doc-tests (cargo printed
-# no `Doc-tests` block).
-#
-# linux-x86_64 minimums are DERIVED from the `#![cfg(...)]`/`#[cfg(...)]`
-# gates in each file (NOT run — no Linux host in this task); the per-line
-# notes say which counts are derived. For files whose only gates are
-# `#![cfg(unix)]` or none, the linux-x86_64 set compiles identically to
-# macos-aarch64, so the untagged minimum equals the macos-aarch64 count.
+# macOS floors retain the previously verified native requirements; the
+# integrated tree must be re-run on macOS ARM64 before qualification.
+# Linux x86_64 prior integrated UTM UX overlay: 369 passed and one
+# explicitly ignored export fixture. The revised Stop preview adds five
+# portable unit cases; the final exact native suite must satisfy the floor.
 lib:vmcrate 203                            # real 259 on macos-aarch64 (was 253: the UTM 150% polish added 6 — the dashboard destroy identity-ticket pins in lifecycle/destroy_preview_tests.rs and the stop --force semantics pins in lifecycle/utm_stop_tests.rs); derived: 252 on linux-x86_64 (the pure UTM plan mapping and its test are macOS-gated with their consumer; no other target_os/target_arch-gated unit tests under src/)
 lib:vmcrate 224 macos-aarch64              # macOS gate includes scoped Apply/Stop/Destroy and diagnostic rendering
+lib:vmcrate 297 linux-x86_64               # prior 292 plus five Tart custody and kernel identity cases
 bin:vmcrate 0 none                         # thin binary over the lib, no #[cfg(test)] code: 0 unit tests by design; tagged `none` so it is registered but never required
 test:cli 2                                 # real 2 on macos-aarch64; derived: same on linux-x86_64 (#![cfg(unix)] only)
 test:guest_transport 5                     # real 5 on macos-aarch64 (was 4: the end-of-options marker pin became the no-separator argv pin and the leading-dash limitation test was added); derived: same on linux-x86_64 (#![cfg(unix)] only)
 test:legacy_removed 5                      # real 5 on macos-aarch64 (the floor said 4 while the file has 5 #[test] — drift corrected from the live run); derived: same on linux-x86_64 (no cfg gates)
 test:micro_integrity 3 macos-aarch64       # real 3 (the bundle-digest refusal pin, the state-dir length refusal); whole file is #![cfg(all(unix, target_os = "macos", target_arch = "aarch64"))] -> 0 tests on linux-x86_64
 test:operation_locks 3                     # real 3 on macos-aarch64; derived: same on linux-x86_64 (only #[cfg(unix)] gates)
-test:project_agent_unreachable 2 macos-aarch64 # real 2 (the recorded-attempt failed start: stop 6 / stop --force 0 / destroy --confirm 0, and the disk.json order refusal); whole file is #![cfg(all(unix, target_os = "macos", target_arch = "aarch64"))] -> 0 tests on linux-x86_64
+test:project_agent_unreachable 2 macos-aarch64 # failed start, forced Stop refusal, checked same-attempt Stop and typed Destroy; missing-disk refusal; target gated to macOS ARM64
 test:project_admission_fence 4 macos-aarch64 # real 4; whole file is #![cfg(all(target_os = "macos", target_arch = "aarch64"))] -> 0 tests on linux-x86_64
 test:project_beta 3                        # real 4 on macos-aarch64 (1 test is macos-gated); derived: 3 on linux-x86_64
 test:project_cli_ux 8                      # real 12 on macos-aarch64 (4 tests are macos-gated; the three logs empty-vs-unreadable tests are ungated unix); derived: 8 on linux-x86_64
 test:project_observation_ux 4              # real 4 on macos-aarch64; derived: same on linux-x86_64 (no target_os gates)
-test:project_recovery 26 macos-aarch64     # real 26 (grew from 23: three recovery follow-ups); all 26 tests are #[cfg(all(target_os = "macos", target_arch = "aarch64"))] -> 0 tests on linux-x86_64
-test:project_tart 16 macos-aarch64         # real 16 (2026-12-23: grew from 15 — the doomed-after-publication pin, a start that refuses right after the holder published the kernel identity leaves nothing published); whole file is #![cfg(all(target_os = "macos", target_arch = "aarch64"))] -> 0 tests on linux-x86_64
+test:project_recovery 27 macos-aarch64     # prior 26 plus old Stop proof refusal; all 27 tests are #[cfg(all(target_os = "macos", target_arch = "aarch64"))] -> 0 tests on linux-x86_64
+test:project_tart 18 macos-aarch64         # 16 prior native cases plus stale/invalid publication and poweroff refusal regressions; whole file is #![cfg(all(target_os = "macos", target_arch = "aarch64"))] -> 0 tests on linux-x86_64
 test:project_tart_unlisted 2 macos-aarch64 # real 2 (the removed-outside-vmcrate VM reconciled from three phases, and the two disagreements that still refuse); whole file is #![cfg(all(target_os = "macos", target_arch = "aarch64"))] -> 0 tests on linux-x86_64
 test:project_tui_ux 7                      # real 7 on macos-aarch64 (two PTY tests added: the metrics toggle shows the verified run's sample, and a replaced run never inherits the previous sample); derived: same on linux-x86_64 (only #[cfg(unix)] gates)
 test:project_tui_ux 12 macos-aarch64      # scoped preview, cancel, unavailable Stop/Destroy, metrics and terminal restoration
+test:project_tui_ux 15 linux-x86_64        # measured integrated Linux PTY checks
 test:project_unrecorded_start 1 macos-aarch64 # real 1 (the unrecorded-start dead end: apply exit 6, then every refusal with nothing changed); whole file is #![cfg(all(unix, target_os = "macos", target_arch = "aarch64"))] -> 0 tests on linux-x86_64
 test:tui_background 25                     # real 25 on macos-aarch64 (five metrics-lane tests added: the compact summary pin and, under #[cfg(unix)], verified-sample / failure-knob / not-verified / not-ready against the fake vmicro); derived: same on linux-x86_64 (only #[cfg(unix)] gates)
-test:utm_project_preview 5 macos-aarch64 # real 8 on macos-aarch64 (was 7: the exec typed-refusal pin in the -o json output mode was added; earlier the implemented UTM provider added the registered-machine pre-dispatch refusal pin and the guest-channel refusal pin); zero-test target outside macOS
+test:utm_project_preview 10 macos-aarch64 # measured native UTM preview fixture on the reviewed UTM successor; re-run after integration
+test:linux_typed_retirement 12 linux-x86_64
+test:linux_typed_retirement 12 linux-aarch64
