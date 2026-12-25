@@ -1,0 +1,19 @@
+[package]
+name = "veltile-host-authority-proof"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+# Independent private proof crate, not a vmcrate workspace member and not a
+# shipping binary. No provider dispatch API exists.
+[workspace]
+
+[dependencies]
+anyhow = "1"
+libc = "0.2"
+serde = { version = "=1.0.230", features = ["derive"] }
+serde_json = "=1.0.157"
+sha2 = "0.10"
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"

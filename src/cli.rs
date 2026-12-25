@@ -79,6 +79,9 @@ pub enum ProjectAction {
         #[arg(long)]
         confirm: bool,
     },
+    /// Private host-authority read-only inspection.
+    #[command(hide = true)]
+    AdmissionStatus,
     /// Initialize the opt-in account compute ledger under an administrator's Installing policy.
     AdmissionInit {
         /// Confirm this fresh installation. An existing ledger is never replaced.
