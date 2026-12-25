@@ -198,10 +198,28 @@ reservation and any UTM registration untouched as well.
 
 ## What is verified
 
-The custody, import and status contract has a live PASS on one host
-(2026-12-24, preview scope — at that revision apply/stop/destroy still
-refused by design). The implemented launch, checked stop and deletion
-admission are pinned by offline tests against the real refusal paths with a
+The implemented chain is live-verified on a real UTM 5.0.9 installation
+(one guest on one host, CLI-only, 2026-12-24, on the 0.1.3+ rc-tip bytes):
+`prepare --confirm` imported and registered the stopped guest in ~5 s,
+`apply` reached the owned started readback in ~3.6 s, the checked `stop`
+confirmed the owned stopped readback in ~3 s, and `destroy --confirm`
+completed with the package-absence proof and the registered fleet identical
+before and after. The negative pins were exercised live on the same bytes:
+`prepare` without `--confirm` refused before any import, a tampered
+registered config refused `apply` pre-dispatch (exit 6, "UTM configuration
+no longer matches the receipt"), `stop --force` on the started machine
+refused typed `unsupported` (exit 3, no dispatch), and the guest channel
+refused with the typed agent-absent refusal. The custody, import and status
+contract keeps its earlier preview-scope live PASS from the same day.
+Records:
+`release-inputs/zcode-rc-20261219/r19-lab-utm-full/` (per-step files,
+ledger notes) and `release-inputs/zcode-rc-20261219/r16-lab-utm-preview/`.
+
+Everything else is pinned offline against the real refusal paths with a
 fake runtime seam (`tests/utm_project_preview.rs` plus the backend unit
-tests); they are not yet live-verified on a real UTM installation — see the
-support matrix before claiming more.
+tests): the pending-reservation replay block, the mixed-project
+admission ordering, and — since the stop `--force` semantics and the
+dashboard's destroy identity guard were pinned in code — those two
+dashboard/CLI surfaces as well. Honest scope: the dashboard (TUI) paths
+have not been exercised in a live run, and no second host or second guest
+has ever been verified — see the support matrix before claiming more.
