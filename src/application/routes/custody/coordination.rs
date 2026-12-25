@@ -150,6 +150,44 @@ struct FreshControlListener<'a> {
     bind_alias: PathBuf,
     nonce: [u8; 32],
 }
+struct FreshControlDirectory {
+    directory: File,
+    pin: Inode,
+    leaf: CString,
+    nonce: [u8; 32],
+}
+fn create_control_directory(root: &File, root_pin: Inode) -> Result<FreshControlDirectory> {
+    let mut nonce = [0_u8; 32];
+    File::open("/dev/urandom")?.read_exact(&mut nonce)?;
+    if nonce == [0; 32] {
+        bail!("HOLD: route control nonce unavailable");
+    }
+    let leaf = CString::new(format!(".route-control-v2-{}", hex(&nonce)))?;
+    // SAFETY: exact held private root and fresh fixed mode/relative name.
+    if unsafe { libc::mkdirat(root.as_raw_fd(), leaf.as_ptr(), 0o700) } != 0 {
+        return Err(std::io::Error::last_os_error().into());
+    }
+    let directory = checked(storage::open_at(
+        root,
+        &leaf,
+        libc::O_RDONLY | libc::O_DIRECTORY,
+    ))?;
+    checked(storage::verify(
+        &directory,
+        checked(storage::uid())?,
+        true,
+        root_pin,
+    ))?;
+    let directory_pin = checked(Inode::of(&directory))?;
+    directory.sync_all()?;
+    root.sync_all()?;
+    Ok(FreshControlDirectory {
+        directory,
+        pin: directory_pin,
+        leaf,
+        nonce,
+    })
+}
 impl<'a> FreshControlListener<'a> {
     fn create(
         ticket: &'a HeldRouteProjectTicket<'a>,
@@ -168,30 +206,12 @@ impl<'a> FreshControlListener<'a> {
             true,
             root_pin,
         ))?;
-        let mut nonce = [0_u8; 32];
-        File::open("/dev/urandom")?.read_exact(&mut nonce)?;
-        if nonce == [0; 32] {
-            bail!("HOLD: route control nonce unavailable");
-        }
-        let leaf = CString::new(format!(".route-control-v2-{}", hex(&nonce)))?;
-        // SAFETY: exact held private root and fresh fixed mode/relative name.
-        if unsafe { libc::mkdirat(root.as_raw_fd(), leaf.as_ptr(), 0o700) } != 0 {
-            return Err(std::io::Error::last_os_error().into());
-        }
-        let directory = checked(storage::open_at(
-            root,
-            &leaf,
-            libc::O_RDONLY | libc::O_DIRECTORY,
-        ))?;
-        checked(storage::verify(
-            &directory,
-            checked(storage::uid())?,
-            true,
-            root_pin,
-        ))?;
-        let directory_pin = checked(Inode::of(&directory))?;
-        directory.sync_all()?;
-        root.sync_all()?;
+        let FreshControlDirectory {
+            directory,
+            pin: directory_pin,
+            leaf,
+            nonce,
+        } = create_control_directory(root, root_pin)?;
         let alias = PathBuf::from(format!(
             "/proc/self/fd/{}/control.sock",
             directory.as_raw_fd()

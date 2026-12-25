@@ -8,7 +8,11 @@ mod observation;
 #[cfg(target_os = "linux")]
 mod route_ticket;
 #[cfg(target_os = "linux")]
-#[allow(unused_imports, reason = "Private route coordinator not wired")]
+#[allow(
+    unused_imports,
+    clippy::redundant_pub_crate,
+    reason = "Keep the dormant ticket crate-private through the project facade"
+)]
 pub(crate) use route_ticket::HeldRouteProjectTicket;
 mod tart;
 mod utm;

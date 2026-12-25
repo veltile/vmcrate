@@ -16,7 +16,7 @@ fn checked<T>(value: super::Decision<T>) -> Result<T> {
     value.map_err(|reason| anyhow!("HOLD: route ticket file custody {reason:?}"))
 }
 
-/// Inspect an O_PATH descriptor before any content open. The /proc alias
+/// Inspect an `O_PATH` descriptor before any content open. The /proc alias
 /// reopens precisely that held regular object, not its mutable original name.
 fn open_regular(observed: &File) -> Result<File> {
     let meta = observed.metadata()?;

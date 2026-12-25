@@ -165,7 +165,7 @@ jobs:
       - name: Fetch locked dependencies
         run: |
           set -euo pipefail
-          timeout --signal=TERM --kill-after=10s 8m cargo fetch --locked --target aarch64-unknown-linux-musl 2>&1 | tee proof/fetch.log
+          timeout --signal=TERM --kill-after=10s 8m cargo fetch --locked 2>&1 | tee proof/fetch.log
       - name: Strict compile and lint
         run: |
           set -euo pipefail

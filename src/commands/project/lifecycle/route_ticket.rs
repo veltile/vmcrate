@@ -88,7 +88,7 @@ struct ApprovedRoutePair {
     starts: [PlannedStart; 2], // directional source,destination
     service: String,
     owner: String,
-    manifest: String,
+    fingerprint: String,
     staged_registry: [u8; 32],
     staged_peers: [ApprovedPeerPin; 2],
     engine_sha256: [u8; 32],
@@ -147,10 +147,11 @@ fn peer_pin(
     // Use the actual existing individual machine compiler, not desired_of
     // (which correctly refuses public route application in this release).
     let (_, desired) = decide_machine(root, spec.clone())?;
+    let expected_memory_mib = planned.memory_mib;
     if desired.backend != "micro"
         || desired.network
         || desired.cpu != planned.cpu
-        || desired.memory != planned.memory_mib
+        || desired.memory != expected_memory_mib
     {
         bail!("HOLD: route peer desired profile/resources differ");
     }
@@ -158,8 +159,9 @@ fn peer_pin(
         .machines
         .get(&planned.name)
         .context("route staged project record missing")?;
+    let expected_attempt_id = planned.attempt.as_str();
     if run.generation != planned.generation
-        || run.attempt_id != planned.attempt
+        || run.attempt_id != expected_attempt_id
         || run.phase != Phase::CreatePending
         || run.operation.as_deref() != Some("create")
         || run.disk_id.is_some()
@@ -170,7 +172,7 @@ fn peer_pin(
     }
     let expected = RouteSpawnExpectation {
         name: &planned.name,
-        owner: &scope.owner,
+        owner_run_id: &scope.owner,
         generation: &planned.generation,
         attempt: &planned.attempt,
         image: &desired.image,
@@ -188,6 +190,33 @@ fn peer_pin(
         spawn: pin.spawn(),
     })
 }
+fn route_service_port(
+    manifest: &super::ManifestSnapshot,
+    approved: &ApprovedRoutePair,
+) -> Result<u16> {
+    let a = &approved.starts[0];
+    let b = &approved.starts[1];
+    if !manifest
+        .document
+        .routes
+        .iter()
+        .any(|r| r.from == a.name && r.to == b.name && r.service == approved.service)
+    {
+        bail!("HOLD: exact directional service absent from route manifest");
+    }
+    manifest
+        .document
+        .machines
+        .iter()
+        .find(|m| m.name == b.name)
+        .and_then(|m| {
+            m.services
+                .iter()
+                .find(|s| s.name == approved.service && s.protocol == "tcp")
+        })
+        .map(|s| s.port)
+        .context("route destination TCP service absent")
+}
 fn snapshot(guards: &GuardOnly<'_>, approved: &ApprovedRoutePair) -> Result<ExactProjectPins> {
     guards.verify()?;
     if approved.engine_sha256 == [0; 32]
@@ -204,33 +233,14 @@ fn snapshot(guards: &GuardOnly<'_>, approved: &ApprovedRoutePair) -> Result<Exac
     let registry_hash: [u8; 32] = Sha256::digest(&registry_bytes).into();
     let registry = scope.decode_state(Ok(registry_bytes))?;
     if scope.owner != approved.owner
-        || manifest.fingerprint != approved.manifest
+        || manifest.fingerprint != approved.fingerprint
         || registry_hash != approved.staged_registry
     {
         bail!("HOLD: live project scope differs from independent staged approval");
     }
     let a = &approved.starts[0];
     let b = &approved.starts[1];
-    if !manifest
-        .document
-        .routes
-        .iter()
-        .any(|r| r.from == a.name && r.to == b.name && r.service == approved.service)
-    {
-        bail!("HOLD: exact directional service absent from route manifest");
-    }
-    let port = manifest
-        .document
-        .machines
-        .iter()
-        .find(|m| m.name == b.name)
-        .and_then(|m| {
-            m.services
-                .iter()
-                .find(|s| s.name == approved.service && s.protocol == "tcp")
-        })
-        .map(|s| s.port)
-        .context("route destination TCP service absent")?;
+    let port = route_service_port(&manifest, approved)?;
     let source = peer_pin(scope, &manifest.document, &registry, a)?;
     let destination = peer_pin(scope, &manifest.document, &registry, b)?;
     for (peer, pin) in [&source, &destination]

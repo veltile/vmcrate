@@ -61,7 +61,11 @@ impl std::error::Error for Busy {}
 #[derive(Debug)]
 pub struct OperationLocks {
     // Retaining the descriptors retains the kernel locks.
-    _files: Vec<File>,
+    #[cfg_attr(
+        not(target_os = "linux"),
+        allow(dead_code, reason = "RAII owns the lock descriptors")
+    )]
+    held_files: Vec<File>,
     names: Vec<String>,
 }
 
@@ -112,7 +116,7 @@ impl OperationLocks {
             files.push(file);
         }
         Ok(Self {
-            _files: files,
+            held_files: files,
             names,
         })
     }
@@ -155,7 +159,7 @@ impl OperationLocks {
     }
 }
 
-/// Linux route coordinator uses the *real existing* OperationLocks objects.
+/// Linux route coordinator uses the *real existing* `OperationLocks` objects.
 /// This read-only check exposes neither File references nor unlock authority.
 #[cfg(target_os = "linux")]
 #[allow(dead_code, reason = "Private route coordinator not wired")]
@@ -178,7 +182,7 @@ impl OperationLocks {
     }
     pub(crate) fn verify_held_route_locks(&self, root: &File, directory: &File) -> Result<()> {
         use std::ffi::CString;
-        if self._files.len() != self.names.len() + 1 {
+        if self.held_files.len() != self.names.len() + 1 {
             bail!("HOLD: route operation lock inventory differs");
         }
         let root_pin = route_lock_id(root, true)?;
@@ -189,9 +193,9 @@ impl OperationLocks {
         {
             bail!("HOLD: operation lock directory crossed mount");
         }
-        let names = std::iter::once("admission.lock".to_owned())
+        let lock_leaves = std::iter::once("admission.lock".to_owned())
             .chain(self.names.iter().map(|name| format!("vm-{name}.lock")));
-        for (leaf, held) in names.zip(&self._files) {
+        for (leaf, held) in lock_leaves.zip(&self.held_files) {
             let leaf = CString::new(leaf)?;
             let named = route_open_lock_at(directory, &leaf, false)?;
             let held_pin = route_lock_id(held, true)?;

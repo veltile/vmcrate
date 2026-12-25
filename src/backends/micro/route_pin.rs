@@ -26,7 +26,7 @@ impl RouteSpawnPin {
 /// micro-meta read under the project guard. It is not launch authority.
 pub(crate) struct RouteSpawnExpectation<'a> {
     pub(crate) name: &'a str,
-    pub(crate) owner: &'a str,
+    pub(crate) owner_run_id: &'a str,
     pub(crate) generation: &'a str,
     pub(crate) attempt: &'a str,
     pub(crate) image: &'a str,
@@ -44,7 +44,7 @@ pub(crate) fn route_spawn_pin(
     // The first route-capable producer will be fresh Create only.
     for (key, value) in [
         ("PROJECT_INTENT", "create"),
-        ("OWNER_RUN_ID", expected.owner),
+        ("OWNER_RUN_ID", expected.owner_run_id),
         ("ATTEMPT_ID", expected.attempt),
         ("EXPECTED_DISK_ID", expected.attempt),
         ("IMAGE", expected.image),
@@ -55,7 +55,7 @@ pub(crate) fn route_spawn_pin(
         }
     }
     let meta: DelegationMeta = serde_json::from_str(instance_value(&record, "DELEGATION")?)?;
-    if meta.owner_run_id != expected.owner
+    if meta.owner_run_id != expected.owner_run_id
         || meta.generation != expected.generation
         || meta.cmd != ["project"]
         || record.contains_key("PID")
@@ -120,7 +120,7 @@ mod tests {
         super::super::write_instance(&cfg, "alpha", &record, true)?;
         let expectation = RouteSpawnExpectation {
             name: "alpha",
-            owner: &owner,
+            owner_run_id: &owner,
             generation: &generation,
             attempt: &attempt,
             image: "/fixture/image",
