@@ -360,3 +360,109 @@ fn unresolved_reserves_are_charged_to_live_headroom_even_when_quota_remains() {
     );
     assert_eq!(journal.committed().unwrap(), Compute::new(1, 256));
 }
+
+/// Keep a genuine duplicate of the open-file description in a subprocess
+/// after the parent's File has dropped. Stderr is redirected to the held
+/// journal FD solely to keep it inherited; the child never writes stderr.
+#[cfg(unix)]
+fn retain_file_description(file: &std::fs::File) -> std::process::Child {
+    use std::io::BufRead as _;
+    let mut child = Command::new("/bin/sh")
+        .args([
+            "-c",
+            "printf '%s\\n' retained; IFS= read -r token; test \"$token\" = done",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::from(file.try_clone().unwrap()))
+        .spawn()
+        .unwrap();
+    let mut ready = String::new();
+    std::io::BufReader::new(child.stdout.take().unwrap())
+        .read_line(&mut ready)
+        .unwrap();
+    assert_eq!(ready, "retained\n");
+    child
+}
+
+#[cfg(unix)]
+fn release_retaining_child(mut child: std::process::Child) {
+    assert!(child.try_wait().unwrap().is_none());
+    child.stdin.take().unwrap().write_all(b"done\n").unwrap();
+    assert!(child.wait().unwrap().success());
+}
+
+#[cfg(unix)]
+#[test]
+fn owned_lock_releases_on_drop_but_busy_observer_cannot_unlock_it() {
+    let dir = crate::testutil::TempDir::new(&std::env::temp_dir(), "admission-inherited-lock");
+    let path = dir.join("journal");
+    initialize(&path, &genesis());
+    let before = std::fs::read(&path).unwrap();
+    let fd = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&path)
+        .unwrap();
+    let mut child = retain_file_description(&fd);
+    let journal = Journal::open(fd, &genesis()).unwrap();
+    // Failed acquisition must not unlock the legitimately held lock.
+    assert_eq!(open(&path, &genesis()).unwrap_err(), Refusal::Busy);
+    assert_eq!(open(&path, &genesis()).unwrap_err(), Refusal::Busy);
+    drop(journal);
+    assert!(child.try_wait().unwrap().is_none());
+    // The child still retains the original OFD; no retries or waits.
+    let next = open(&path, &genesis());
+    // Reap the fixture even when the baseline returned Busy; the result
+    // was captured while the child still retained the descriptor.
+    release_retaining_child(child);
+    let next = next.unwrap();
+    assert_eq!(next.committed().unwrap(), Compute::default());
+    next.finish_fixture().unwrap();
+    assert_eq!(std::fs::read(path).unwrap(), before);
+}
+
+#[cfg(unix)]
+#[test]
+fn failed_replay_releases_owned_lock_while_subprocess_retains_descriptor() {
+    let dir = crate::testutil::TempDir::new(&std::env::temp_dir(), "admission-inherited-error");
+    let path = dir.join("journal");
+    initialize(&path, &genesis());
+    // Write an otherwise valid fixture release. Production cannot authorize
+    // this historical event and must reject it without changing the bytes.
+    let mut fixture = open(&path, &genesis()).unwrap();
+    let requested = request('1', '1', Compute::new(1, 256));
+    let now = Instant::now();
+    fixture
+        .reserve(sample(now), std::slice::from_ref(&requested), now)
+        .unwrap();
+    fixture
+        .commit(ConfirmedStart(requested.target.clone()))
+        .unwrap();
+    fixture
+        .release(ConfirmedStop {
+            target: requested.target,
+            receipt: "3".repeat(64),
+        })
+        .unwrap();
+    fixture.finish_fixture().unwrap();
+    let before = std::fs::read(&path).unwrap();
+    let fd = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&path)
+        .unwrap();
+    let mut child = retain_file_description(&fd);
+    assert_eq!(Journal::open(fd, &genesis()).unwrap_err(), Refusal::Corrupt);
+    assert!(child.try_wait().unwrap().is_none());
+    // Fixture reader accepts the existing event, but must not receive Busy
+    // from the failed production reader's inherited open-file description.
+    let next = open(&path, &genesis());
+    // Reap the fixture even when the baseline returned Busy; the result
+    // was captured while the child still retained the descriptor.
+    release_retaining_child(child);
+    let next = next.unwrap();
+    assert_eq!(next.committed().unwrap(), Compute::default());
+    next.finish_fixture().unwrap();
+    assert_eq!(std::fs::read(path).unwrap(), before);
+}

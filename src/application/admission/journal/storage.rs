@@ -64,6 +64,43 @@ fn checksum(frame: &Frame) -> Decision<[u8; 32]> {
     Ok(Sha256::digest(encoded).into())
 }
 
+/// Owns exactly one successfully acquired lock. Closing a File is
+/// insufficient when a concurrently forked process inherited its open-file
+/// description; explicitly unlock when the owning admission scope ends.
+#[derive(Debug)]
+struct LockedFile {
+    file: File,
+    locked: bool,
+}
+
+impl LockedFile {
+    #[cfg(any(unix, test))]
+    fn acquire(file: File) -> Decision<Self> {
+        match file.try_lock() {
+            Ok(()) => Ok(Self { file, locked: true }),
+            Err(TryLockError::WouldBlock) => Err(Refusal::Busy),
+            Err(TryLockError::Error(error)) => Err(error.into()),
+        }
+    }
+
+    #[cfg(test)]
+    fn finish(mut self) -> Decision<()> {
+        let result = self.file.unlock();
+        self.locked = false;
+        Ok(result?)
+    }
+}
+
+impl Drop for LockedFile {
+    fn drop(&mut self) {
+        if self.locked {
+            // No retry, timeout or other owner's descriptor. A failure
+            // cannot authorize another effect; ordinary close is the fallback.
+            let _ = self.file.unlock();
+        }
+    }
+}
+
 #[derive(Debug)]
 pub(in crate::application::admission) struct Journal {
     ledger: Ledger,
@@ -72,7 +109,7 @@ pub(in crate::application::admission) struct Journal {
     len: u64,
     poisoned: bool,
     // The same independently opened file description retains exclusive lock.
-    held: File,
+    held: LockedFile,
 }
 
 /// One exact committed reservation; never survives an uncertain append.
@@ -106,26 +143,20 @@ impl Journal {
 
     #[cfg(test)]
     pub(super) fn finish_fixture(self) -> Decision<()> {
-        // Explicitly unlock so a parallel test's fork-before-exec does not
-        // transiently inherit this fixture's lock when it reopens the inode.
-        Ok(self.held.unlock()?)
+        self.held.finish()
     }
 
     #[cfg(any(unix, test))]
-    fn load(mut held: File, expected: &Genesis, fixture_release: bool) -> Decision<Self> {
-        match held.try_lock() {
-            Ok(()) => {}
-            Err(TryLockError::WouldBlock) => return Err(Refusal::Busy),
-            Err(TryLockError::Error(error)) => return Err(error.into()),
-        }
-        let size = held.metadata()?.len();
+    fn load(held: File, expected: &Genesis, fixture_release: bool) -> Decision<Self> {
+        let mut held = LockedFile::acquire(held)?;
+        let size = held.file.metadata()?.len();
         if size == 0 || size > MAX_BYTES {
             return Err(Refusal::Corrupt);
         }
-        held.seek(SeekFrom::Start(0))?;
+        held.file.seek(SeekFrom::Start(0))?;
         let mut bytes = Vec::new();
-        (&held).take(MAX_BYTES + 1).read_to_end(&mut bytes)?;
-        if bytes.len() as u64 != size || held.metadata()?.len() != size {
+        (&held.file).take(MAX_BYTES + 1).read_to_end(&mut bytes)?;
+        if bytes.len() as u64 != size || held.file.metadata()?.len() != size {
             return Err(Refusal::Uncertain);
         }
         let (ledger, sequence, tip) = replay(&bytes, expected, fixture_release)?;
@@ -180,14 +211,14 @@ impl Journal {
 
     #[cfg(unix)]
     pub(in crate::application::admission) const fn held(&self) -> &File {
-        &self.held
+        &self.held.file
     }
 
     pub(in crate::application::admission) fn require_reserved(
         &self,
         request: &Request,
     ) -> Decision<()> {
-        if self.poisoned || self.held.metadata()?.len() != self.len {
+        if self.poisoned || self.held.file.metadata()?.len() != self.len {
             return Err(Refusal::Uncertain);
         }
         let claim = self
@@ -214,7 +245,7 @@ impl Journal {
     }
 
     fn append(&mut self, event: Event) -> Decision<()> {
-        if self.poisoned || self.held.metadata()?.len() != self.len {
+        if self.poisoned || self.held.file.metadata()?.len() != self.len {
             return Err(Refusal::Uncertain);
         }
         let index = self.sequence.checked_add(1).ok_or(Refusal::Corrupt)?;
@@ -243,19 +274,19 @@ impl Journal {
         // error poisons this session; it cannot mint a second permit.
         self.ledger.replay(&checked.frame.event)?;
         self.poisoned = true;
-        self.held.seek(SeekFrom::End(0))?;
-        self.held.write_all(&encoded)?;
-        self.held.write_all(b"\n")?;
-        self.held.sync_all()?;
+        self.held.file.seek(SeekFrom::End(0))?;
+        self.held.file.write_all(&encoded)?;
+        self.held.file.write_all(b"\n")?;
+        self.held.file.sync_all()?;
         #[cfg(target_os = "macos")]
         {
             use std::os::fd::AsRawFd as _;
             // SAFETY: this descriptor is held and F_FULLFSYNC needs no argument.
-            if unsafe { libc::fcntl(self.held.as_raw_fd(), libc::F_FULLFSYNC) } != 0 {
+            if unsafe { libc::fcntl(self.held.file.as_raw_fd(), libc::F_FULLFSYNC) } != 0 {
                 return Err(std::io::Error::last_os_error().into());
             }
         }
-        if self.held.metadata()?.len() != len {
+        if self.held.file.metadata()?.len() != len {
             return Err(Refusal::Uncertain);
         }
         self.len = len;
