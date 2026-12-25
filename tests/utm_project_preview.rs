@@ -54,7 +54,7 @@ mod mac {
         }
     }
     const PROJECT: &str = "apiVersion: veltile.dev/v1alpha1\nkind: Project\nmachines:\n  - name: demo\n    mode: full\n    driver: utm\n    image: missing.utm\n    imageDigest: sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n";
-    #[allow(clippy::panic)] // fixture helper: an unparseable report is the test failure
+    #[allow(clippy::panic)] // fixture helper: an unparsable report is the test failure
     fn json(output: &std::process::Output) -> Value {
         serde_json::from_slice(&output.stdout).unwrap_or_else(|err| panic!("{err}: {output:?}"))
     }

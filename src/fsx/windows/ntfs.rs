@@ -16,7 +16,7 @@ use windows_sys::Win32::Storage::FileSystem::{
     READ_CONTROL,
 };
 
-use open::{Kind, OpenRequest};
+use open::{Kind, OpenRequest, stage_error};
 use security::Account;
 
 // Exported only across the private fsx/state/logging seam.
@@ -77,9 +77,13 @@ impl ProtectedDirectory {
     /// Create exclusively under a held parent already chosen by the caller.
     /// This never adopts an existing directory or resolves the path again.
     pub(super) fn create_under(parent: &File, name: &OsStr) -> io::Result<Self> {
-        let volume = open::inspect(parent, Kind::Directory, None)?;
-        let account = Account::current()?;
-        let descriptor = account.descriptor()?;
+        let volume = open::inspect(parent, Kind::Directory, None)
+            .map_err(|error| stage_error("inspect anchor directory", error))?;
+        let account =
+            Account::current().map_err(|error| stage_error("resolve account SID", error))?;
+        let descriptor = account
+            .descriptor()
+            .map_err(|error| stage_error("construct private descriptor", error))?;
         let directory = open::open_relative(
             parent,
             &open::component(name)?,
@@ -89,7 +93,8 @@ impl ProtectedDirectory {
                 kind: Kind::Directory,
                 descriptor: Some(descriptor.0.cast_const()),
             },
-        )?;
+        )
+        .map_err(|error| stage_error("NtCreateFile private directory FILE_CREATE", error))?;
         Self::validate(directory, account, volume)
     }
 
@@ -110,8 +115,11 @@ impl ProtectedDirectory {
     }
 
     fn validate(directory: File, account: Account, volume: u32) -> io::Result<Self> {
-        open::inspect(&directory, Kind::Directory, Some(volume))?;
-        account.validate(&directory)?;
+        open::inspect(&directory, Kind::Directory, Some(volume))
+            .map_err(|error| stage_error("inspect private directory", error))?;
+        account
+            .validate(&directory)
+            .map_err(|error| stage_error("validate private directory owner/DACL", error))?;
         Ok(Self {
             directory,
             account,
@@ -125,7 +133,10 @@ impl ProtectedDirectory {
                 io::ErrorKind::InvalidInput.into(),
             ));
         }
-        let descriptor = self.account.descriptor()?;
+        let descriptor = self
+            .account
+            .descriptor()
+            .map_err(|error| stage_error("append private descriptor", error))?;
         let mut file = open::open_relative(
             &self.directory,
             &open::component(name)?,
@@ -135,25 +146,39 @@ impl ProtectedDirectory {
                 kind: Kind::File,
                 descriptor: Some(descriptor.0.cast_const()),
             },
-        )?;
-        self.validate_file(&file)
-            .map_err(EffectError::Unconfirmed)?;
-        let prior = file.metadata().map_err(EffectError::Unconfirmed)?.len();
+        )
+        .map_err(|error| {
+            EffectError::Unconfirmed(stage_error("append NtCreateFile FILE_OPEN_IF", error))
+        })?;
+        self.validate_file(&file).map_err(|error| {
+            EffectError::Unconfirmed(stage_error("append private file validation", error))
+        })?;
+        let prior = file
+            .metadata()
+            .map_err(|error| EffectError::Unconfirmed(stage_error("append metadata", error)))?
+            .len();
         let incoming = u64::try_from(bytes.len()).map_err(io::Error::other)?;
         if prior.saturating_add(incoming) > 8 * 1024 * 1024 {
-            return Err(EffectError::BeforeEffect(io::Error::other(
-                "private NTFS log reached its bound; rotation is not qualified",
+            return Err(EffectError::Unconfirmed(io::Error::other(
+                "private NTFS log reached its bound after possible FILE_OPEN_IF creation; rotation is not qualified",
             )));
         }
         // The opened handle does not carry FILE_WRITE_DATA, so NTFS only
         // appends. No concurrent writers share this handle's target.
-        let written = file.write(bytes).map_err(EffectError::Unconfirmed)?;
+        let written = file
+            .write(bytes)
+            .map_err(|error| EffectError::Unconfirmed(stage_error("append write", error)))?;
         if written != bytes.len() {
             return Err(EffectError::Unconfirmed(io::Error::other(
                 "short NTFS append; do not replay",
             )));
         }
-        open::flush_directory(&self.directory).map_err(EffectError::Unconfirmed)
+        open::flush(&file).map_err(|error| {
+            EffectError::Unconfirmed(stage_error("append full file flush", error))
+        })?;
+        open::flush(&self.directory).map_err(|error| {
+            EffectError::Unconfirmed(stage_error("append full directory flush", error))
+        })
     }
 
     /// Publish an immutable record. Never replace a prior record or remove a
@@ -171,7 +196,10 @@ impl ProtectedDirectory {
         if same || bytes.is_empty() || bytes.len() > 4 * 1024 * 1024 {
             return Err(io::Error::from(io::ErrorKind::InvalidInput).into());
         }
-        let descriptor = self.account.descriptor()?;
+        let descriptor = self
+            .account
+            .descriptor()
+            .map_err(|error| stage_error("publish private descriptor", error))?;
         let mut file = open::open_relative(
             &self.directory,
             &staging,
@@ -181,18 +209,39 @@ impl ProtectedDirectory {
                 kind: Kind::File,
                 descriptor: Some(descriptor.0.cast_const()),
             },
-        )?;
-        self.validate_file(&file)
-            .map_err(EffectError::Unconfirmed)?;
-        file.write_all(bytes).map_err(EffectError::Unconfirmed)?;
-        file.sync_all().map_err(EffectError::Unconfirmed)?;
-        open::rename_new(&file, &self.directory, &target).map_err(EffectError::Unconfirmed)?;
-        open::flush_directory(&self.directory).map_err(EffectError::Unconfirmed)
+        )
+        .map_err(|error| {
+            EffectError::Unconfirmed(stage_error(
+                "publish NtCreateFile FILE_CREATE staging",
+                error,
+            ))
+        })?;
+        self.validate_file(&file).map_err(|error| {
+            EffectError::Unconfirmed(stage_error("publish staging validation", error))
+        })?;
+        file.write_all(bytes).map_err(|error| {
+            EffectError::Unconfirmed(stage_error("publish staging write", error))
+        })?;
+        open::flush(&file).map_err(|error| {
+            EffectError::Unconfirmed(stage_error("publish full file flush", error))
+        })?;
+        open::rename_new(&file, &self.directory, &target).map_err(|error| {
+            EffectError::Unconfirmed(stage_error(
+                "publish held SetFileInformationByHandle no-replace rename",
+                error,
+            ))
+        })?;
+        open::flush(&self.directory).map_err(|error| {
+            EffectError::Unconfirmed(stage_error("publish full directory flush", error))
+        })
     }
 
     fn validate_file(&self, file: &File) -> io::Result<()> {
-        open::inspect(file, Kind::File, Some(self.volume))?;
-        self.account.validate(file)
+        open::inspect(file, Kind::File, Some(self.volume))
+            .map_err(|error| stage_error("inspect private file", error))?;
+        self.account
+            .validate(file)
+            .map_err(|error| stage_error("validate private file owner/DACL", error))
     }
 }
 
@@ -295,27 +344,31 @@ mod tests {
         let anchor = OpenOptions::new()
             .read(true)
             .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
-            .open(root.path())?;
-        let name = OsStr::new("protected");
-        let protected = ProtectedDirectory::create_under(&anchor, name)?;
+            .open(root.path())
+            .map_err(|error| stage_error("fixture open anchor", error))?;
+        let protected = ProtectedDirectory::create_under(&anchor, OsStr::new("protected"))
+            .map_err(|error| stage_error("fixture create protected directory", error))?;
         let audit = OsStr::new("audit.log");
-        let append = protected.append(audit, b"first\n");
-        assert!(
-            matches!(append, Ok(()) | Err(EffectError::Unconfirmed(_))),
-            "{append:?}"
-        );
-        assert_eq!(std::fs::read(root.join("protected/audit.log"))?, b"first\n");
-        let published = protected.publish_new(
-            OsStr::new("intent.tmp"),
-            OsStr::new("intent.json"),
-            b"immutable",
-        );
-        assert!(
-            matches!(published, Ok(()) | Err(EffectError::Unconfirmed(_))),
-            "{published:?}"
-        );
+        // A positive fixture requires actual effect success, including
+        // both flushes. Unconfirmed must not be hidden by a later OS error.
+        protected
+            .append(audit, b"first\n")
+            .map_err(|error| io::Error::other(format!("fixture positive append: {error}")))?;
         assert_eq!(
-            std::fs::read(root.join("protected/intent.json"))?,
+            std::fs::read(root.join("protected/audit.log"))
+                .map_err(|error| stage_error("fixture audit readback", error))?,
+            b"first\n"
+        );
+        protected
+            .publish_new(
+                OsStr::new("intent.tmp"),
+                OsStr::new("intent.json"),
+                b"immutable",
+            )
+            .map_err(|error| io::Error::other(format!("fixture positive publish: {error}")))?;
+        assert_eq!(
+            std::fs::read(root.join("protected/intent.json"))
+                .map_err(|error| stage_error("fixture publication readback", error))?,
             b"immutable"
         );
         let second = protected.publish_new(
@@ -325,7 +378,8 @@ mod tests {
         );
         assert!(second.is_err(), "{second:?}");
         assert_eq!(
-            std::fs::read(root.join("protected/intent.json"))?,
+            std::fs::read(root.join("protected/intent.json"))
+                .map_err(|error| stage_error("fixture no-replace readback", error))?,
             b"immutable"
         );
         Ok(())

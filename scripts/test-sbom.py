@@ -3,6 +3,7 @@ import os
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 # The repository this test file lives in — never a hard-coded checkout.
@@ -26,7 +27,7 @@ def load_metadata():
 
 
 def run_sbom(tmp_dir, source_date_epoch, create_notices=True):
-    """Run scripts/sbom.py and return (exit_code, sbom_dict_or_None, notices_path)."""
+    """Run the offline SBOM generator; report its stderr on failure."""
     out_path = os.path.join(tmp_dir, "vmcrate.cdx.json")
     if create_notices:
         notices_path = os.path.join(tmp_dir, "THIRD_PARTY_NOTICES.md")
@@ -45,7 +46,9 @@ def run_sbom(tmp_dir, source_date_epoch, create_notices=True):
         text=True,
     )
     if result.returncode != 0:
-        return result.returncode, None, None
+        raise RuntimeError(
+            f"sbom.py failed (exit {result.returncode}): {result.stderr}"
+        )
     with open(out_path) as f:
         sbom = json.load(f)
     return 0, sbom, notices_path
@@ -175,7 +178,13 @@ class TestSBOM(unittest.TestCase):
     def test_invalid_out_path_exit_non_zero(self):
         """Assert invalid --out inside a non-writable path makes the tool exit non-zero."""
         with tempfile.TemporaryDirectory() as tmp_dir:
-            bad_path = os.path.join(tmp_dir, "nonexistent_dir", "vmcrate.cdx.json")
+            # Missing directories are supported by the generator. A regular
+            # file cannot be used as the output's parent directory.
+            parent = Path(tmp_dir) / "invalid-parent"
+            sentinel = b"do not replace this file"
+            parent.write_bytes(sentinel)
+            bad_path = str(parent / "vmcrate.cdx.json")
+            notices = Path(tmp_dir) / "notices.md"
             env = os.environ.copy()
             env["SOURCE_DATE_EPOCH"] = "1766102400"
             result = subprocess.run(
@@ -185,14 +194,37 @@ class TestSBOM(unittest.TestCase):
                     "--out",
                     bad_path,
                     "--notices",
-                    os.path.join(tmp_dir, "notices.md"),
+                    str(notices),
                 ],
                 cwd=REPO_ROOT,
                 env=env,
                 capture_output=True,
                 text=True,
             )
-            self.assertIsInstance(result.returncode, int)
+            self.assertNotEqual(result.returncode, 0, result.stderr)
+            self.assertRegex(result.stderr, "FileExistsError|NotADirectoryError")
+            self.assertIn(str(parent), result.stderr)
+            self.assertFalse(os.path.exists(bad_path))
+            self.assertFalse(notices.exists())
+            self.assertEqual(parent.read_bytes(), sentinel)
+
+    def test_offline_metadata_failure_is_not_hidden(self):
+        """A missing locked cache is a hard failure with a useful diagnostic."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp_path = Path(tmp_dir)
+            cargo = tmp_path / "cargo"
+            cargo.write_text(
+                "#!/bin/sh\n"
+                '[ "$*" = "metadata --locked --offline --format-version 1 --manifest-path Cargo.toml" ] || exit 99\n'
+                "echo 'fixture: locked dependency absent from offline cache' >&2\n"
+                "exit 101\n"
+            )
+            cargo.chmod(0o700)
+            with mock.patch.dict(os.environ, {"PATH": tmp_dir + os.pathsep + os.environ["PATH"]}):
+                with self.assertRaisesRegex(RuntimeError, "locked dependency absent from offline cache"):
+                    run_sbom(tmp_dir, 1766102400)
+            self.assertFalse((tmp_path / "vmcrate.cdx.json").exists())
+            self.assertFalse((tmp_path / "THIRD_PARTY_NOTICES.md").exists())
 
 
 if __name__ == "__main__":

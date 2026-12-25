@@ -514,7 +514,7 @@ pub fn append_event_line(
 ///
 /// # Errors
 ///
-/// Returns an error when the file cannot be opened, seeked, or read.
+/// Returns an error when the file cannot be opened, positioned, or read.
 pub fn read_tail(path: &Path, max_bytes: u64) -> Result<String> {
     tail_from_file(fs::File::open(path)?, max_bytes)
 }

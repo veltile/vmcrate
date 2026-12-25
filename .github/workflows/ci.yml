@@ -79,6 +79,10 @@ jobs:
         run: |
           set -o pipefail
           ./scripts/check.sh --test 2>&1 | tee test-log.txt
+      # The SBOM covers the complete locked graph, not just macOS packages.
+      # A host build or warm Rust cache need not include every target crate.
+      - name: Fetch complete locked dependency graph for offline SBOM
+        run: cargo fetch --locked
       - name: SBOM generator tests
         run: python3 -I scripts/test-sbom.py
       - name: Offline Linux ARM64 UTM lab builder regression tests

@@ -11,7 +11,7 @@ use windows_sys::Wdk::Foundation::OBJECT_ATTRIBUTES;
 use windows_sys::Wdk::Storage::FileSystem::{
     FILE_DIRECTORY_FILE, FILE_NON_DIRECTORY_FILE, FILE_OPEN_REPARSE_POINT,
     FILE_SYNCHRONOUS_IO_NONALERT, FILE_WRITE_THROUGH, NTCREATEFILE_CREATE_DISPOSITION,
-    NtCreateFile, NtFlushBuffersFile, RtlNtStatusToDosErrorNoTeb,
+    NtCreateFile, NtFlushBuffersFileEx, RtlNtStatusToDosErrorNoTeb,
 };
 use windows_sys::Win32::Foundation::{
     NTSTATUS, OBJ_CASE_INSENSITIVE, OBJ_DONT_REPARSE, UNICODE_STRING,
@@ -143,7 +143,10 @@ pub(super) fn inspect(file: &File, kind: Kind, serial: Option<u32>) -> io::Resul
     // SAFETY: file is live and info is a writable SDK result.
     let ok = unsafe { GetFileInformationByHandle(file.as_raw_handle(), &raw mut info) };
     if ok == 0 {
-        return Err(io::Error::last_os_error());
+        return Err(stage_error(
+            "GetFileInformationByHandle",
+            io::Error::last_os_error(),
+        ));
     }
     if info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
         || (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY != 0)
@@ -174,7 +177,10 @@ pub(super) fn inspect(file: &File, kind: Kind, serial: Option<u32>) -> io::Resul
         )
     };
     if ok == 0 {
-        return Err(io::Error::last_os_error());
+        return Err(stage_error(
+            "GetVolumeInformationByHandleW",
+            io::Error::last_os_error(),
+        ));
     }
     if fs_name[..5] != [78, 84, 70, 83, 0] || flags & FILE_PERSISTENT_ACLS == 0 {
         return Err(io::Error::new(
@@ -198,7 +204,10 @@ fn require_fixed_local_drive(file: &File) -> io::Result<()> {
         )
     };
     if len == 0 {
-        return Err(io::Error::last_os_error());
+        return Err(stage_error(
+            "GetFinalPathNameByHandleW",
+            io::Error::last_os_error(),
+        ));
     }
     let prefix = [92, 92, 63, 92]; // \?\
     if !(7..1024).contains(&len)
@@ -261,11 +270,43 @@ pub(super) fn rename_new(file: &File, directory: &File, target: &[u16]) -> io::R
     }
 }
 
-pub(super) fn flush_directory(directory: &File) -> io::Result<()> {
+/// Ordinary flags zero request the native data, metadata, and underlying
+/// storage flush, on either the held file or directory. Unsupported or
+/// unsuccessful effects remain unconfirmed; never assume a Win32 fallback.
+pub(super) fn flush(file: &File) -> io::Result<()> {
     let mut result = IO_STATUS_BLOCK::default();
-    // SAFETY: the owned live directory handle is synchronous and result
-    // lives for this call. Unsupported or failed flush never means durable.
-    check(unsafe { NtFlushBuffersFile(directory.as_raw_handle(), &raw mut result) })
+    // SAFETY: live synchronous handle; zero flags and no parameter buffer.
+    check(unsafe { NtFlushBuffersFileEx(file.as_raw_handle(), 0, ptr::null(), 0, &raw mut result) })
+}
+
+/// Preserve the OS diagnostic in a fixed phase label without logging
+/// caller paths or payload bytes. Only wrap errors at operation boundaries;
+/// direct relative-open errors keep raw status for future classification.
+pub(super) fn stage_error(stage: &'static str, error: io::Error) -> io::Error {
+    io::Error::new(error.kind(), OperationError { stage, error })
+}
+
+#[derive(Debug)]
+struct OperationError {
+    stage: &'static str,
+    error: io::Error,
+}
+
+impl std::fmt::Display for OperationError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{}: {} (os={:?})",
+            self.stage,
+            self.error,
+            self.error.raw_os_error()
+        )
+    }
+}
+impl std::error::Error for OperationError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.error)
+    }
 }
 
 fn check(code: NTSTATUS) -> io::Result<()> {

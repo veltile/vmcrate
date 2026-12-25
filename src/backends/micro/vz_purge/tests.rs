@@ -160,7 +160,7 @@ impl Fixture {
 
     fn pending(&self) {
         let record = |p: &Path| json!({"identity":pair(p),"bytes":file(p)});
-        let leafs=["instance.conf","overlay.img","disk.json"].map(|name|{
+        let leaves=["instance.conf","overlay.img","disk.json"].map(|name|{
             let path=self.root.join("smoke").join(name);
             let m=fs::metadata(&path).unwrap();
             json!({"name":name,"identity":identity_json(&path),"size":m.len(),"modified":[m.mtime(),m.mtime_nsec()]})
@@ -171,7 +171,7 @@ impl Fixture {
             "before":{"root":pair(&self.root),"receipts":pair(&self.root.join("receipts")),
             "scope":pair(&self.root.join("receipts/smoke")),"slot":pair(&self.root.join("smoke")),"reservation":null,
             "pointer":record(&self.pointer()),"stop":record(&self.receipt()),"disk":record(&self.root.join("smoke/disk.json"))},
-            "leaves":leafs,"flushed":true}),
+            "leaves":leaves,"flushed":true}),
         );
         self.publish_journal("prepared");
     }
