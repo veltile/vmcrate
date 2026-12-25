@@ -155,6 +155,141 @@ impl OperationLocks {
     }
 }
 
+/// Linux route coordinator uses the *real existing* OperationLocks objects.
+/// This read-only check exposes neither File references nor unlock authority.
+#[cfg(target_os = "linux")]
+#[allow(dead_code, reason = "Private route coordinator not wired")]
+impl OperationLocks {
+    pub(crate) fn verify_same_route_root(held: &File, named: &File) -> Result<()> {
+        if route_lock_id(held, true)? != route_lock_id(named, true)? {
+            bail!("HOLD: original route scope root rebound");
+        }
+        Ok(())
+    }
+
+    pub(crate) fn open_existing_route_lock_directory(root: &File) -> Result<File> {
+        let directory = route_open_lock_at(root, c"locks", true)?;
+        let root_pin = route_lock_id(root, true)?;
+        let dir_pin = route_lock_id(&directory, true)?;
+        if root_pin.0 != dir_pin.0 || root_pin.2 != dir_pin.2 {
+            bail!("HOLD: route lock directory crossed mount");
+        }
+        Ok(directory)
+    }
+    pub(crate) fn verify_held_route_locks(&self, root: &File, directory: &File) -> Result<()> {
+        use std::ffi::CString;
+        if self._files.len() != self.names.len() + 1 {
+            bail!("HOLD: route operation lock inventory differs");
+        }
+        let root_pin = route_lock_id(root, true)?;
+        let directory_pin = route_lock_id(directory, true)?;
+        if route_lock_id(&route_open_lock_at(root, c"locks", true)?, true)? != directory_pin
+            || root_pin.0 != directory_pin.0
+            || root_pin.2 != directory_pin.2
+        {
+            bail!("HOLD: operation lock directory crossed mount");
+        }
+        let names = std::iter::once("admission.lock".to_owned())
+            .chain(self.names.iter().map(|name| format!("vm-{name}.lock")));
+        for (leaf, held) in names.zip(&self._files) {
+            let leaf = CString::new(leaf)?;
+            let named = route_open_lock_at(directory, &leaf, false)?;
+            let held_pin = route_lock_id(held, true)?;
+            if held_pin != route_lock_id(&named, false)?
+                || held_pin.0 != root_pin.0
+                || held_pin.2 != root_pin.2
+            {
+                bail!("HOLD: acquired operation lock was rebound");
+            }
+        }
+        if route_lock_id(&route_open_lock_at(root, c"locks", true)?, true)? != directory_pin {
+            bail!("HOLD: operation lock directory rebound");
+        }
+        Ok(())
+    }
+}
+#[cfg(target_os = "linux")]
+#[allow(dead_code, reason = "Private route coordinator not wired")]
+fn route_open_lock_at(parent: &File, leaf: &std::ffi::CStr, directory: bool) -> Result<File> {
+    use std::os::fd::{AsRawFd as _, FromRawFd as _};
+    let flags = libc::O_CLOEXEC
+        | libc::O_NOFOLLOW
+        | if directory {
+            libc::O_RDONLY | libc::O_DIRECTORY
+        } else {
+            libc::O_PATH
+        };
+    // SAFETY: live parent fd, fixed bounded single leaf, read-only open.
+    let raw = unsafe { libc::openat(parent.as_raw_fd(), leaf.as_ptr(), flags) };
+    if raw < 0 {
+        return Err(std::io::Error::last_os_error().into());
+    }
+    // SAFETY: successful openat returned an owned file descriptor.
+    let file = unsafe { File::from_raw_fd(raw) };
+    Ok(file)
+}
+#[cfg(target_os = "linux")]
+#[allow(dead_code, reason = "Private route coordinator not wired")]
+fn route_lock_id(file: &File, check_acl: bool) -> Result<(u64, u64, u64)> {
+    use std::os::{fd::AsRawFd as _, unix::fs::MetadataExt as _};
+    let meta = file.metadata()?;
+    // SAFETY: process UID getter.
+    let uid = unsafe { libc::geteuid() };
+    if meta.uid() != uid
+        || (meta.is_dir() && meta.mode() & 0o7777 != 0o700)
+        || (!meta.is_dir()
+            && (!meta.is_file()
+                || meta.mode() & 0o7777 != 0o600
+                || meta.nlink() != 1
+                || meta.len() != 0))
+    {
+        bail!("HOLD: operation lock owner/type/mode differs");
+    }
+    for attr in [c"system.posix_acl_access", c"system.posix_acl_default"]
+        .iter()
+        .take(if check_acl {
+            if meta.is_dir() { 2 } else { 1 }
+        } else {
+            0
+        })
+    {
+        // SAFETY: held fd, static attribute and zero-length size query.
+        if unsafe { libc::fgetxattr(file.as_raw_fd(), attr.as_ptr(), std::ptr::null_mut(), 0) } >= 0
+            || std::io::Error::last_os_error().raw_os_error() != Some(libc::ENODATA)
+        {
+            bail!("HOLD: operation lock ACL absence unverified");
+        }
+    }
+    let mut value = std::mem::MaybeUninit::<libc::statx>::uninit();
+    // SAFETY: live descriptor and writable result.
+    if unsafe {
+        libc::statx(
+            file.as_raw_fd(),
+            c"".as_ptr(),
+            libc::AT_EMPTY_PATH,
+            libc::STATX_INO | libc::STATX_MNT_ID,
+            value.as_mut_ptr(),
+        )
+    } != 0
+    {
+        return Err(std::io::Error::last_os_error().into());
+    }
+    // SAFETY: successful statx initialized result.
+    let value = unsafe { value.assume_init() };
+    if value.stx_mask & (libc::STATX_INO | libc::STATX_MNT_ID)
+        != libc::STATX_INO | libc::STATX_MNT_ID
+        || value.stx_ino == 0
+        || value.stx_mnt_id == 0
+    {
+        bail!("HOLD: operation lock exact mount identity unverified");
+    }
+    Ok((
+        libc::makedev(value.stx_dev_major, value.stx_dev_minor),
+        value.stx_ino,
+        value.stx_mnt_id,
+    ))
+}
+
 fn acquire_file(
     file: &File,
     shared: bool,
@@ -378,6 +513,63 @@ fn check_lock_file(file: &File, path: &Path, _expected: Option<&fs::Metadata>) -
 #[cfg(test)]
 mod unit_tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn actual_route_operation_locks_refuse_rebound_leaf() -> Result<()> {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = crate::testutil::TempDir::new(&std::env::temp_dir(), "route-real-operation-lock");
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700))?;
+        let state = State::new(dir.path());
+        let names = ["alpha".to_owned(), "beta".to_owned()];
+        create_private_dir(&state.operation_lock_dir())?;
+        let root = File::open(dir.path())?;
+        let lock_directory = OperationLocks::open_existing_route_lock_directory(&root)?;
+        let held =
+            OperationLocks::acquire(&state, AdmissionMode::Exclusive, &names, Duration::ZERO)?;
+        held.verify_held_route_locks(&root, &lock_directory)?;
+        let leaf = state.operation_lock_dir().join("vm-alpha.lock");
+        fs::rename(&leaf, state.operation_lock_dir().join("old-alpha"))?;
+        let replacement = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode_if_unix(0o600)
+            .open(&leaf)?;
+        assert!(
+            held.verify_held_route_locks(&root, &lock_directory)
+                .is_err()
+        );
+        drop(replacement);
+        drop(held);
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn actual_route_operation_locks_refuse_rebound_directory_with_same_files() -> Result<()> {
+        use std::os::unix::fs::PermissionsExt as _;
+        let fixture = crate::testutil::TempDir::new(&std::env::temp_dir(), "route-lock-directory");
+        fs::set_permissions(fixture.path(), fs::Permissions::from_mode(0o700))?;
+        let state = State::new(fixture.path());
+        create_private_dir(&state.operation_lock_dir())?;
+        let root = File::open(fixture.path())?;
+        let directory = OperationLocks::open_existing_route_lock_directory(&root)?;
+        let names = ["alpha".to_owned(), "beta".to_owned()];
+        let held =
+            OperationLocks::acquire(&state, AdmissionMode::Exclusive, &names, Duration::ZERO)?;
+        held.verify_held_route_locks(&root, &directory)?;
+        let old = fixture.path().join("old-locks");
+        fs::rename(state.operation_lock_dir(), &old)?;
+        create_private_dir(&state.operation_lock_dir())?;
+        for leaf in ["admission.lock", "vm-alpha.lock", "vm-beta.lock"] {
+            fs::rename(old.join(leaf), state.operation_lock_dir().join(leaf))?;
+        }
+        // Real held lock inode pins now match named leaves in a *different*
+        // directory. Original retained directory identity must still HOLD.
+        assert!(held.verify_held_route_locks(&root, &directory).is_err());
+        drop(held);
+        Ok(())
+    }
 
     #[cfg(unix)]
     #[test]

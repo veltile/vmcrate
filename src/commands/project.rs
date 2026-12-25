@@ -177,5 +177,8 @@ pub fn dispatch(ctx: &Ctx, action: ProjectAction) -> Result<i32> {
 }
 
 pub(super) mod lifecycle;
+#[cfg(target_os = "linux")]
+#[allow(unused_imports, reason = "Private route coordinator not wired")]
+pub(crate) use lifecycle::HeldRouteProjectTicket;
 
 mod format;

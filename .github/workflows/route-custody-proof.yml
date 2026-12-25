@@ -1,0 +1,180 @@
+name: Route custody proof
+on:
+  push:
+    branches: [ci/route-custody-proof]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  CARGO_BUILD_JOBS: '1'
+  CARGO_TERM_COLOR: never
+
+jobs:
+  format:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - name: Verify runner and create evidence directory
+        run: |
+          set -euo pipefail
+          umask 077
+          mkdir -m 700 proof
+          test "$(id -u)" -ne 0
+          test "$(uname -m)" = x86_64
+          git rev-parse HEAD HEAD^{tree} | tee proof/source.log
+          cargo --version | tee proof/toolchain.log
+          rustup show active-toolchain | tee -a proof/toolchain.log
+          test "$(cargo --version | cut -d' ' -f2)" = 1.100.1
+      - name: Rust formatting
+        run: |
+          set -euo pipefail
+          timeout --signal=TERM --kill-after=10s 5m cargo fmt --all -- --check 2>&1 | tee proof/fmt.log
+      - name: Preserve evidence
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: route-custody-${{ github.job }}
+          path: proof/
+          if-no-files-found: error
+          retention-days: 7
+  native-strict:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - name: Verify runner and create evidence directory
+        run: |
+          set -euo pipefail
+          umask 077
+          mkdir -m 700 proof
+          test "$(id -u)" -ne 0
+          test "$(uname -m)" = x86_64
+          git rev-parse HEAD HEAD^{tree} | tee proof/source.log
+          cargo --version | tee proof/toolchain.log
+          rustup show active-toolchain | tee -a proof/toolchain.log
+          test "$(cargo --version | cut -d' ' -f2)" = 1.100.1
+      - name: Fetch locked dependencies
+        run: |
+          set -euo pipefail
+          timeout --signal=TERM --kill-after=10s 8m cargo fetch --locked --target x86_64-unknown-linux-gnu 2>&1 | tee proof/fetch.log
+      - name: Strict compile and lint
+        run: |
+          set -euo pipefail
+          timeout --signal=TERM --kill-after=10s 15m cargo clippy --offline --locked --all-targets -- -D warnings -W clippy::pedantic -W clippy::nursery 2>&1 | tee proof/clippy.log
+      - name: Preserve evidence
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: route-custody-${{ github.job }}
+          path: proof/
+          if-no-files-found: error
+          retention-days: 7
+  native-tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - name: Verify runner and create evidence directory
+        run: |
+          set -euo pipefail
+          umask 077
+          mkdir -m 700 proof
+          test "$(id -u)" -ne 0
+          test "$(uname -m)" = x86_64
+          git rev-parse HEAD HEAD^{tree} | tee proof/source.log
+          cargo --version | tee proof/toolchain.log
+          rustup show active-toolchain | tee -a proof/toolchain.log
+          test "$(cargo --version | cut -d' ' -f2)" = 1.100.1
+      - name: Prepare real filesystem fixtures
+        run: |
+          set -euo pipefail
+          umask 077
+          # No fallback to a filesystem that lacks ext-family custody semantics.
+          unset TMPDIR
+          for base in /tmp /var/tmp; do
+            if [[ "$(stat -f -c %t "$base")" = ef53 ]]; then
+              TMPDIR=$(mktemp -d "$base/vrc.XXXXXX")
+              break
+            fi
+          done
+          test -n "${TMPDIR:-}"
+          test "$(stat -c %a "$TMPDIR")" = 700
+          test "$(stat -c %u "$TMPDIR")" = "$(id -u)"
+          printf 'TMPDIR=%s\n' "$TMPDIR" >> "$GITHUB_ENV"
+          stat -f -c %t "$TMPDIR" | tee proof/filesystem.log
+      - name: Fetch locked dependencies
+        run: |
+          set -euo pipefail
+          timeout --signal=TERM --kill-after=10s 8m cargo fetch --locked --target x86_64-unknown-linux-gnu 2>&1 | tee proof/fetch.log
+      - name: Actual native guard and custody tests
+        run: |
+          set -euo pipefail
+          umask 077
+          test_suite() {
+            local label="$1" filter="$2"; shift 2
+            local -a args=(-p vmcrate --lib "$filter" -- "$@" --test-threads=1)
+            timeout --signal=TERM --kill-after=10s 15m cargo test --offline --locked "${args[@]}" 2>&1 | tee "proof/$label.log"
+            grep -Eq '^test result: ok\. [1-9][0-9]* passed;' "proof/$label.log"
+          }
+          test_suite custody application::routes
+          test_suite project-guard commands::project::lifecycle::route_ticket::tests::real_project_guard_only_holds_actual_admission_without_quota_or_provider --exact
+          test_suite lock-rebind operation_lock::unit_tests::actual_route_operation_locks_refuse_rebound
+          test_suite staged-pin backends::micro::route_pin::tests::route_spawn_pin_reads_real_canonical_staged_metadata_without_provider --exact
+      - name: Preserve evidence
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: route-custody-${{ github.job }}
+          path: proof/
+          if-no-files-found: error
+          retention-days: 7
+  arm64-compile-only:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - name: Verify runner and create evidence directory
+        run: |
+          set -euo pipefail
+          umask 077
+          mkdir -m 700 proof
+          test "$(id -u)" -ne 0
+          test "$(uname -m)" = x86_64
+          git rev-parse HEAD HEAD^{tree} | tee proof/source.log
+          cargo --version | tee proof/toolchain.log
+          rustup show active-toolchain | tee -a proof/toolchain.log
+          test "$(cargo --version | cut -d' ' -f2)" = 1.100.1
+      - name: ARM64 target
+        run: |
+          set -euo pipefail
+          timeout --signal=TERM --kill-after=10s 5m rustup target add aarch64-unknown-linux-musl 2>&1 | tee proof/target.log
+      - name: Fetch locked dependencies
+        run: |
+          set -euo pipefail
+          timeout --signal=TERM --kill-after=10s 8m cargo fetch --locked --target aarch64-unknown-linux-musl 2>&1 | tee proof/fetch.log
+      - name: Strict compile and lint
+        run: |
+          set -euo pipefail
+          timeout --signal=TERM --kill-after=10s 15m cargo clippy --offline --locked --all-targets --target aarch64-unknown-linux-musl -- -D warnings -W clippy::pedantic -W clippy::nursery 2>&1 | tee proof/clippy.log
+      - name: Preserve evidence
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: route-custody-${{ github.job }}
+          path: proof/
+          if-no-files-found: error
+          retention-days: 7

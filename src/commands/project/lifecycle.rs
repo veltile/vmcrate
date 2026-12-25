@@ -5,6 +5,11 @@
 //! object — a partial application is shown, never masked.
 
 mod observation;
+#[cfg(target_os = "linux")]
+mod route_ticket;
+#[cfg(target_os = "linux")]
+#[allow(unused_imports, reason = "Private route coordinator not wired")]
+pub(crate) use route_ticket::HeldRouteProjectTicket;
 mod tart;
 mod utm;
 
@@ -654,7 +659,12 @@ struct ManifestSnapshot {
 /// lossy conversion — an invalid-UTF-8 file is a refused project), and hash
 /// those same bytes. Read-only: this touches one file and nothing else.
 fn manifest_snapshot(scope: &ProjectScope) -> Result<ManifestSnapshot> {
-    let bytes = fs::read(&scope.manifest)?;
+    manifest_snapshot_bytes(fs::read(&scope.manifest)?)
+}
+
+/// Parse and hash one exact byte sequence. Route custody supplies bounded
+/// held nofollow regular-file bytes, without invoking ordinary path reads.
+fn manifest_snapshot_bytes(bytes: Vec<u8>) -> Result<ManifestSnapshot> {
     let fingerprint = format!("sha256:{:x}", Sha256::digest(&bytes));
     let text = String::from_utf8(bytes)
         .map_err(|error| invalid(format!("invalid project YAML: {error}")))?;

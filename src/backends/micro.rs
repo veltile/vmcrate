@@ -75,11 +75,20 @@ pub(crate) struct MicroBackend;
 #[cfg(target_os = "linux")]
 mod app_metadata_linux;
 #[cfg(target_os = "linux")]
+mod route_pin;
+#[cfg(target_os = "linux")]
 pub(crate) use app_metadata_linux::retirement::{
     Key as LinuxRetirementKey, Snapshot as LinuxRetirementSnapshot, admit_stop as admit_linux_stop,
     preview as preview_linux_retirement, purge as purge_linux_retirement,
     stop as stop_linux_project_run, verify_stopped as verify_linux_stopped,
 };
+#[cfg(target_os = "linux")]
+#[allow(
+    unused_imports,
+    clippy::redundant_pub_crate,
+    reason = "Private route ticket seam"
+)]
+pub(crate) use route_pin::{RouteSpawnExpectation, RouteSpawnPin, route_spawn_pin};
 
 #[cfg(all(test, target_os = "linux"))]
 mod app_retirement_contract_tests;
