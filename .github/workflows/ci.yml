@@ -35,23 +35,32 @@ jobs:
 
   clippy:
     name: lint (clippy, --all-features)
-    runs-on: macos-15
+    needs: clippy-strict
+    if: ${{ always() && !cancelled() }}
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
       - uses: Swatinem/rust-cache@v2
       - run: ./scripts/check.sh --lint
+      - name: Require native macOS lint success
+        if: ${{ always() && !cancelled() }}
+        env:
+          NATIVE_MAC_RESULT: ${{ needs.clippy-strict.result }}
+        run: test "$NATIVE_MAC_RESULT" = success
 
   clippy-strict:
     name: strict lint (clippy, --all-features)
-    needs: clippy
-    if: ${{ always() && !cancelled() }}
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v5
       - uses: Swatinem/rust-cache@v2
+      - name: Native macOS baseline lint
+        run: ./scripts/check.sh --lint
       # The strict profile is promoted into the workspace lint tables; this
       # lane keeps enforcing the config-dependent remainder under clippy.toml.
-      - run: ./scripts/check.sh --lint-audit
+      - name: Native macOS strict lint
+        if: ${{ always() && !cancelled() }}
+        run: ./scripts/check.sh --lint-audit
 
   clippy-linux:
     name: lint (clippy, ${{ matrix.target }})
