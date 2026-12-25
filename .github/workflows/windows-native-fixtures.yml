@@ -123,7 +123,7 @@ jobs:
               throw "Fixture command failed or ran fewer than $Minimum tests"
             }
           }
-          Invoke-Fixtures -CargoArgs @('test', '--locked', '--lib', 'fsx::windows::', '--', '--test-threads=1') -Minimum 4
+          Invoke-Fixtures -CargoArgs @('test', '--locked', '--lib', 'fsx::windows::', '--', '--test-threads=1') -Minimum 6
           Invoke-Fixtures -CargoArgs @('test', '--locked', '--lib', 'logging::tests::unsupported_private_log_operations_leave_paths_untouched', '--', '--exact', '--test-threads=1') -Minimum 1
           Invoke-Fixtures -CargoArgs @('test', '--locked', '--lib', 'state::unqualified_windows_state_does_not_create_a_root_or_receipt', '--', '--exact', '--test-threads=1') -Minimum 1
       - name: Upload local fixture output

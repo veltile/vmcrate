@@ -6,7 +6,7 @@ mod security;
 
 use std::ffi::OsStr;
 use std::fs::{File, OpenOptions};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::os::windows::fs::OpenOptionsExt as _;
 use std::path::{Component, Path, Prefix};
 use windows_sys::Wdk::Storage::FileSystem::{FILE_CREATE, FILE_OPEN, FILE_OPEN_IF};
@@ -225,15 +225,68 @@ impl ProtectedDirectory {
         open::flush(&file).map_err(|error| {
             EffectError::Unconfirmed(stage_error("publish full file flush", error))
         })?;
-        open::rename_new(&file, &self.directory, &target).map_err(|error| {
-            EffectError::Unconfirmed(stage_error(
-                "publish held SetFileInformationByHandle no-replace rename",
+        self.rename_staging(&file, &staging, &target, bytes)
+            .map_err(EffectError::Unconfirmed)
+    }
+
+    fn rename_staging(
+        &self,
+        source: &File,
+        staging: &[u16],
+        target: &[u16],
+        expected: &[u8],
+    ) -> io::Result<()> {
+        // Both the parent and source deny DELETE sharing. Prove the exact
+        // source name under that parent before the same-directory operation.
+        let observed = self
+            .observe_same_file(source, staging)
+            .map_err(|error| stage_error("publish exact staging identity", error))?;
+        drop(observed);
+        open::rename_new(source, target).map_err(|error| {
+            stage_error(
+                "publish held NtSetInformationFile same-directory no-replace rename",
                 error,
-            ))
+            )
         })?;
-        open::flush(&self.directory).map_err(|error| {
-            EffectError::Unconfirmed(stage_error("publish full directory flush", error))
-        })
+        self.verify_publication(source, staging, target, expected)
+            .map_err(|error| stage_error("publish exact held readback", error))?;
+        open::flush(source)
+            .map_err(|error| stage_error("publish full renamed file flush", error))?;
+        open::flush(&self.directory)
+            .map_err(|error| stage_error("publish full directory flush", error))?;
+        self.verify_publication(source, staging, target, expected)
+            .map_err(|error| stage_error("publish final exact held readback", error))
+    }
+
+    fn observe_same_file(&self, source: &File, name: &[u16]) -> io::Result<File> {
+        let observed = open::observe_file(&self.directory, name)?;
+        self.validate_file(&observed)?;
+        open::require_same_file(source, &observed)?;
+        Ok(observed)
+    }
+
+    fn verify_publication(
+        &self,
+        source: &File,
+        staging: &[u16],
+        target: &[u16],
+        expected: &[u8],
+    ) -> io::Result<()> {
+        let mut observed = self.observe_same_file(source, target)?;
+        let size = u64::try_from(expected.len()).map_err(io::Error::other)?;
+        if observed.metadata()?.len() != size {
+            return Err(io::Error::other(
+                "published NTFS record size does not match staged bytes",
+            ));
+        }
+        let mut bytes = vec![0u8; expected.len()];
+        observed.read_exact(&mut bytes)?;
+        if bytes != expected {
+            return Err(io::Error::other(
+                "published NTFS record does not match staged bytes",
+            ));
+        }
+        open::require_absent_file(&self.directory, staging)
     }
 
     fn validate_file(&self, file: &File) -> io::Result<()> {
@@ -376,11 +429,61 @@ mod tests {
             OsStr::new("intent.json"),
             b"other",
         );
-        assert!(second.is_err(), "{second:?}");
+        assert!(
+            matches!(&second, Err(EffectError::Unconfirmed(error)) if error.kind() == io::ErrorKind::AlreadyExists),
+            "{second:?}"
+        );
+        assert_eq!(std::fs::read(root.join("protected/second.tmp"))?, b"other");
+        assert_eq!(
+            std::fs::symlink_metadata(root.join("protected/intent.tmp"))
+                .unwrap_err()
+                .raw_os_error(),
+            Some(2)
+        );
         assert_eq!(
             std::fs::read(root.join("protected/intent.json"))
                 .map_err(|error| stage_error("fixture no-replace readback", error))?,
             b"immutable"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn native_rename_stays_in_held_parent_for_short_and_maximum_names() -> io::Result<()> {
+        let root = crate::testutil::TempDir::new(&std::env::temp_dir(), "held-rename-fixture");
+        let anchor = OpenOptions::new()
+            .read(true)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(root.path())?;
+        let first = ProtectedDirectory::create_under(&anchor, OsStr::new("first"))?;
+        let second = ProtectedDirectory::create_under(&anchor, OsStr::new("second"))?;
+        for name in ["x".to_owned(), "x".repeat(120)] {
+            // Both ordinary directories contain the same target name. No
+            // process-CWD mutation or name-only adoption enters the operation.
+            second
+                .publish_new(OsStr::new("sibling.tmp"), OsStr::new(&name), b"sibling")
+                .map_err(io::Error::other)?;
+            first
+                .publish_new(OsStr::new("first.tmp"), OsStr::new(&name), b"first")
+                .map_err(io::Error::other)?;
+            assert_eq!(std::fs::read(root.join("first").join(&name))?, b"first");
+            assert_eq!(std::fs::read(root.join("second").join(&name))?, b"sibling");
+            for path in ["first/first.tmp", "second/sibling.tmp"] {
+                assert_eq!(
+                    std::fs::symlink_metadata(root.join(path))
+                        .unwrap_err()
+                        .raw_os_error(),
+                    Some(2)
+                );
+            }
+        }
+        // Independently prove two held files with the same simple target
+        // name in distinct directories are not the same custody object.
+        let name = open::component(OsStr::new("x"))?;
+        let source = open::observe_file(&first.directory, &name)?;
+        assert_eq!(
+            second.observe_same_file(&source, &name).unwrap_err().kind(),
+            io::ErrorKind::PermissionDenied
         );
         Ok(())
     }
