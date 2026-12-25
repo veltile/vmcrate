@@ -1,6 +1,6 @@
 # Release build (`rc-build.sh`)
 
-The release is an **artefact pair**: the `vmcrate` binary and the
+The build-only RC output is an **artefact pair**: the `vmcrate` binary and the
 pinned `vmicro` binary it drives. `scripts/rc-build.sh` builds both from
 clean, pinned commit SHAs in detached temporary worktrees and publishes one
 new output directory per build. It never overwrites an existing output
@@ -85,6 +85,7 @@ release is signed.
 `BUILD-MANIFEST.json` (JSON, sorted keys) records:
 
 - `vmcrate_sha`, `vmicro_sha` — the exact commits built;
+- `vmcrate_tree`, `vmicro_tree` — the verified source trees of those commits;
 - `vmcrate_version`, `vmicro_version` — the crate versions of those commits;
 - `rpc_protocol_version` — the `PROTOCOL_VERSION` constant read from
   `<vmicro>/crates/micro-rpc/src/`; this is the vmicro ↔ vmcrate RPC
@@ -164,3 +165,14 @@ Image pinning, a signed `vz-micro` helper and a `vmcrate` wrapper script)
 and are unchanged by the release build; `scripts/install.sh` installs a locally
 built `vmcrate` only. The release artefact pair deliberately ships the two bare
 binaries plus manifest instead.
+
+
+## Promotion is a separate qualification
+
+The RC workflow is manual, requires independently reviewed full commit and
+tree pins for both repositories, and uploads only temporary build artefacts.
+A tag push is not a qualification or publishing trigger.
+
+Use the [release qualification contract](release-qualification.md)
+to check full native bundle inventories and reviewed platform-specific evidence.
+A green RC build alone is never a release approval.

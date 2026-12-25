@@ -622,17 +622,13 @@ pub(super) fn exec(
             });
         }
     };
-    #[cfg(unix)]
-    let exit = {
-        use std::os::unix::process::ExitStatusExt as _;
-        match (output.status.code(), output.status.signal()) {
-            (Some(code), _) => GuestExit::Code(code),
-            (None, Some(signal)) => GuestExit::Signal(signal),
-            (None, None) => GuestExit::Code(1),
-        }
+    let Some(code) = output.status.code() else {
+        return fail(
+            Failure::Uncertain,
+            format!("{name}: Tart exec transport exited without a guest status"),
+        );
     };
-    #[cfg(not(unix))]
-    let exit = GuestExit::Code(output.status.code().unwrap_or(1));
+    let exit = GuestExit::Code(code);
     Ok(ExecResult {
         exit,
         stdout: output.stdout,

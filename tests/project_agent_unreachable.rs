@@ -1,12 +1,6 @@
-//! The other failed-start variant, the common one: the runtime RECORDED the
-//! attempt (spawn succeeded, the guest agent never came up, status reports
-//! `agent_unreachable`). Nothing is a dead end here: `project stop` refuses
-//! only the unconfirmed guest flush (exit 6), `project stop --force` records
-//! `Stopped`, and `project destroy --confirm` purges against the runtime's
-//! receipt, resolving the disk identity from the provider's `disk.json` —
-//! which exists even though no start ever completed. Pinned against the
-//! order regression where destroy refused `missing recorded disk identity`
-//! after it had already recorded `Destroying`.
+//! A recorded attempt whose guest is initially unreachable cannot be
+//! forcibly retired. A checked Stop of the same recovered attempt and
+//! typed Purge authorize its exact provider-only disk.
 #![cfg(all(unix, target_os = "macos", target_arch = "aarch64"))]
 
 mod common;
@@ -151,17 +145,17 @@ fn assert_purge_was_bound_to_the_recorded_attempt(
         purge.contains(&format!("--attempt {}", f.attempt)),
         "{purge}"
     );
-    assert!(purge.contains(&format!("--disk-id {disk_id}")), "{purge}");
+    assert!(
+        purge.contains(&format!("--disk-id {disk_id} --flush-guest")),
+        "{purge}"
+    );
 }
 
-/// The full recorded-attempt sequence with exact exit codes: stop refuses the
-/// unconfirmed flush (6), stop --force records Stopped (0), the destroy
-/// preview lists (0), destroy --confirm purges bound to the recorded
-/// generation, attempt and the disk id from disk.json (0), and no machine is
-/// left in the project state.
+/// Force is never a substitute for checked guest shutdown. Recover
+/// the same attempt, then use the exact disk proof for typed Purge.
 #[cfg(all(unix, target_os = "macos", target_arch = "aarch64"))]
 #[test]
-fn an_agent_unreachable_start_stops_force_stops_and_destroys() {
+fn an_agent_unreachable_start_refuses_force_then_checked_recovery_destroys() {
     let f = fixture("au");
 
     let stop = run(
@@ -174,8 +168,8 @@ fn an_agent_unreachable_start_stops_force_stops_and_destroys() {
     assert!(text.contains("stop not confirmed"), "{text}");
     assert!(text.contains("--force skips guest flush"), "{text}");
 
-    let force = run(&f, &["project", "stop", "-f", &f.file, "--force"], &[]);
-    assert_eq!(force.status.code(), Some(0), "{}", common::out_str(&force));
+    assert_force_and_destroy_refused(&f);
+    checked_agent_recovery(&f);
 
     let status = run(&f, &["project", "status", "-f", &f.file, "-o", "json"], &[]);
     assert_eq!(
@@ -233,6 +227,22 @@ fn an_agent_unreachable_start_stops_force_stops_and_destroys() {
     );
 }
 
+#[cfg(all(unix, target_os = "macos", target_arch = "aarch64"))]
+fn assert_force_and_destroy_refused(f: &Fixture) {
+    let force = run(f, &["project", "stop", "-f", &f.file, "--force"], &[]);
+    assert_eq!(force.status.code(), Some(6), "{}", common::out_str(&force));
+    let blocked = run(f, &["project", "destroy", "-f", &f.file, "--confirm"], &[]);
+    assert!(!blocked.status.success());
+    assert!(!f.env.micro_calls_log().contains("purge "));
+}
+
+#[cfg(all(unix, target_os = "macos", target_arch = "aarch64"))]
+fn checked_agent_recovery(f: &Fixture) {
+    fs::write(f.env.tmp.join("fake/state.w"), "running\n").unwrap();
+    let stop = run(f, &["project", "stop", "-f", &f.file], &[]);
+    assert_eq!(stop.status.code(), Some(0), "{}", common::out_str(&stop));
+}
+
 /// The order regression: without `disk.json` the destroy refuses BEFORE it
 /// records `Destroying`, so the machine stays `stopped` and a retry refuses
 /// the same way instead of entering the Destroying dead end.
@@ -240,10 +250,10 @@ fn an_agent_unreachable_start_stops_force_stops_and_destroys() {
 #[test]
 fn destroy_without_disk_json_refuses_before_any_effect() {
     let f = fixture("ao");
-    let force = run(&f, &["project", "stop", "-f", &f.file, "--force"], &[]);
-    assert_eq!(force.status.code(), Some(0), "{}", common::out_str(&force));
+    checked_agent_recovery(&f);
 
     fs::remove_file(&f.disk_json).unwrap();
+    let before = fs::read(&f.project).unwrap();
     for _ in 0..2 {
         let confirm = run(&f, &["project", "destroy", "-f", &f.file, "--confirm"], &[]);
         assert_eq!(
@@ -254,14 +264,15 @@ fn destroy_without_disk_json_refuses_before_any_effect() {
         );
         let text = common::out_str(&confirm);
         assert!(
-            text.contains("destroy could not read the disk identity"),
+            text.contains("VZ purge requires exact recorded disk identity"),
             "{text}"
         );
         assert!(text.contains("disk.json"), "{text}");
-        assert!(text.contains("nothing was changed"), "{text}");
+        assert!(!f.env.micro_calls_log().contains("purge "), "{text}");
 
         let status = run(&f, &["project", "status", "-f", &f.file, "-o", "json"], &[]);
         let report: serde_json::Value = serde_json::from_slice(&status.stdout).unwrap();
         assert_eq!(report["machines"][0]["phase"], "stopped", "{report}");
+        assert_eq!(fs::read(&f.project).unwrap(), before);
     }
 }

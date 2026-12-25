@@ -15,6 +15,13 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  qualification-fixtures:
+    name: offline release qualification contract
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - run: python3 -I -B scripts/test-verify-release-qualification.py
+
   fmt:
     name: formatting (rustfmt)
     runs-on: macos-15

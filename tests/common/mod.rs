@@ -202,7 +202,11 @@ case "$cmd" in
     expected_disk=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("disk_id", ""))' "$FAKE/spawn-spec.json")
     if [ "$intent" = create ] || [ -z "$expected_disk" ]; then
       image_digest=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("image_digest", ""))' "$FAKE/spawn-spec.json")
-      printf '{"disk_id":"fake-disk-%s","image_digest":"%s"}\n' "$name" "$image_digest" > "${VMICRO_STATE_DIR:-$FAKE}/$name/disk.json"
+      disk_id=$(python3 -c 'import hashlib,json,sys
+spec=json.load(open(sys.argv[1]))
+print(hashlib.sha256(("fixture-disk:"+spec["name"]+spec.get("generation","")).encode()).hexdigest()[:32])' "$FAKE/spawn-spec.json")
+      printf '{"disk_id":"%s","image_digest":"%s"}\n' "$disk_id" "$image_digest" > "${VMICRO_STATE_DIR:-$FAKE}/$name/disk.json"
+      chmod 600 "${VMICRO_STATE_DIR:-$FAKE}/$name/disk.json"
     else
       actual_disk=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("disk_id", ""))' "${VMICRO_STATE_DIR:-$FAKE}/$name/disk.json")
       [ -n "$expected_disk" ] && [ "$expected_disk" = "$actual_disk" ] || { echo "resume disk identity mismatch" >&2; exit 1; }
@@ -293,77 +297,21 @@ print(json.dumps(record))' "$FAKE/binding.$name.json" "$name" "$state"
       bound_attempt=$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d.get("attempt_id", d.get("generation", "")))' "$FAKE/binding.$name.json")
       [ "$bound_attempt" = "$requested_attempt" ] || { echo "foreign attempt" >&2; exit 1; }
     fi
-    if [ ! -f "$FAKE/state.$name" ]; then
-      receipt="${VMICRO_STATE_DIR:-$FAKE}/receipts/$name.json"
-      if [ "${FAKE_MICRO_STOP_RECEIPT:-}" = none ]; then
-        rm -f "$receipt"
-      elif [ "${FAKE_MICRO_STOP_RECEIPT:-}" = matching ] || [ "${FAKE_MICRO_STOP_RECEIPT:-}" = skipped ]; then
-        mkdir -p "${VMICRO_STATE_DIR:-$FAKE}/receipts"
-        receipt_flush=confirmed; [ "${FAKE_MICRO_STOP_RECEIPT:-}" = skipped ] && receipt_flush=skipped
-        printf '{"schema":1,"name":"%s","generation":"%s","attempt_id":"%s","owner_run_id":"%s","disk_id":"fake-disk-%s","stopped_unix":1,"flush":"%s"}\n' "$name" "$requested_generation" "$requested_attempt" "$requested_owner" "$name" "$receipt_flush" > "$receipt"
-      elif [ "${FAKE_MICRO_STOP_RECEIPT:-}" = mismatching ]; then
-        mkdir -p "${VMICRO_STATE_DIR:-$FAKE}/receipts"
-        printf '{"schema":1,"name":"%s","generation":"%s","attempt_id":"wrong","owner_run_id":"%s","disk_id":"fake-disk-%s","stopped_unix":1,"flush":"skipped"}\n' "$name" "$requested_generation" "$requested_owner" "$name" > "$receipt"
-      elif [ "${FAKE_MICRO_STOP_RECEIPT:-}" = failed ]; then
-        mkdir -p "${VMICRO_STATE_DIR:-$FAKE}/receipts"
-        printf '{"schema":1,"name":"%s","generation":"%s","attempt_id":"%s","owner_run_id":"%s","disk_id":"fake-disk-%s","stopped_unix":1,"flush":"failed"}\n' "$name" "$requested_generation" "$requested_attempt" "$requested_owner" "$name" > "$receipt"
-      elif [ "${FAKE_MICRO_STOP_RECEIPT:-}" = legacy ]; then
-        mkdir -p "${VMICRO_STATE_DIR:-$FAKE}/receipts"
-        printf '{"schema":1,"name":"%s","generation":"%s","owner_run_id":"%s","disk_id":"fake-disk-%s","stopped_unix":1,"flush":"confirmed"}\n' "$name" "$requested_generation" "$requested_owner" "$name" > "$receipt"
-      fi
-      receipt_attempt=""; receipt_generation=""
-      if [ -f "$receipt" ]; then
-        receipt_attempt=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("attempt_id", ""))' "$receipt")
-        receipt_generation=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("generation", ""))' "$receipt")
-      fi
-      receipt_identity_matches=false
-      [ "$receipt_attempt" = "$requested_attempt" ] && receipt_identity_matches=true
-      if [ -z "$receipt_attempt" ] && [ "${FAKE_MICRO_STOP_RECEIPT:-}" = legacy ] && [ "$receipt_generation" = "$requested_generation" ]; then
-        receipt_identity_matches=true
-        # the real vmicro sentence verbatim (crates/vmicro/src/main.rs,
-        # "legacy stop receipt acknowledged by generation only for …") —
-        # the vmcrate stop guard keys on this wording
-        echo "legacy stop receipt acknowledged by generation only for $name" >&2
-      fi
-      if [ -f "$receipt" ] && [ "$receipt_identity_matches" = true ] && [ "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("owner_run_id", ""))' "$receipt")" = "$requested_owner" ]; then
-        receipt_flush=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("flush", "none"))' "$receipt")
-        [ "$receipt_flush" != failed ] || { echo "guest flush failed" >&2; exit 1; }
-        if [ "$flush" = true ] && [ "$receipt_flush" != confirmed ]; then echo "flush was not confirmed" >&2; exit 1; fi
-        exit 0
-      fi
-      exit 1
-    fi
-    if [ "$flush" = true ] && [ "${FAKE_MICRO_FLUSH_REFUSE:-}" = true ]; then echo "flush was not confirmed" >&2; exit 1; fi
-    rm -f "$FAKE/state.$name"
-    mkdir -p "${VMICRO_STATE_DIR:-$FAKE}/receipts"
-    owner=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("owner_run_id", ""))' "$FAKE/binding.$name.json")
-    disk_id=$(python3 -c 'import json,sys; p=sys.argv[1]; print(json.load(open(p)).get("disk_id", "")) if __import__("os").path.exists(p) else print("")' "${VMICRO_STATE_DIR:-$FAKE}/$name/disk.json")
-    flush_value=skipped; [ "$flush" = true ] && flush_value=confirmed
-    printf '{"schema":1,"name":"%s","generation":"%s","attempt_id":"%s","owner_run_id":"%s","disk_id":"%s","stopped_unix":1,"flush":"%s"}\n' "$name" "$requested_generation" "$requested_attempt" "$owner" "$disk_id" "$flush_value" > "${VMICRO_STATE_DIR:-$FAKE}/receipts/$name.json"
-    exit 0 ;;
+    # Modern project Stop authenticates the exact fixture terminal chain.
+    exec python3 "$FAKE/vz_evidence.py" stop "${VMICRO_STATE_DIR:-$FAKE}" "$name" "$requested_owner" "$requested_generation" "$requested_attempt" "$flush" ;;
   purge)
-    generation=""; attempt=""; owner=""; disk_id=""; previous=""
-    for arg in "$@"; do [ "$previous" = "--generation" ] && generation="$arg"; [ "$previous" = "--attempt" ] && attempt="$arg"; [ "$previous" = "--owner" ] && owner="$arg"; [ "$previous" = "--disk-id" ] && disk_id="$arg"; previous="$arg"; done
+    generation=""; attempt=""; owner=""; disk_id=""; flush=false; previous=""
+    for arg in "$@"; do
+      [ "$previous" = "--generation" ] && generation="$arg"
+      [ "$previous" = "--attempt" ] && attempt="$arg"
+      [ "$previous" = "--owner" ] && owner="$arg"
+      [ "$previous" = "--disk-id" ] && disk_id="$arg"
+      [ "$arg" = "--flush-guest" ] && flush=true
+      previous="$arg"
+    done
     [ -n "${FAKE_MICRO_PURGE_EXIT:-}" ] && exit "$FAKE_MICRO_PURGE_EXIT"
-    if [ "${FAKE_MICRO_PURGE_FAIL_NAME:-}" = "$name" ]; then exit 1; fi
-    receipt="${VMICRO_STATE_DIR:-$FAKE}/receipts/$name.json"
-    if [ ! -f "$receipt" ] || [ "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("generation", ""))' "$receipt")" != "$generation" ]; then exit 1; fi
-    if [ -f "$FAKE/state.$name" ] && [ "$(cat "$FAKE/state.$name")" = running ]; then exit 1; fi
-    if [ -f "$FAKE/binding.$name.json" ]; then
-      binding_generation=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("generation", ""))' "$FAKE/binding.$name.json")
-      binding_owner=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("owner_run_id", ""))' "$FAKE/binding.$name.json")
-      receipt_owner=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("owner_run_id", ""))' "$receipt")
-      [ "$binding_generation" = "$generation" ] || exit 1
-      [ "$binding_owner" = "$receipt_owner" ] || exit 1
-    fi
-    [ "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("attempt_id", ""))' "$receipt")" = "$attempt" ] || exit 1
-    [ "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("owner_run_id", ""))' "$receipt")" = "$owner" ] || exit 1
-    [ "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("disk_id", ""))' "$receipt")" = "$disk_id" ] || exit 1
-    python3 -c 'import json,sys; json.load(open(sys.argv[1]))' "${VMICRO_STATE_DIR:-$FAKE}/$name/disk.json" >/dev/null 2>&1 || { echo "invalid disk.json proof" >&2; exit 1; }
-    actual_disk=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("disk_id", ""))' "${VMICRO_STATE_DIR:-$FAKE}/$name/disk.json")
-    [ "$actual_disk" = "$disk_id" ] || exit 1
-    rm -rf "${VMICRO_STATE_DIR:-$FAKE}/$name"
-    exit 0 ;;
+    [ "${FAKE_MICRO_PURGE_FAIL_NAME:-}" = "$name" ] && exit 1
+    exec python3 "$FAKE/vz_evidence.py" purge "${VMICRO_STATE_DIR:-$FAKE}" "$name" "$owner" "$generation" "$attempt" "$disk_id" "$flush" ;;
   exec)
     printf '%s\n' "$*" >> "$FAKE/vmicro-exec.log"
     printf '%s\n' "exec:$*" >> "$FAKE/vmicro-markers.log"
@@ -371,6 +319,20 @@ print(json.dumps(record))' "$FAKE/binding.$name.json" "$name" "$state"
     printf '%s\n' "${VMICRO_STATE_DIR:-}" >> "$FAKE/vmicro-state-dirs.log"
     # bounded test hook: model a guest command that runs longer than a caller budget
     [ -n "${FAKE_MICRO_EXEC_SLEEP:-}" ] && sleep "${FAKE_MICRO_EXEC_SLEEP}"
+    result_frame=no
+    for val in "$@"; do
+      [ "$val" = -- ] && break
+      [ "$val" = --result-frame ] && result_frame=yes
+    done
+    if [ "$result_frame" = yes ]; then
+      # Match the production frame at the subprocess boundary, without
+      # pretending to run a VM or a guest workload.
+      exec python3 -c 'import os, struct, sys
+status = int(os.environ.get("FAKE_MICRO_EXEC_EXIT", "0"))
+output = bytes.fromhex(os.environ.get("FAKE_MICRO_EXEC_STDOUT_HEX", ""))
+failure = bytes.fromhex(os.environ.get("FAKE_MICRO_EXEC_STDERR_HEX", ""))
+sys.stdout.buffer.write(b"VMEX\0\0\0\1" + struct.pack(">BBII", 0, status, len(output), len(failure)) + output + failure)'
+    fi
     exit "${FAKE_MICRO_EXEC_EXIT:-0}" ;;
   copy-in)
     printf '%s\n' "$*" >> "$FAKE/vmicro-copy-in.log"
@@ -416,6 +378,7 @@ pub(crate) fn setup(tag: &str) -> Env {
     // `--name <vm>`, JSON spawn spec on stdin).
     let micro_shim = fake.join("vmicro");
     fs::write(&micro_shim, MICRO_SHIM).unwrap();
+    fs::write(fake.join("vz_evidence.py"), include_str!("vz_evidence.py")).unwrap();
     fs::set_permissions(&micro_shim, fs::Permissions::from_mode(0o755)).unwrap();
     let vm = format!("sandbox-dev{n}");
     Env {

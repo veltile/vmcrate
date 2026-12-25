@@ -74,12 +74,16 @@ run_build() { # <out-dir> <log-file>
 
 assert_manifest() { # <final-dir> <run-label>
   local dir=$1 label=$2
-  if ! python3 -I - "$dir/BUILD-MANIFEST.json" "$vmcrate_sha" "$vmicro_sha" <<'PY'
+  if ! python3 -I - "$dir/BUILD-MANIFEST.json" "$vmcrate_sha" "$vmicro_sha" \
+      "$(git -C "$vmcrate_repo" rev-parse "$vmcrate_sha^{tree}")" \
+      "$(git -C "$vmicro_repo" rev-parse "$vmicro_sha^{tree}")" <<'PY'
 import json
 import sys
 
 manifest = json.load(open(sys.argv[1], encoding="ascii"))
-crate_sha, micro_sha = sys.argv[2], sys.argv[3]
+crate_sha, micro_sha, crate_tree, micro_tree = sys.argv[2:]
+if manifest.get("vmcrate_tree") != crate_tree or manifest.get("vmicro_tree") != micro_tree:
+    sys.exit("manifest source trees do not match the exact pinned commits")
 if manifest.get("vmcrate_sha") != crate_sha:
     sys.exit(f"manifest vmcrate_sha {manifest.get('vmcrate_sha')!r} != requested {crate_sha!r}")
 if manifest.get("vmicro_sha") != micro_sha:

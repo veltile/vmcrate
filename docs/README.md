@@ -14,14 +14,13 @@ Current documentation for the release — one product surface:
 - [support-matrix.md](support-matrix.md) — the claimed profiles and exactly what
   evidence backs each.
 - [e2e.md](e2e.md) — the end-to-end recipe a verifier follows for a live run.
-- [utm-project.md](utm-project.md) — the experimental UTM preview profile:
-  the `project prepare` stopped import, and what apply refuses.
+- [utm-project.md](utm-project.md) — the provider-only UTM profile, stopped import, static Plan and checked lifecycle boundary.
 
 ## Reference
 
 - [micro/contract.md](micro/contract.md) — the vmcrate↔vmicro CLI / exit-code
-  contract: a byte-identical copy of the paired vmicro repository's
-  `docs/contract.md`, resynced by copying at release time.
+  contract notes paired with vmicro's `docs/contract.md`; current managed boundary
+  and historical protocol details are distinguished.
 - [sbom.md](sbom.md) — offline SBOM and third-party licence reports
   (`scripts/sbom.py`, `scripts/check-licenses.sh`).
 - [rc-build.md](rc-build.md) — how the release artefact pair is built,

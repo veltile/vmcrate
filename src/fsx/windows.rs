@@ -2,14 +2,18 @@
 //!
 //! vmcrate state files carry POSIX guarantees the tool refuses to lose:
 //! `0o600` secrets, `O_NOFOLLOW` temp files, atomic rename plus directory
-//! fsync so a successful write survives power loss. A real Windows port
-//! (ACLs, share flags, `MoveFileEx` semantics) is out of scope, so every
-//! seam operation fails closed with a clear error instead of silently
-//! degrading the guarantees — the house pattern of
-//! `backends::BackendKind::select` and `confirmation`'s non-Unix stubs.
+//! fsync so a successful write survives power loss. Until held-directory
+//! NTFS opens, ownership and DACL validation, and durable relative publication
+//! are jointly available and qualified, no state operation may fall back
+//! to a pathname-based write or replace.
 //!
 //! Compiled on non-Unix targets and for test builds everywhere, so the
 //! fail-closed contract is unit-testable on Unix hosts too.
+
+// Dedicated held-handle port, not yet used by the pathname-based facade.
+#[cfg(windows)]
+#[allow(dead_code)]
+pub(crate) mod ntfs;
 
 use std::fs;
 use std::io;
@@ -35,7 +39,7 @@ pub(crate) fn create_new_file(_path: &Path, _mode: u32) -> io::Result<fs::File> 
     Err(unsupported())
 }
 
-/// Fail closed: `MoveFileEx`-based atomic replace is not implemented yet.
+/// Fail closed: no atomic replace bound to a verified NTFS parent handle.
 #[allow(clippy::redundant_pub_crate)]
 pub(crate) fn rename_over(_from: &Path, _to: &Path) -> io::Result<()> {
     Err(unsupported())
@@ -98,12 +102,37 @@ mod tests {
         }
     }
 
-    /// The stubs must be side-effect free: probing them never touches disk.
     #[test]
-    fn failed_calls_leave_no_probe_files_behind() {
-        let probe = std::env::temp_dir().join("vmcrate-seam-probe");
-        drop(create_new_file(&probe, 0o600));
-        drop(rename_over(&probe, &probe.with_extension("done")));
-        assert!(!probe.exists(), "fail-closed stubs must not create files");
+    fn refused_storage_calls_never_create_replace_or_truncate_state() -> io::Result<()> {
+        let root = crate::testutil::TempDir::new(&std::env::temp_dir(), "ntfs-state-closed");
+        let previous = root.join("committed");
+        let staging = root.join("staging");
+        let missing = root.join("absent");
+        fs::write(&previous, b"committed receipt")?;
+        fs::write(&staging, b"staging receipt")?;
+        assert_eq!(
+            create_dir_all(&missing, 0o700).unwrap_err().kind(),
+            io::ErrorKind::Unsupported
+        );
+        assert_eq!(
+            create_new_file(&missing, 0o600).unwrap_err().kind(),
+            io::ErrorKind::Unsupported
+        );
+        assert_eq!(
+            create_new_file(&previous, 0o600).unwrap_err().kind(),
+            io::ErrorKind::Unsupported
+        );
+        assert_eq!(
+            rename_over(&staging, &previous).unwrap_err().kind(),
+            io::ErrorKind::Unsupported
+        );
+        assert_eq!(
+            sync_dir(root.as_ref()).unwrap_err().kind(),
+            io::ErrorKind::Unsupported
+        );
+        assert!(!missing.try_exists()?);
+        assert_eq!(fs::read(&previous)?, b"committed receipt");
+        assert_eq!(fs::read(&staging)?, b"staging receipt");
+        Ok(())
     }
 }

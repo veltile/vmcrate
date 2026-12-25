@@ -52,7 +52,7 @@ live-run label in the [support matrix](support-matrix.md).
    The shipped bundle's `veltile.yaml` is an `exec: deny` template: a run that starts
    from it adapts exactly the image path and `policy.exec.mode` (the 2026-12-23 macOS
    lab recorded that two-field delta in
-   `~/Dev/Infra/bewray/release-inputs/zcode-rc-20261219/r7-lab-macos/steps/S09-manifest-delta.txt`);
+   `r7-lab-macos/steps/S09-manifest-delta.txt`);
    the example below already carries `exec: { mode: allow }`.
 
 ```bash

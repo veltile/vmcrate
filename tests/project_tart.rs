@@ -518,11 +518,11 @@ fn apply_creates_runs_observes_and_stops_an_isolated_machine() {
     assert_eq!(
         document(&out),
         json!({
-            "schema": "veltile.dev/exec/v1",
+            "schema": "veltile.dev/exec/v2",
             "machine_id": "web",
             "exit": {"code": 7, "signal": null},
-            "stdout": "out\n",
-            "stderr": "err\n",
+            "stdout": {"encoding": "utf-8", "data": "out\n"},
+            "stderr": {"encoding": "utf-8", "data": "err\n"},
         })
     );
 

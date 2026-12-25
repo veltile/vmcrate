@@ -8,6 +8,8 @@
 // the `pub(crate)` that reachability needs — the strict-lint ping-pong pair,
 // resolved with a narrow per-item allow.
 #[allow(clippy::redundant_pub_crate)]
+pub(crate) mod admission;
+#[allow(clippy::redundant_pub_crate)]
 pub(crate) mod exec;
 #[allow(clippy::redundant_pub_crate)]
 pub(crate) mod exit;
@@ -17,3 +19,6 @@ pub(crate) mod out;
 pub(crate) mod profile;
 #[allow(clippy::redundant_pub_crate)]
 pub(crate) mod project;
+
+#[allow(clippy::redundant_pub_crate)]
+pub(crate) mod routes;

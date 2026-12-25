@@ -9,14 +9,22 @@ use crate::{
     application::exit::{self, Failure},
     project::{MachineSpec, TargetSpec},
 };
+use anyhow::Result;
 #[cfg(any(test, all(target_os = "macos", target_arch = "aarch64")))]
-use anyhow::Context as _;
-use anyhow::{Result, bail};
+use anyhow::{Context as _, bail};
 use serde::{Deserialize, Serialize};
-use std::{path::Path, time::Duration};
+use std::path::Path;
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+use std::time::Duration;
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+mod boot_custody;
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 pub(crate) mod lifecycle;
+#[cfg(any(test, all(target_os = "macos", target_arch = "aarch64")))]
+mod registry;
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+mod staging;
 
 // The strict-lint ping-pong pair: clippy's `redundant_pub_crate` rejects this
 // `pub(crate)` (the parent chain is not exported) while the `pub` it suggests
@@ -120,10 +128,117 @@ pub(crate) struct OwnedImport {
     package_device: u64,
     package_inode: u64,
     config_sha256: String,
+    #[serde(default)]
+    boot_digest: String,
+    #[serde(default)]
+    documents: Option<DirectoryIdentity>,
+    #[serde(default)]
+    staging: Option<StageInventory>,
+    #[serde(default)]
+    progress: ControlProgress,
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[allow(clippy::redundant_pub_crate)]
+pub(crate) fn retire_confirmed_staging(root: &Path, receipt: &OwnedImport) -> Result<()> {
+    staging::retire(root, receipt)
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+struct DirectoryIdentity {
+    device: u64,
+    inode: u64,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+struct StageMember {
+    identity: DirectoryIdentity,
+    size: u64,
+    modified_s: i64,
+    modified_ns: i64,
+    changed_s: i64,
+    changed_ns: i64,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+struct StageInventory {
+    bundle: DirectoryIdentity,
+    data: DirectoryIdentity,
+    config: StageMember,
+    kernel: StageMember,
+    initramfs: StageMember,
+}
+
+impl StageInventory {
+    #[cfg(any(test, all(target_os = "macos", target_arch = "aarch64")))]
+    fn valid(self) -> bool {
+        let entries = [
+            self.bundle,
+            self.data,
+            self.config.identity,
+            self.kernel.identity,
+            self.initramfs.identity,
+        ];
+        entries.iter().enumerate().all(|(index, entry)| {
+            entry.inode > 0
+                && entry.device == self.bundle.device
+                && !entries[..index].contains(entry)
+        }) && [self.config.size, self.kernel.size, self.initramfs.size]
+            .into_iter()
+            .all(|size| size > 0)
+    }
+
+    #[cfg(test)]
+    const fn fixture() -> Self {
+        const fn member(inode: u64) -> StageMember {
+            StageMember {
+                identity: DirectoryIdentity { device: 2, inode },
+                size: 1,
+                modified_s: 0,
+                modified_ns: 0,
+                changed_s: 0,
+                changed_ns: 0,
+            }
+        }
+        Self {
+            bundle: DirectoryIdentity {
+                device: 2,
+                inode: 5,
+            },
+            data: DirectoryIdentity {
+                device: 2,
+                inode: 6,
+            },
+            config: member(7),
+            kernel: member(8),
+            initramfs: member(9),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+#[allow(clippy::redundant_pub_crate)]
+pub(crate) enum ControlProgress {
+    #[default]
+    Idle,
+    StartPrepared,
+    StartMayHaveDispatched,
+    StartConfirmed,
+    StopPrepared,
+    StopMayHaveDispatched,
+    StopConfirmed,
+    DeletePrepared,
+    DeleteMayHaveDispatched,
+    DeleteConfirmed,
 }
 
 impl OwnedImport {
     // Structural debt (r11-s4c inventory): the signature mirrors the pinned CLI/provider call shape; reshaping deferred to a dedicated brief.
+    #[cfg(any(test, all(target_os = "macos", target_arch = "aarch64")))]
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn check_binding(
         &self,
@@ -133,8 +248,12 @@ impl OwnedImport {
         attempt: &str,
         reservation: Option<&str>,
     ) -> Result<()> {
-        if self.schema != 1
-            || self.owner != owner
+        if self.schema != 2 {
+            bail!(
+                "UTM import receipt has no version-2 custody proof; retained without automatic adoption"
+            );
+        }
+        if self.owner != owner
             || self.machine != machine
             || self.generation != generation
             || self.attempt != attempt
@@ -142,6 +261,12 @@ impl OwnedImport {
             || !canonical_uuid(&self.uuid)
             || !lower_hex(&self.reservation, 32)
             || !lower_hex(&self.config_sha256, 64)
+            || !self
+                .boot_digest
+                .strip_prefix("sha256:")
+                .is_some_and(|digest| lower_hex(digest, 64))
+            || self.documents.is_none_or(|identity| identity.inode == 0)
+            || !self.staging.is_some_and(StageInventory::valid)
             || !canonical_package_spelling(&self.package)
             || self.package_inode == 0
         {
@@ -155,19 +280,22 @@ impl OwnedImport {
         native::observe(self, timeout)
     }
 
-    #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
-    pub(crate) fn observe(&self, _timeout: Duration) -> Result<&'static str> {
-        exit::fail(
-            Failure::Unsupported,
-            "UTM observation requires a macOS/arm64 host",
-        )
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    pub(crate) fn check_desired_digest(&self, digest: &str) -> Result<()> {
+        if self.boot_digest != digest {
+            bail!("UTM import receipt does not bind the desired boot digest");
+        }
+        Ok(())
     }
 
-    /// The registered package path and the retained reservation token: the
-    /// destroy cleanup removes the private staging bound to this receipt.
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-    pub(crate) fn package(&self) -> &str {
-        &self.package
+    pub(crate) const fn progress(&self) -> ControlProgress {
+        self.progress
+    }
+
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    pub(crate) const fn set_progress(&mut self, progress: ControlProgress) {
+        self.progress = progress;
     }
 
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
@@ -212,6 +340,7 @@ pub(crate) fn prove_package_identity(receipt: &OwnedImport) -> Result<PackageIde
     Ok(receipt.identity())
 }
 
+#[cfg(any(test, all(target_os = "macos", target_arch = "aarch64")))]
 fn lower_hex(value: &str, length: usize) -> bool {
     value.len() == length
         && value
@@ -219,6 +348,7 @@ fn lower_hex(value: &str, length: usize) -> bool {
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
+#[cfg(any(test, all(target_os = "macos", target_arch = "aarch64")))]
 fn canonical_uuid(value: &str) -> bool {
     value.len() == 36
         && value.bytes().enumerate().all(|(i, byte)| {
@@ -231,6 +361,7 @@ fn canonical_uuid(value: &str) -> bool {
         && value.bytes().any(|byte| byte != b'-' && byte != b'0')
 }
 
+#[cfg(any(test, all(target_os = "macos", target_arch = "aarch64")))]
 fn canonical_package_spelling(value: &str) -> bool {
     let path = Path::new(value);
     path.is_absolute()
@@ -292,6 +423,10 @@ mod native {
     };
 
     pub(super) fn verify_package(receipt: &OwnedImport) -> Result<()> {
+        hold_package(receipt).map(drop)
+    }
+
+    pub(super) fn hold_package(receipt: &OwnedImport) -> Result<(fs::File, fs::File)> {
         let path = Path::new(&receipt.package);
         if path.canonicalize()? != path {
             bail!("UTM owned bundle is no longer at its canonical path");
@@ -334,7 +469,7 @@ mod native {
             bail!("UTM configuration is not an owned regular file");
         }
         let mut bytes = Vec::new();
-        file.take(1024 * 1024 + 1).read_to_end(&mut bytes)?;
+        (&file).take(1024 * 1024 + 1).read_to_end(&mut bytes)?;
         if bytes.len() > 1024 * 1024
             || format!("{:x}", Sha256::digest(&bytes)) != receipt.config_sha256
         {
@@ -347,7 +482,7 @@ mod native {
         {
             bail!("UTM owned bundle was replaced during verification");
         }
-        Ok(())
+        Ok((directory, file))
     }
 
     pub(super) fn observe(receipt: &OwnedImport, timeout: Duration) -> Result<&'static str> {
@@ -386,7 +521,7 @@ mod tests {
 
     fn receipt() -> OwnedImport {
         OwnedImport {
-            schema: 1,
+            schema: 2,
             owner: "owner".into(),
             machine: "smoke".into(),
             generation: "generation".into(),
@@ -397,6 +532,13 @@ mod tests {
             package_device: 2,
             package_inode: 3,
             config_sha256: "cd".repeat(32),
+            boot_digest: format!("sha256:{}", "ef".repeat(32)),
+            documents: Some(DirectoryIdentity {
+                device: 2,
+                inode: 4,
+            }),
+            staging: Some(StageInventory::fixture()),
+            progress: ControlProgress::Idle,
         }
     }
 
@@ -451,6 +593,21 @@ mod tests {
         let mut other = r;
         other.uuid = "00000000-0000-0000-0000-000000000000".into();
         assert!(evaluate(&other).is_err());
+    }
+
+    #[test]
+    fn legacy_receipts_and_unpinned_boot_digests_are_refused() {
+        let mut legacy = receipt();
+        legacy.schema = 1;
+        assert!(evaluate(&legacy).is_err());
+        legacy.schema = 2;
+        legacy.boot_digest.clear();
+        assert!(evaluate(&legacy).is_err());
+        let mut duplicate = receipt();
+        let mut staging = StageInventory::fixture();
+        staging.kernel = staging.initramfs;
+        duplicate.staging = Some(staging);
+        assert!(evaluate(&duplicate).is_err());
     }
 
     #[test]

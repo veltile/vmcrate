@@ -195,12 +195,47 @@ impl State {
         Ok(())
     }
 
-    #[cfg(not(unix))]
-    /// Windows fail-closed stub: the state root requires unix permission bits.
+    #[cfg(windows)]
+    /// Require the qualified NTFS state and logs, which must have been
+    /// provisioned under the current account. Never create them by pathname.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when Windows state is unqualified or the held tree
+    /// is missing or cannot be independently validated.
+    pub fn ensure(&self) -> Result<()> {
+        let state = crate::fsx::ProtectedDirectory::open_qualified(&self.dir)?;
+        state.open_child(std::ffi::OsStr::new("logs"))?;
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    /// Publish an immutable, attempt-named receipt through the held NTFS
+    /// authority. Existing mutable config paths do not use this operation.
+    #[allow(dead_code)]
+    pub(crate) fn publish_windows_receipt(&self, attempt: &str, payload: &[u8]) -> Result<()> {
+        use std::ffi::OsStr;
+        if attempt.len() != 32
+            || !attempt
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+            || attempt.bytes().all(|b| b == b'0')
+        {
+            anyhow::bail!("invalid Windows receipt attempt");
+        }
+        let state = crate::fsx::ProtectedDirectory::open_qualified(&self.dir)?;
+        let receipts = state.open_child(OsStr::new("receipts"))?;
+        let temporary = format!("attempt-{attempt}.staging");
+        let target = format!("attempt-{attempt}.json");
+        receipts.publish_new(OsStr::new(&temporary), OsStr::new(&target), payload)?;
+        Ok(())
+    }
+
+    #[cfg(not(any(unix, windows)))]
+    /// Other non-Unix hosts have no private state port.
     pub fn ensure(&self) -> Result<()> {
         Err(anyhow!(
-            "the vmcrate state directory requires Unix permission bits (0700); \
-             Windows hosts are not supported yet"
+            "no private state directory implementation on this platform"
         ))
     }
 
@@ -395,15 +430,11 @@ fn validate_private_root(path: &std::path::Path) -> Result<()> {
         "state root {} must be a real directory (symlinks and files are refused)",
         path.display()
     );
-    let uid = std::process::Command::new("/usr/bin/id")
-        .arg("-u")
-        .output()
-        .ok()
-        .filter(|output| output.status.success())
-        .and_then(|output| String::from_utf8(output.stdout).ok())
-        .and_then(|output| output.trim().parse::<u32>().ok());
+    // SAFETY: geteuid takes no arguments, reads the kernel's effective
+    // credentials and cannot change them. No installed utility is required.
+    let uid = unsafe { libc::geteuid() };
     anyhow::ensure!(
-        uid == Some(meta.uid()),
+        uid == meta.uid(),
         "state root {} must be owned by the current user",
         path.display()
     );
@@ -485,6 +516,97 @@ mod tests {
         assert_eq!(fs::read(&file).unwrap(), b"leave");
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn ensure_works_when_external_exec_is_unavailable() -> Result<()> {
+        // Apply a stricter test-only syscall filter to one disposable thread.
+        // No process environment, provider or filesystem utility is changed.
+        let result = std::thread::spawn(|| -> Result<()> {
+            use std::os::unix::fs::PermissionsExt as _;
+            let dir = tmpdir("state-no-exec");
+            fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700))?;
+            let existing = dir.join("existing");
+            let new = dir.join("new");
+            fs::create_dir(&existing)?;
+            fs::set_permissions(&existing, fs::Permissions::from_mode(0o700))?;
+            deny_exec_for_test_thread()?;
+            // This is the very utility formerly required by the admission check.
+            assert!(
+                std::process::Command::new("/usr/bin/id")
+                    .arg("-u")
+                    .output()
+                    .is_err()
+            );
+            State::new(&existing).ensure()?;
+            State::new(&new).ensure()?;
+            assert!(existing.join("logs").is_dir());
+            assert!(new.join("logs").is_dir());
+            Ok(())
+        });
+        result
+            .join()
+            .map_err(|_| anyhow::anyhow!("state fixture thread panicked"))?
+    }
+
+    #[cfg(target_os = "linux")]
+    fn deny_exec_for_test_thread() -> Result<()> {
+        const ZERO: libc::c_ulong = 0;
+        // The first seccomp_data field is the native syscall number (nr).
+        let ld = u16::try_from(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS)?;
+        let jeq = u16::try_from(libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K)?;
+        let ret = u16::try_from(libc::BPF_RET | libc::BPF_K)?;
+        let mut instructions = [
+            filter_instruction(ld, 0, 0, 0),
+            filter_instruction(jeq, 2, 0, u32::try_from(libc::SYS_execve)?),
+            filter_instruction(jeq, 1, 0, u32::try_from(libc::SYS_execveat)?),
+            filter_instruction(ret, 0, 0, libc::SECCOMP_RET_ALLOW),
+            filter_instruction(
+                ret,
+                0,
+                0,
+                libc::SECCOMP_RET_ERRNO | u32::try_from(libc::EPERM)?,
+            ),
+        ];
+        let program = libc::sock_fprog {
+            len: u16::try_from(instructions.len())?,
+            filter: instructions.as_mut_ptr(),
+        };
+        // SAFETY: this sets no_new_privs on the current test thread only;
+        // the remaining prctl arguments have the required word-sized zero values.
+        if unsafe {
+            libc::prctl(
+                libc::PR_SET_NO_NEW_PRIVS,
+                libc::c_ulong::from(1_u8),
+                ZERO,
+                ZERO,
+                ZERO,
+            )
+        } != 0
+        {
+            return Err(std::io::Error::last_os_error().into());
+        }
+        // SAFETY: the program and instruction array are live through prctl;
+        // the kernel copies the filter, which restricts only this test thread.
+        if unsafe {
+            libc::prctl(
+                libc::PR_SET_SECCOMP,
+                libc::c_ulong::from(libc::SECCOMP_MODE_FILTER),
+                &raw const program,
+                ZERO,
+                ZERO,
+            )
+        } != 0
+        {
+            return Err(std::io::Error::last_os_error().into());
+        }
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    const fn filter_instruction(code: u16, jt: u8, jf: u8, k: u32) -> libc::sock_filter {
+        libc::sock_filter { code, jt, jf, k }
+    }
+
     #[cfg(unix)]
     #[test]
     fn ensure_accepts_existing_private_root_and_creates_logs() {
@@ -498,4 +620,19 @@ mod tests {
             0o700
         );
     }
+}
+
+#[cfg(all(windows, test))]
+#[test]
+fn unqualified_windows_state_does_not_create_a_root_or_receipt() {
+    let scratch = crate::testutil::TempDir::new(&std::env::temp_dir(), "ntfs-state-admission");
+    let missing = scratch.join("absent");
+    let state = State::new(&missing);
+    assert!(state.ensure().is_err());
+    assert!(
+        state
+            .publish_windows_receipt("234121abfd659b000132ddc71477abba", b"receipt")
+            .is_err()
+    );
+    assert!(!missing.try_exists().unwrap());
 }

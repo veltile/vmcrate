@@ -1,6 +1,10 @@
 //! CLI contract checks for the production read-only project adapter.
 //! Provider responses are shim-tested; no virtualization or network is required.
 
+#[cfg(unix)]
+#[path = "support/micro_record.rs"]
+mod micro_record;
+
 use std::process::Command;
 
 #[test]
@@ -94,13 +98,7 @@ printf '{"schema_version":2,"name":"%s","pid":123,"image":"fixture","state":"%s"
             fs::create_dir(scratch.join("temp")).unwrap();
             let mut machines = BTreeMap::new();
             for (name, phase) in rows {
-                let slot = scope.join("micro").join(name);
-                fs::create_dir_all(&slot).unwrap();
-                fs::write(
-                    slot.join("instance.conf"),
-                    format!("ATTEMPT_ID={ATTEMPT}\n"),
-                )
-                .unwrap();
+                super::micro_record::write_record(&scope, name, &format!("ATTEMPT_ID={ATTEMPT}\n"));
                 machines.insert(name, json!({
                     "phase": phase,
                     "generation": GENERATION,

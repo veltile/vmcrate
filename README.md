@@ -37,10 +37,10 @@ future Windows work.
 
 | Profile | Host | Runtime | Guest |
 |---|---|---|---|
-| `macos/arm64 full/tart` | Apple Silicon Mac | [Tart](https://tart.run) 2.42.x | Linux arm64 |
+| `macos/arm64 full/tart` (unqualified lifecycle) | Apple Silicon Mac | [Tart](https://tart.run) 2.42.x | Linux arm64 |
 | `macos/arm64 micro/micro` | Apple Silicon Mac | pinned `vmicro` binary (Apple Virtualization) | Linux arm64 |
 | `linux/arm64 micro/micro` | arm64 Linux host | pinned `vmicro` binary (Firecracker/KVM) | Linux arm64 |
-| `macos/arm64 full/utm` (preview; apply blocked) | Apple Silicon Mac | UTM 5.0.9 in `/Applications/UTM.app` (stopped-import preview) | Linux arm64 bundle, imported stopped and never booted |
+| `macos/arm64 full/utm` (provider-only, qualification pending) | Apple Silicon Mac | UTM 5.0.9 in `/Applications/UTM.app` | One reviewed diskless Linux arm64 import |
 
 Everything else — Windows hosts, x86-64 hosts, `vetu`, Hyper-V (not a project
 driver), any other mode/driver
@@ -48,8 +48,9 @@ pair — is refused with a typed `unsupported` result (exit 3). Guests are Linux
 only. `mode` and `driver` must be set explicitly on every machine; nothing is defaulted.
 
 The `micro` driver consumes a separate, pinned `vmicro` binary: point `VMCRATE_MICRO_BIN`
-at it and, optionally, `VMCRATE_MICRO_SHA256` at its expected SHA-256 so every invocation
-is verified before it runs. See the [vmicro contract](docs/micro/contract.md).
+at it and set `VMCRATE_MICRO_SHA256` to its trusted expected SHA-256. Linux
+managed operations require this external pin. Linux growth also requires pinned
+provider tools and a successful native preflight. See the [vmicro contract](docs/micro/contract.md).
 
 ## Install
 
@@ -70,7 +71,10 @@ vmcrate --version
 
 `/usr/local/bin` stands for any directory on your `PATH`.
 
-## Quickstart — full VM on macOS (Tart)
+## Historical example — full VM on macOS (Tart)
+
+Tart is not a qualified complete lifecycle in this candidate. Do not use this
+example to create a persistent project expecting safe Resume and Destroy.
 
 Existing projects must keep their original manifest path. Pass it with `-f` (or positionally for `validate`). Moving the file changes project identity. Existing Tart records retain their original VM names.
 
@@ -160,15 +164,15 @@ producer or publishing record. A micro machine has no network device;
 |---|---|
 | `vmcrate project validate FILE` | Check the manifest against the schema; no provider, no state. |
 | `vmcrate project plan` | Show the actions a local apply would take. Static by contract. |
-| `vmcrate project prepare` | UTM preview only (macOS/arm64): with `--confirm`, register one reviewed, digest-pinned, diskless UTM bundle as a stopped import; never boots, resumes, retries, adopts by name or deletes. `apply` stays blocked for this profile. |
+| `vmcrate project prepare` | UTM only (macOS/arm64): with `--confirm`, register one reviewed, digest-pinned, diskless UTM bundle as a stopped import. Prepare never boots, retries, adopts by name or deletes; Start is a separate admitted Apply. |
 | `vmcrate project apply` | Start the admitted machines in `dependsOn` order; machines that do not depend on each other start in name order. |
 | `vmcrate project status` | Observed state of the project's machines. |
 | `vmcrate project exec MACHINE -- ARGV…` | Run argv inside an admitted guest. No shell interpolation. |
 | `vmcrate project stats MACHINE` | Guest-agent metrics for one machine. |
-| `vmcrate project tui` | Live status and guest-metrics dashboard; press `p` for the shared read-only plan, `a` to preview Apply, `s` to preview a normal Stop, and `d` to preview deletion of stopped microVMs. Confirm Apply/Stop with `y`, or deletion with uppercase `Y`; ambiguous runs are refused instead of recovered automatically. Press `e` to enter a JSON argument array (for example `["/usr/bin/true"]`), then explicitly confirm Exec for the selected run; `l` opens the same bounded, read-only Logs as the CLI. The metrics toggle (key `m`) shows the same guest sample as `project stats` for the selected machine's verified run. |
-| `vmcrate project logs MACHINE` | Bounded tail of one machine's provider log stream. |
+| `vmcrate project tui` | Live status and guest-metrics dashboard; press `p` for the shared read-only plan, `a` to preview Apply, `s` to preview a normal Stop, and `d` to preview checked deletion of stopped owned targets. Confirm Apply/Stop with `y`, or deletion with uppercase `Y`; ambiguous runs are refused instead of recovered automatically. Press `e` to enter a JSON argument array (for example `["/usr/bin/true"]`), then explicitly confirm Exec for the selected run; `l` opens the same bounded, read-only Logs as the CLI. The metrics toggle (key `m`) shows the same guest sample as `project stats` for the selected machine's verified run. |
+| `vmcrate project logs MACHINE` | Bounded provider log and available boot/guest-agent diagnostics; availability is explicit. No authenticated UTM guest log. |
 | `vmcrate project stop` | Stop this project's machines; disks are retained. |
-| `vmcrate project destroy` | Preview owned disks of stopped microVMs; `--confirm` removes them after ownership checks. Tart is refused. |
+| `vmcrate project destroy` | Preview owned stopped microVM retirement or exact stopped UTM package deletion; `--confirm` requires the corresponding checked proof. Tart is refused. |
 
 `plan`, `prepare`, `apply`, `status`, `exec`, `stats`, `tui`, `logs`, `stop` and
 `destroy` take `-f FILE` (default `veltile.yaml`). `exec` takes `--timeout N` (seconds,
@@ -238,17 +242,13 @@ them by the status output: [docs/recovery.md](docs/recovery.md).
 
 ## Evidence status
 
-| Profile | Evidence |
-|---|---|
-| `macos/arm64 full/tart` | Earlier live evidence: TUI Plan, fresh Apply and ordinary Stop; CLI guest Exec/Stats/Logs. CLI Destroy passed on an older revision only and is now intentionally refused. No fresh full E2E is claimed for the new dashboard flows. |
-| `macos/arm64 micro/micro` | An earlier Apple Virtualization CLI E2E passed. **Earlier TUI HOLD:** Apply passed, but Stop could not prove the process identity (`cannot read process identity`); no end-to-end PASS for the current candidate. |
-| `linux/arm64 micro/micro` | **Nested lab PASS:** Firecracker/KVM on Linux ARM64 as root, both with a direct Apple Virtualization lab and in UTM. Earlier TUI checks covered Plan, cancellation, Apply, Stop, resume with data retained, and confirmed Destroy with empty state. An earlier UTM candidate passed 26 checks, including guest Exec/Stats and isolation. A native Linux preflight receipt is not live VM evidence. Native bare metal, non-root and x86-64 remain unverified. |
-| `macos/arm64 full/utm` (preview; apply blocked) | Offline coverage only: `validate`, static `plan` (`utm-apply-blocked`) and the `prepare --confirm` stopped-import paths run against a fake `utm` binary. The recorded stopped-import debug run `04baeed9` (carried by the pre-release-lab-2026-12-23 label) is a mocked record, not a live import. No live VM is claimed for this profile. |
-| Windows and x86-64 hosts | Not claimed. Windows CI tests fail-closed host behavior; it does not exercise Hyper-V. |
-
-These results are not interchangeable: the nested Linux run does not establish
-production-host support, and no live route between guests is implemented. See the [support matrix](docs/support-matrix.md), [E2E recipe](docs/e2e.md), and the
-[release notes](docs/releases/0.1.4.md).
+The [support matrix](docs/support-matrix.md) is the single qualification record.
+Earlier exact artifacts passed real Mac VZ and nested ARM64 Linux Firecracker
+lifecycles. UTM has partial real provider-only evidence; Tart and Windows do not
+have a qualified complete lifecycle. Those runs are not qualification of the
+integrated artifact. Release acceptance requires a fresh exact-pair native matrix
+and verified image packaging. Guest-to-guest routes and host-wide resource
+scheduling are not production-qualified.
 
 ## Development
 

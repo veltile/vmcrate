@@ -51,18 +51,32 @@ SHA-256 of the ASCII domain `veltile-utm-boot-v1` plus a NUL, followed by
 its 8-byte big-endian length and bytes. Both media must be regular owned files
 with no links and bounded size. Provision only a trusted boot image.
 
-The read-only / mocked checks do not establish that this native import is
-accepted on a live installation; the 2026-12-24 live run did exactly that on
-one host (see `docs/support-matrix.md`).
+The previous 2026-12-24 validation exercised native import on one host and
+older bytes (see `docs/support-matrix.md`). Current receipt and lifecycle
+changes require their own native qualification.
+
+## Plan: static and read-only
+
+`project plan` never launches UTM, queries its registry, creates project state
+or writes a receipt. Before Prepare it reports `prepare-required`. Once a
+matching local schema-2 receipt is recorded, it validates the manifest and
+receipt binding without accessing the provider: `start` for a stopped record,
+`verify` for launched or transitioning records, and `finish-destroy` for an
+interrupted deletion record. These registered rows set `runtime_evidence: true`:
+they require a fresh owned provider observation at live Apply/Stop/Destroy
+admission, not a promise that the recorded phase is current. Missing, pending,
+foreign or inconsistent receipts refuse rather than being adopted.
 
 ## Status
 
 Shared `status`/`tui` can display an owned provider observation after exact
 receipt verification: the exact UUID, the exact registered package, the Apple
 backend and the provider state (`utm_provider_started`,
-`utm_provider_stopped`, `utm_provider_transition`). Provider state is never
-guest readiness and never a permission to run guest commands; the rows always
-carry `utm_no_authenticated_guest_binding`.
+`utm_provider_stopped`, `utm_provider_transition`). The TUI renders these
+separately as `utm-up`, `utm-down` and `utm-busy`, with an unknown authenticated
+guest binding. An unconfirmed or inconsistent observation stays unknown.
+Provider state is never guest readiness or permission to run guest commands;
+the rows always carry `utm_no_authenticated_guest_binding`.
 
 ## Apply: the approved launch
 
@@ -107,24 +121,26 @@ behaves, and never turns a refused shutdown into a kill.
 
 ## Destroy: the deletion admission
 
-`project destroy --confirm` is shutdown-then-delete with the identity guard.
-Before the dispatch it proves the exact registered package against the held
-UTM Documents directory and the receipt's device/inode, and requires the
-owned readback to confirm the exact package stopped. The delete is
-dispatched for the exact UUID and is accepted host-side: UTM's delete removes
-the registered package itself, so the proof is the registered path's absence
-plus the owned readback failing because its object is gone. The private
-staging bound to the receipt's reservation is then removed and the machine
-record is dropped. A `Destroying` record whose package is already gone
-completes the previous attempt's cleanup without a second dispatch; a package
-that disappears outside a destroy refuses with an Uncertain outcome and
-changes nothing. The dashboard's destroy runs the same identity guard: its
+`project destroy --confirm` requires an already checked stopped record; it
+does not implicitly stop a running machine. Before dispatch it proves the
+exact registered package under the held UTM Documents directory, its bound
+receipt device/inode and config digest, and a fresh owned stopped observation.
+Delete is dispatched once for the exact UUID after a durable intent. Success
+requires an affirmative successful independent registry query proving that
+UUID absent, **and** verified absence of its exact package relative to the
+same held Documents directory. A failed query, an unavailable provider or
+filesystem absence alone is not a deletion receipt. Only after durable
+`DeleteConfirmed` may the app remove exactly its retained private staging
+and forget the registry record. A previously possibly-dispatched deletion
+reconciles only these exact affirmative proofs; it never dispatches another
+Delete. An unexplained disappearance or ambiguity remains an Uncertain/HOLD
+record with unrelated state retained. The dashboard's destroy runs the same identity guard: its
 preview/confirm ticket pins the registered package's exact identity (path,
 device, inode, configuration digest) from the bound receipt, re-proves the
 live package against it at preview and again before each deletion, and only
 then hands the target to the deletion admission above. That dashboard path
-is pinned offline against the same refusal paths; it has not been exercised
-in a live run.
+is pinned offline against the same refusal paths; current integrated bytes
+still require their own native provider-only run.
 
 ## Guest channel
 
@@ -133,9 +149,10 @@ the diskless profile has no SPICE channel and the guest agent is not
 installed inside the guest (the live lab record is OSStatus −2700). This is
 guidance, not a crash. With `-o json` the same typed refusal travels as
 stdout's only document, `veltile.dev/error/v1` with kind `unsupported`
-(the typed management code itself, exit 3, stderr empty); the default mode
-keeps the management-failure report — exit 200 with the typed message on
-stderr. Both output modes are pinned by tests. An agent-equipped profile
+(the typed management code itself, exit 3, stderr empty) for `exec` and
+`stats`. Text `exec` uses exit 200 to separate management failure from guest
+exit; text `stats` and `logs` preserve the typed unsupported exit 3. An
+unavailable guest channel is not an empty successful log or a guest exit. An agent-equipped profile
 would be a separate, individually verified scope.
 
 ## Agent-equipped profiles (investigation)
@@ -212,9 +229,8 @@ refused typed `unsupported` (exit 3, no dispatch), and the guest channel
 refused with the typed agent-absent refusal on this diskless profile. The
 custody, import and status contract keeps its earlier preview-scope live
 PASS from the same day, and the offline pins stay in place
-(`tests/utm_project_preview.rs` plus the backend unit tests). Records:
-`release-inputs/zcode-rc-20261219/r19-lab-utm-full/` (per-step files,
-ledger notes) and `release-inputs/zcode-rc-20261219/r16-lab-utm-preview/`.
+(`tests/utm_project_preview.rs` plus the backend unit tests). The archived 2026-12-24 validation contains the per-step records and the
+previous inspection evidence. It is not a qualification of current bytes.
 
 Everything else is pinned offline against the real refusal paths with a
 fake runtime seam: the pending-reservation replay block, the mixed-project

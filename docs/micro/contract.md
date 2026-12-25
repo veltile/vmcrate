@@ -4,6 +4,38 @@
 `exec`, `status`, `stats`, `stop`, `purge`, `copy-in`, `export-diff`, and
 `image add`/`image resolve`.
 
+## Managed lifecycle boundary (current candidate)
+
+The dated sections below describe earlier command/transport designs and historic
+proof. They do not authorize a legacy path for a managed run. The current
+managed operations bind name, owner, generation, attempt and disk; absence,
+unknown and terminal completion are not interchangeable.
+
+- Linux requires the trusted external engine digest and distinct pinned
+  Firecracker 1.19.0, jailer and mkfs executable identities (`VMICRO_FC_SHA256`,
+  `VMICRO_FC_JAILER_SHA256`, `VMICRO_FC_MKFS_SHA256`). Dynamic host reporting
+  checks native KVM/PIDFS and peer identity requirements before growth.
+  `native-preflight` is diagnostic, not lifecycle qualification. App metadata
+  and engine-owned state are separate namespaces. Existing exact scoped
+  observations and retirement do not require development tools to remain.
+- Linux checked Stop requires guest shutdown acknowledgement and exact
+  supervised child exit, joined into terminal v3. Resume binds the prior
+  qualified terminal hash; typed `veltile.dev/firecracker-purge-completion/v2`
+  seals the all-attempt ledger and CID retirement. Never infer retirement
+  from a generic exit code or missing path.
+- Modern Mac Stop requires authenticated same-helper control and guest
+  quiescence, verified native terminal and held control cleanup; Resume binds
+  the linked prior attempt. Typed `veltile.dev/vz-purge-completion/v1` is
+  required before clearing the project registry.
+- Guest Exec uses negotiated exact result framing; a stdout/stderr/exit
+  tuple is distinct from a management failure. Agent log availability is
+  explicit, not reconstructed from a provider tail. Managed Linux raw
+  copy/export and live routing are not enabled.
+- Old/uncertain ownership evidence is retained without adoption, force,
+  fabricated receipts or path fallback. Native Hyper-V and protected NTFS
+  remain unqualified. The release matrix, not a feature bit or compile-check,
+  establishes supported artefact scope.
+
 ## Consuming pattern (vmcrate ADR-0001 pattern)
 
 - vmcrate does **not** depend on vmicro as a Rust crate. It consumes a
@@ -654,6 +686,19 @@ guest command. For `exec`, vmicro returns the guest command's exit code when it 
 
 Other verbs use `0` for success and fail-closed nonzero errors; clap
 usage errors exit `2`.
+
+Project callers use the pinned engine with exec --result-frame and the
+exact owner and attempt. In this mode the guest must advertise EXEC_RESULT.
+A peer with only EXEC2 is refused before workload dispatch (management
+status 131); raw standalone mode can still use that numeric shell protocol.
+Exit 0 in framed mode means the management process
+delivered a complete result, regardless of the guest status. Stdout is one
+frame: 8-byte magic VMEX + 00 00 00 01, u8 kind (0 exit, 1 confirmed
+signal), u8 status, big-endian u32 stdout length and stderr length, then
+the two byte streams. The caller refuses missing, oversized, truncated,
+or trailing bytes. Host diagnostics remain on stderr. A nonzero engine
+exit is never a guest status in this mode. Raw standalone exec keeps
+the reserved shell status behavior in the table above.
 
 ## Data and versioning decisions
 

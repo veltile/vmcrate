@@ -1,6 +1,10 @@
 //! TUI background rendering and layout helper tests.
 use crossterm::event::KeyCode;
 use crossterm::style::Color;
+#[cfg(unix)]
+#[path = "support/micro_record.rs"]
+mod micro_record;
+
 use vmcrate::commands::tui::{
     CommandInputAction, FilterAction, backdrop_fits, backdrop_offset, backdrop_visible,
     column_widths, command_input_key, divider_visible, filter_key, output_tail, pane_widths,
@@ -413,6 +417,7 @@ exit 2
             let state = root.join("state");
             let scope = state.join("p").join(&owner[..25]);
             fs::create_dir_all(&scope).unwrap();
+            super::micro_record::write_record(&scope, &machine, &format!("ATTEMPT_ID={attempt}\n"));
             let registry = serde_json::json!({"owner": owner, "machines": {"demo": {
                 "phase": phase, "generation": generation, "attempt_id": attempt,
                 "desired": {"image": "fixture", "digest": "fixture", "cpu": 1, "memory": 384, "exec": false}
