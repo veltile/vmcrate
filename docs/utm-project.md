@@ -94,9 +94,16 @@ inspection. `utm_provider_started` is still not guest readiness.
 `project stop` dispatches `utmctl stop <uuid>` once and accepts it only when
 the owned readback confirms the exact package stopped within the deadline;
 an unconfirmed shutdown is an unknown outcome (exit 6) with the recorded
-phase left at `Stopping`. There is no force: `stop --force` refuses by
-design — no kill, no default stop method. `--force` is accepted only to stop
-other profiles' machines in a mixed project, which a UTM project cannot be.
+phase left at `Stopping`. `--force` has no other stop to select — no kill,
+no default stop method, and no guest-flush step to skip — so it is consulted
+only when a stop dispatch would be spent (the owned readback reports started
+or transitioning): there `stop --force` refuses typed `unsupported` before
+anything is recorded or dispatched, leaving the phase record exactly as it
+was. A machine whose owned readback already confirms stopped needs no
+dispatch, so `stop --force` is the same silent no-op as plain `stop` (exit
+0, the record completes to `Stopped`). This is the VZ checked-stop
+discipline: `--force` only changes how a stop that is about to be dispatched
+behaves, and never turns a refused shutdown into a kill.
 
 ## Destroy: the deletion admission
 

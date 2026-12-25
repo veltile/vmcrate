@@ -2626,6 +2626,12 @@ fn stop_one(
     tart_identity: Option<tart_backend::ProcessIdentity>,
 ) -> Result<()> {
     if stop_runtime {
+        // A UTM `--force` refusal is a policy refusal before any effect:
+        // refuse before the `Stopping` phase is recorded so a refused
+        // command leaves the record exactly as it was.
+        if current.machines[name].is_utm() && force {
+            return Err(utm::stop_force_refusal(name));
+        }
         if current.machines[name].phase != Phase::Stopping {
             machine_mut(current, name)?.phase = Phase::Stopping;
             scope.save(current)?;
@@ -3035,6 +3041,10 @@ pub(in crate::commands) fn project_destroy_confirm(
 #[cfg(all(test, unix))]
 #[path = "lifecycle/destroy_preview_tests.rs"]
 mod destroy_preview_tests;
+
+#[cfg(all(test, unix))]
+#[path = "lifecycle/utm_stop_tests.rs"]
+mod utm_stop_tests;
 
 fn require_disk_ownership(
     scope: &ProjectScope,
