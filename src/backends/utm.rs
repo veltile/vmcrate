@@ -174,6 +174,42 @@ impl OwnedImport {
     pub(crate) fn reservation(&self) -> &str {
         &self.reservation
     }
+
+    /// The exact registered-package identity this receipt binds: the same
+    /// triple the deletion admission proves before its dispatch.
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    pub(crate) fn identity(&self) -> PackageIdentity {
+        PackageIdentity {
+            package: self.package.clone(),
+            package_device: self.package_device,
+            package_inode: self.package_inode,
+            config_sha256: self.config_sha256.clone(),
+        }
+    }
+}
+
+/// The registered package identity the deletion admission is built on: the
+/// exact path, its device and inode, and the byte-pinned configuration
+/// digest retained at import. A destroy ticket pins this triple and
+/// re-proves the live object against it before anything is dispatched.
+#[derive(Clone, Debug, Eq, PartialEq)]
+#[allow(clippy::redundant_pub_crate)]
+pub(crate) struct PackageIdentity {
+    pub(crate) package: String,
+    pub(crate) package_device: u64,
+    pub(crate) package_inode: u64,
+    pub(crate) config_sha256: String,
+}
+
+/// Re-prove the live registered package against this receipt — canonical
+/// path, owned directory identity, byte-pinned configuration — and return
+/// the identity triple on success. This is the same proof the CLI destroy
+/// admission and the owned observation run; the dashboard destroy ticket
+/// consumes it instead of trusting displayed state.
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+pub(crate) fn prove_package_identity(receipt: &OwnedImport) -> Result<PackageIdentity> {
+    native::verify_package(receipt)?;
+    Ok(receipt.identity())
 }
 
 fn lower_hex(value: &str, length: usize) -> bool {

@@ -111,8 +111,13 @@ staging bound to the receipt's reservation is then removed and the machine
 record is dropped. A `Destroying` record whose package is already gone
 completes the previous attempt's cleanup without a second dispatch; a package
 that disappears outside a destroy refuses with an Uncertain outcome and
-changes nothing. The dashboard's destroy refuses UTM targets: it has no
-exact package-identity proof.
+changes nothing. The dashboard's destroy runs the same identity guard: its
+preview/confirm ticket pins the registered package's exact identity (path,
+device, inode, configuration digest) from the bound receipt, re-proves the
+live package against it at preview and again before each deletion, and only
+then hands the target to the deletion admission above. That dashboard path
+is pinned offline against the same refusal paths; it has not been exercised
+in a live run.
 
 ## Guest channel
 
