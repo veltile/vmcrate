@@ -310,9 +310,10 @@ mod utm_identity {
         fs::set_permissions(config, fs::Permissions::from_mode(0o400)).unwrap();
     }
 
+    /// The manifest, configuration and opened scope of one UTM project
+    /// fixture; the caller registers the machine record it needs.
     #[allow(clippy::unwrap_used)] // fixture helper: unwrap mirrors the #[test]-body allowance
-    fn utm_fixture() -> UtmFixture {
-        let dir = crate::testutil::TempDir::new(&std::env::temp_dir(), "dashboard-destroy-utm");
+    fn utm_project(dir: &crate::testutil::TempDir) -> (Ctx, PathBuf, ProjectScope) {
         let root = dir.path().canonicalize().unwrap();
         let manifest = root.join("veltile.yaml");
         fs::write(
@@ -337,48 +338,62 @@ mod utm_identity {
         };
         let scope = ProjectScope::open(&parent, &manifest).unwrap();
         scope.ctx.state.ensure().unwrap();
-        let package = root.join("guest.utm");
-        write_package(&package);
+        (parent, manifest, scope)
+    }
+
+    /// The registered run record for the fixture's `guest.utm` package,
+    /// bound to a receipt that carries the true device/inode and the
+    /// pinned configuration digest.
+    #[allow(clippy::unwrap_used)] // fixture helper: unwrap mirrors the #[test]-body allowance
+    fn registered_run(scope: &ProjectScope, package: &Path) -> MachineRun {
         let metadata = package.symlink_metadata().unwrap();
-        let mut state = scope.read().unwrap();
-        state.machines.insert(
-            "demo".into(),
-            MachineRun {
-                desired: DesiredMachine {
-                    image: package.to_str().unwrap().into(),
-                    digest: format!("sha256:{}", "a".repeat(64)),
-                    cpu: 2,
-                    memory: 512,
-                    exec: false,
-                    network: false,
-                    backend: "utm".into(),
-                },
-                generation: GENERATION.into(),
-                attempt_id: ATTEMPT.into(),
-                disk_id: None,
-                operation: Some(RESERVATION.into()),
-                phase: Phase::Stopped,
-                // The receipt travels exactly as the persisted journal
-                // carries it; build it through that shape.
-                utm_import: Some(
-                    serde_json::from_value(serde_json::json!({
-                        "schema": 1,
-                        "owner": scope.owner,
-                        "machine": "demo",
-                        "generation": GENERATION,
-                        "attempt": ATTEMPT,
-                        "reservation": RESERVATION,
-                        "uuid": "16E71E6A-33FE-4EFA-A603-882EC3E3D869",
-                        "package": package.to_str().unwrap(),
-                        "package_device": metadata.dev(),
-                        "package_inode": metadata.ino(),
-                        "config_sha256": format!("{:x}", Sha256::digest(CONFIG)),
-                    }))
-                    .unwrap(),
-                ),
-                launch_events: crate::metrics::LaunchEvents::default(),
+        MachineRun {
+            desired: DesiredMachine {
+                image: package.to_str().unwrap().into(),
+                digest: format!("sha256:{}", "a".repeat(64)),
+                cpu: 2,
+                memory: 512,
+                exec: false,
+                network: false,
+                backend: "utm".into(),
             },
-        );
+            generation: GENERATION.into(),
+            attempt_id: ATTEMPT.into(),
+            disk_id: None,
+            operation: Some(RESERVATION.into()),
+            phase: Phase::Stopped,
+            // The receipt travels exactly as the persisted journal
+            // carries it; build it through that shape.
+            utm_import: Some(
+                serde_json::from_value(serde_json::json!({
+                    "schema": 1,
+                    "owner": scope.owner,
+                    "machine": "demo",
+                    "generation": GENERATION,
+                    "attempt": ATTEMPT,
+                    "reservation": RESERVATION,
+                    "uuid": "16E71E6A-33FE-4EFA-A603-882EC3E3D869",
+                    "package": package.to_str().unwrap(),
+                    "package_device": metadata.dev(),
+                    "package_inode": metadata.ino(),
+                    "config_sha256": format!("{:x}", Sha256::digest(CONFIG)),
+                }))
+                .unwrap(),
+            ),
+            launch_events: crate::metrics::LaunchEvents::default(),
+        }
+    }
+
+    #[allow(clippy::unwrap_used)] // fixture helper: unwrap mirrors the #[test]-body allowance
+    fn utm_fixture() -> UtmFixture {
+        let dir = crate::testutil::TempDir::new(&std::env::temp_dir(), "dashboard-destroy-utm");
+        let (parent, manifest, scope) = utm_project(&dir);
+        let package = dir.path().canonicalize().unwrap().join("guest.utm");
+        write_package(&package);
+        let mut state = scope.read().unwrap();
+        state
+            .machines
+            .insert("demo".into(), registered_run(&scope, &package));
         scope.save(&state).unwrap();
         UtmFixture {
             _dir: dir,
