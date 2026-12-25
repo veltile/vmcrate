@@ -1354,8 +1354,7 @@ fn stale_tart_attempt_publication_is_never_a_guest_or_stop_target() {
 }
 
 fn assert_no_tart_effects(p: &Project, pid: u32) {
-    let before = fs::read(p.home.join("project.json")).unwrap();
-    let calls = p.calls();
+    let before = tart_state_snapshot(p);
     for args in [
         vec!["status"],
         vec!["apply"],
@@ -1365,12 +1364,64 @@ fn assert_no_tart_effects(p: &Project, pid: u32) {
         vec!["stop"],
         vec!["stop", "--force"],
     ] {
+        assert!(alive(pid));
+        let calls = p.calls();
         let result = p.run(&args, &[]);
-        assert_ne!(code(&result), Some(0), "{args:?}: {}", out_str(&result));
+        assert!(
+            code(&result).is_some_and(|code| code != 0),
+            "{args:?}: {}",
+            out_str(&result)
+        );
+        let after = p.calls();
+        assert!(after.starts_with(&calls), "Tart call history changed");
+        // Apply's verify_runtimes probes the configured Tart version before
+        // observing the record. That single read-only preflight is permitted;
+        // no registry query, guest operation or mutation may follow it.
+        let expected: &[&str] = if args[0] == "apply" {
+            &["--version"]
+        } else {
+            &[]
+        };
+        assert_eq!(
+            &after[calls.len()..],
+            expected,
+            "{args:?}: invalid record reached Tart beyond version preflight"
+        );
+        assert_eq!(tart_state_snapshot(p), before, "{args:?}: state changed");
+        assert!(alive(pid), "{args:?}: owned process was stopped");
     }
-    assert_eq!(p.calls(), calls, "invalid record reached Tart");
-    assert_eq!(fs::read(p.home.join("project.json")).unwrap(), before);
-    assert!(alive(pid));
+}
+
+#[derive(Debug, Eq, PartialEq)]
+struct TartRecordSnapshot {
+    device: u64,
+    inode: u64,
+    mode: u32,
+    bytes: Vec<u8>,
+}
+
+fn tart_state_snapshot(p: &Project) -> [Option<TartRecordSnapshot>; 3] {
+    use std::os::unix::fs::MetadataExt as _;
+    [
+        p.home.join("project.json"),
+        p.slot("web").join("instance.conf"),
+        p.slot("web").join("runtime.json"),
+    ]
+    .map(|path| match fs::symlink_metadata(&path) {
+        Ok(meta) => {
+            assert!(meta.is_file(), "unexpected record type: {}", path.display());
+            Some(TartRecordSnapshot {
+                device: meta.dev(),
+                inode: meta.ino(),
+                mode: meta.mode(),
+                bytes: fs::read(path).unwrap(),
+            })
+        }
+        Err(error) => {
+            assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
+            None
+        }
+    })
 }
 
 #[test]
