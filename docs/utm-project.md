@@ -132,10 +132,20 @@ reservation and any UTM registration untouched as well.
 
 ## What is verified
 
-The custody, import and status contract has a live PASS on one host
-(2026-12-24, preview scope — at that revision apply/stop/destroy still
-refused by design). The implemented launch, checked stop and deletion
-admission are pinned by offline tests against the real refusal paths with a
-fake runtime seam (`tests/utm_project_preview.rs` plus the backend unit
-tests); they are not yet live-verified on a real UTM installation — see the
-support matrix before claiming more.
+The implemented chain is live-verified on a real UTM 5.0.9 installation
+(one guest on one host, CLI-only, 2026-12-24, on the 0.1.3+ rc-tip bytes):
+`prepare --confirm` imported and registered the stopped guest in ~5 s,
+`apply` reached the owned started readback in ~3.6 s, the checked `stop`
+confirmed the owned stopped readback in ~3 s, and `destroy --confirm`
+completed with the package-absence proof and the registered fleet identical
+before and after. The negative pins were exercised live on the same bytes:
+`prepare` without `--confirm` refused before any import, a tampered
+registered config refused `apply` pre-dispatch, `stop --force` refused with
+no dispatch, and the guest channel refused with the typed agent-absent
+refusal on this diskless profile. The custody, import and status contract
+keeps its earlier preview-scope live PASS from the same day, and the
+offline pins stay in place (`tests/utm_project_preview.rs` plus the backend
+unit tests). Honest scope: `tui` was not exercised, and the dashboard's
+destroy refuses UTM targets by design — see the support matrix before
+claiming more. Records:
+`release-inputs/zcode-rc-20261219/r19-lab-utm-full/`.
