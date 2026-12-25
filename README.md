@@ -115,7 +115,10 @@ cargo check --locked --all-targets --target x86_64-pc-windows-msvc
 
 Tests and builds do not authorize a real VM launch. Release-candidate builds
 are artifact-only; require exact source pins, independent artifact checks and
-separate platform qualification before distribution.
+separate platform qualification before distribution. The manual RC workflow
+produces a binary pair only. Use `scripts/prepare-release-candidate.py --help`
+for target-separated qualification bundles with an independently reviewed
+official image and binary inventory; assembly is not release authorization.
 
 ## License
 
