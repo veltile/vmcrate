@@ -68,7 +68,9 @@ fn disk_identity_rejects_same_size_inode_replacement_and_links() {
     let before = destroy_file(&disk, false, false).unwrap();
     fs::write(&replacement, b"abcd").unwrap();
     fs::rename(&replacement, &disk).unwrap();
-    assert!(before != destroy_file(&disk, false, false).unwrap());
+    // `DestroyFile` grew its `Debug` derive with the UTM ticket revision,
+    // which enabled clippy's `manual_assert_eq` on this pre-existing pin.
+    assert_ne!(before, destroy_file(&disk, false, false).unwrap());
     symlink(&disk, &replacement).unwrap();
     assert!(destroy_file(&replacement, false, false).is_err());
 }
@@ -217,7 +219,7 @@ fn firecracker_workspace_binds_the_expected_hard_link_count() {
     assert!(destroy_file(&workspace, false, false).is_err());
     let linked = destroy_file(&workspace, false, true).unwrap();
     fs::remove_file(jail_disk).unwrap();
-    assert!(destroy_file(&workspace, false, true).unwrap() != linked);
+    assert_ne!(destroy_file(&workspace, false, true).unwrap(), linked);
 }
 
 #[cfg(target_os = "linux")]
@@ -277,14 +279,14 @@ mod utm_identity {
     struct UtmFixture {
         _dir: crate::testutil::TempDir,
         parent: Ctx,
-        manifest: std::path::PathBuf,
+        manifest: PathBuf,
         scope: ProjectScope,
-        package: std::path::PathBuf,
-        config: std::path::PathBuf,
+        package: PathBuf,
+        config: PathBuf,
     }
 
     #[allow(clippy::unwrap_used)] // fixture helper: unwrap mirrors the #[test]-body allowance
-    fn write_package(package: &std::path::Path) {
+    fn write_package(package: &Path) {
         let mut make = fs::DirBuilder::new();
         make.recursive(true)
             .mode(0o700)
@@ -302,7 +304,7 @@ mod utm_identity {
     /// pin did: the read-only 0400 mode is lifted for the write and
     /// restored afterwards.
     #[allow(clippy::unwrap_used)] // fixture helper: unwrap mirrors the #[test]-body allowance
-    fn tamper_config(config: &std::path::Path) {
+    fn tamper_config(config: &Path) {
         fs::set_permissions(config, fs::Permissions::from_mode(0o600)).unwrap();
         let mut bytes = fs::read(config).unwrap();
         bytes.push(b' ');
