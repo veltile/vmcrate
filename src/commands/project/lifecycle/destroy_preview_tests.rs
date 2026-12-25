@@ -258,3 +258,212 @@ fn tart_destroy_refuses_before_probing_or_mutating_any_target() {
     assert!(!fixture.purges.exists());
     assert_eq!(fs::read(registry).unwrap(), before);
 }
+
+/// The UTM ticket: the preview/confirm revision pins the exact
+/// registered-package identity (path, device, inode, configuration digest)
+/// from the bound receipt, re-proven against the live package — the same
+/// identity guard the CLI destroy admission runs.
+#[cfg(all(test, target_os = "macos", target_arch = "aarch64"))]
+mod utm_identity {
+    use super::*;
+    use sha2::{Digest, Sha256};
+    use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _, PermissionsExt as _};
+
+    const CONFIG: &[u8] = b"pinned diskless configuration";
+    const GENERATION: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const ATTEMPT: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    const RESERVATION: &str = "cccccccccccccccccccccccccccccccc";
+
+    struct UtmFixture {
+        _dir: crate::testutil::TempDir,
+        parent: Ctx,
+        manifest: std::path::PathBuf,
+        scope: ProjectScope,
+        package: std::path::PathBuf,
+        config: std::path::PathBuf,
+    }
+
+    #[allow(clippy::unwrap_used)] // fixture helper: unwrap mirrors the #[test]-body allowance
+    fn write_package(package: &std::path::Path) {
+        let mut make = fs::DirBuilder::new();
+        make.recursive(true)
+            .mode(0o700)
+            .create(package.join("Data"))
+            .unwrap();
+        fs::write(package.join("config.plist"), CONFIG).unwrap();
+        fs::set_permissions(
+            package.join("config.plist"),
+            fs::Permissions::from_mode(0o400),
+        )
+        .unwrap();
+    }
+
+    /// Append one byte to the registered configuration, as the live tamper
+    /// pin did: the read-only 0400 mode is lifted for the write and
+    /// restored afterwards.
+    #[allow(clippy::unwrap_used)] // fixture helper: unwrap mirrors the #[test]-body allowance
+    fn tamper_config(config: &std::path::Path) {
+        fs::set_permissions(config, fs::Permissions::from_mode(0o600)).unwrap();
+        let mut bytes = fs::read(config).unwrap();
+        bytes.push(b' ');
+        fs::write(config, &bytes).unwrap();
+        fs::set_permissions(config, fs::Permissions::from_mode(0o400)).unwrap();
+    }
+
+    #[allow(clippy::unwrap_used)] // fixture helper: unwrap mirrors the #[test]-body allowance
+    fn utm_fixture() -> UtmFixture {
+        let dir = crate::testutil::TempDir::new(&std::env::temp_dir(), "dashboard-destroy-utm");
+        let root = dir.path().canonicalize().unwrap();
+        let manifest = root.join("veltile.yaml");
+        fs::write(
+            &manifest,
+            "apiVersion: veltile.dev/v1alpha1\nkind: Project\nmachines:\n  - name: demo\n    mode: full\n    driver: utm\n    image: guest.utm\n    imageDigest: sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n",
+        )
+        .unwrap();
+        let cfg = crate::config::Config {
+            tart_bin: "/no-tart-provider".into(),
+            micro_bin: "/no-micro-provider".into(),
+            hyperv_powershell: String::new(),
+            hyperv_vmconnect: String::new(),
+            backend: BackendKind::Micro,
+            locale: crate::i18n::Locale::En,
+            default_cpu: "1".into(),
+            default_memory_mb: "512".into(),
+            state_dir: root.join("state"),
+        };
+        let parent = Ctx {
+            state: State::new(cfg.state_dir.clone()),
+            cfg,
+        };
+        let scope = ProjectScope::open(&parent, &manifest).unwrap();
+        scope.ctx.state.ensure().unwrap();
+        let package = root.join("guest.utm");
+        write_package(&package);
+        let metadata = package.symlink_metadata().unwrap();
+        let mut state = scope.read().unwrap();
+        state.machines.insert(
+            "demo".into(),
+            MachineRun {
+                desired: DesiredMachine {
+                    image: package.to_str().unwrap().into(),
+                    digest: format!("sha256:{}", "a".repeat(64)),
+                    cpu: 2,
+                    memory: 512,
+                    exec: false,
+                    network: false,
+                    backend: "utm".into(),
+                },
+                generation: GENERATION.into(),
+                attempt_id: ATTEMPT.into(),
+                disk_id: None,
+                operation: Some(RESERVATION.into()),
+                phase: Phase::Stopped,
+                // The receipt travels exactly as the persisted journal
+                // carries it; build it through that shape.
+                utm_import: Some(
+                    serde_json::from_value(serde_json::json!({
+                        "schema": 1,
+                        "owner": scope.owner,
+                        "machine": "demo",
+                        "generation": GENERATION,
+                        "attempt": ATTEMPT,
+                        "reservation": RESERVATION,
+                        "uuid": "16E71E6A-33FE-4EFA-A603-882EC3E3D869",
+                        "package": package.to_str().unwrap(),
+                        "package_device": metadata.dev(),
+                        "package_inode": metadata.ino(),
+                        "config_sha256": format!("{:x}", Sha256::digest(CONFIG)),
+                    }))
+                    .unwrap(),
+                ),
+                launch_events: crate::metrics::LaunchEvents::default(),
+            },
+        );
+        scope.save(&state).unwrap();
+        UtmFixture {
+            _dir: dir,
+            parent,
+            manifest,
+            scope,
+            config: package.join("config.plist"),
+            package,
+        }
+    }
+
+    #[allow(clippy::panic)] // an unexpected revision shape is the test failure
+    #[test]
+    fn the_utm_revision_pins_the_exact_registered_package_identity() {
+        let fixture = utm_fixture();
+        let state = fixture.scope.read().unwrap();
+        let revision = destroy_revision(&fixture.scope, "demo", &state.machines["demo"]).unwrap();
+        let DestroyRevision::Utm { package, .. } = &revision else {
+            panic!("a UTM machine must build a UTM revision");
+        };
+        let metadata = fs::symlink_metadata(&fixture.package).unwrap();
+        assert_eq!(package.package, fixture.package.to_str().unwrap());
+        assert_eq!(package.package_device, metadata.dev());
+        assert_eq!(package.package_inode, metadata.ino());
+        assert_eq!(
+            package.config_sha256,
+            format!("{:x}", Sha256::digest(CONFIG))
+        );
+        // The ticket is a capability: a re-proof of the same package
+        // compares equal, so confirm can fence on it.
+        let again = destroy_revision(&fixture.scope, "demo", &state.machines["demo"]).unwrap();
+        assert_eq!(revision, again);
+    }
+
+    #[test]
+    fn a_tampered_registered_config_refuses_the_dashboard_revision() {
+        let fixture = utm_fixture();
+        tamper_config(&fixture.config);
+        let registry = fixture.scope.ctx.state.dir.join("project.json");
+        let before = fs::read(&registry).unwrap();
+        let state = fixture.scope.read().unwrap();
+        let error = destroy_revision(&fixture.scope, "demo", &state.machines["demo"]).unwrap_err();
+        assert!(
+            format!("{error:#}").contains("no longer matches the receipt"),
+            "{error:#}"
+        );
+        assert_eq!(fs::read(&registry).unwrap(), before);
+        assert!(fs::symlink_metadata(&fixture.package).is_ok());
+    }
+
+    #[test]
+    fn a_replaced_package_directory_refuses_the_dashboard_revision() {
+        let fixture = utm_fixture();
+        // A same-shape directory object created while the original still
+        // existed, so its inode provably differs from the receipt's — no
+        // dependence on allocator inode reuse.
+        let replacement = fixture.package.with_extension("replacement");
+        write_package(&replacement);
+        fs::remove_dir_all(&fixture.package).unwrap();
+        fs::rename(&replacement, &fixture.package).unwrap();
+        let registry = fixture.scope.ctx.state.dir.join("project.json");
+        let before = fs::read(&registry).unwrap();
+        let state = fixture.scope.read().unwrap();
+        let error = destroy_revision(&fixture.scope, "demo", &state.machines["demo"]).unwrap_err();
+        assert!(
+            format!("{error:#}").contains("no longer matches the retained directory identity"),
+            "{error:#}"
+        );
+        assert_eq!(fs::read(&registry).unwrap(), before);
+    }
+
+    #[test]
+    fn the_preview_refusal_is_the_identity_proof_not_an_upfront_utm_refusal() {
+        let fixture = utm_fixture();
+        tamper_config(&fixture.config);
+        let registry = fixture.scope.ctx.state.dir.join("project.json");
+        let before = fs::read(&registry).unwrap();
+        // The preview now reaches the same identity proof the CLI destroy
+        // admission runs; the old upfront "cannot prove" refusal is gone.
+        let error = project_destroy_preview(&fixture.parent, &fixture.manifest)
+            .err()
+            .expect("a tampered package must refuse the preview");
+        let text = format!("{error:#}");
+        assert!(text.contains("no longer matches the receipt"), "{text}");
+        assert!(!text.contains("cannot prove the exact UTM package identity"));
+        assert_eq!(fs::read(&registry).unwrap(), before);
+    }
+}

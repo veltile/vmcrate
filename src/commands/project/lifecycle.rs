@@ -2762,16 +2762,27 @@ struct DestroyProof {
     revisions: Vec<(String, DestroyRevision)>,
 }
 
-#[derive(PartialEq, Eq)]
-struct DestroyRevision {
-    run: Vec<u8>,
-    disk_id: String,
-    disk_record: DestroyFile,
-    instance_record: DestroyFile,
-    disk: DestroyFile,
+/// One target's preview proof. A micro machine pins its run record and the
+/// exact disk/instance files; a UTM machine pins its run record and the
+/// exact registered-package identity (path, device, inode, configuration
+/// digest) the CLI destroy admission proves — re-proven against the live
+/// package before the ticket may confirm.
+#[derive(Debug, PartialEq, Eq)]
+enum DestroyRevision {
+    Micro {
+        run: Vec<u8>,
+        disk_id: String,
+        disk_record: DestroyFile,
+        instance_record: DestroyFile,
+        disk: DestroyFile,
+    },
+    Utm {
+        run: Vec<u8>,
+        package: crate::backends::utm::PackageIdentity,
+    },
 }
 
-#[derive(PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 struct DestroyFile {
     identity: Vec<u64>,
     content: Vec<u8>,
@@ -2855,12 +2866,10 @@ fn destroy_revision(scope: &ProjectScope, name: &str, run: &MachineRun) -> Resul
         return Err(tart_destroy_unsupported(name));
     }
     if run.is_utm() {
-        return exit::fail(
-            Failure::Unsupported,
-            format!(
-                "{name}: dashboard destroy cannot prove the exact UTM package identity; use `project destroy --confirm`"
-            ),
-        );
+        return Ok(DestroyRevision::Utm {
+            run: serde_json::to_vec(run)?,
+            package: utm::registered_package_identity(scope, name, run)?,
+        });
     }
     if !matches!(run.desired.backend.as_str(), "micro") {
         return Err(invalid(format!(
@@ -2900,7 +2909,7 @@ fn destroy_revision(scope: &ProjectScope, name: &str, run: &MachineRun) -> Resul
     } else {
         instance.join("overlay.img")
     };
-    Ok(DestroyRevision {
+    Ok(DestroyRevision::Micro {
         run: serde_json::to_vec(run)?,
         disk_id: disk_id.to_owned(),
         disk_record,
@@ -2935,14 +2944,8 @@ fn destroy_proof(scope: &ProjectScope, current: &ProjectState) -> Result<Destroy
 
 fn destroy_admission(scope: &ProjectScope, current: &ProjectState) -> Result<()> {
     for (name, run) in &current.machines {
-        if run.is_utm() {
-            return exit::fail(
-                Failure::Unsupported,
-                format!(
-                    "{name}: dashboard destroy cannot prove the exact UTM package identity; use `project destroy --confirm`"
-                ),
-            );
-        }
+        // For UTM this is the CLI destroy admission's own guard: the bound
+        // receipt's owned readback must confirm the exact package stopped.
         if !confirmed_stopped(scope, name, run)? {
             return Err(invalid(format!(
                 "{name}: stop and confirm the project is stopped before destroy"
@@ -3070,8 +3073,9 @@ fn destroy_one_with_disk(
 ) -> Result<()> {
     let run = &current.machines[name];
     if run.is_utm() {
-        // The dashboard never builds UTM revisions, so `expected` cannot
-        // exist here; the UTM admission proves the package identity itself.
+        // The dashboard ticket pinned and re-proved the exact registered
+        // package identity; the deletion admission itself (receipt binding,
+        // owned stopped readback, compare-and-delete) is the CLI guard.
         return utm::destroy_one(scope, current, name);
     }
     let confirmed = confirmed_stopped(scope, name, run)?;
@@ -3084,33 +3088,42 @@ fn destroy_one_with_disk(
     // writes it before the VM starts, so it exists even when no start ever
     // reached Ready. Resolve it BEFORE the phase changes: refusing a
     // Destroying machine here would leave it stuck between stop and destroy.
-    let disk_id = if let Some(expected) = expected {
-        if destroy_revision(scope, name, run)? != *expected {
-            return Err(invalid(
-                "destroy preview is stale; review a new preview".into(),
-            ));
-        }
-        Some(expected.disk_id.clone())
-    } else if let Some(disk_id) = run.disk_id.clone() {
-        Some(disk_id)
-    } else {
-        let disk_path = scope
-            .ctx
-            .state
-            .dir
-            .join("micro")
-            .join(name)
-            .join("disk.json");
-        match read_created_disk_id(&disk_path, name) {
-            Ok(disk_id) => Some(disk_id),
-            Err(error) => {
-                return Err(exit::error(
-                    Failure::Invalid,
-                    format!(
-                        "{name}: destroy could not read the disk identity from {}: {error:#}; nothing was changed",
-                        disk_path.display()
-                    ),
+    let disk_id = match expected {
+        Some(revision @ DestroyRevision::Micro { disk_id, .. }) => {
+            if destroy_revision(scope, name, run)? != *revision {
+                return Err(invalid(
+                    "destroy preview is stale; review a new preview".into(),
                 ));
+            }
+            Some(disk_id.clone())
+        }
+        // A UTM target returns through the deletion admission above, so no
+        // UTM revision reaches this arm; the CLI destroy carries no ticket
+        // and resolves the identity from the record or the runtime's
+        // disk.json for a start that never completed.
+        Some(DestroyRevision::Utm { .. }) | None => {
+            if let Some(disk_id) = run.disk_id.clone() {
+                Some(disk_id)
+            } else {
+                let disk_path = scope
+                    .ctx
+                    .state
+                    .dir
+                    .join("micro")
+                    .join(name)
+                    .join("disk.json");
+                match read_created_disk_id(&disk_path, name) {
+                    Ok(disk_id) => Some(disk_id),
+                    Err(error) => {
+                        return Err(exit::error(
+                            Failure::Invalid,
+                            format!(
+                                "{name}: destroy could not read the disk identity from {}: {error:#}; nothing was changed",
+                                disk_path.display()
+                            ),
+                        ));
+                    }
+                }
             }
         }
     };

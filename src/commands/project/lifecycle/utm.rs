@@ -185,6 +185,20 @@ mod flow_impl {
         Ok(Some(observed.to_owned()))
     }
 
+    /// The registered-package identity a dashboard destroy ticket pins: the
+    /// run's bound receipt re-proved against the live package (canonical
+    /// path, owned directory identity, byte-pinned configuration) — the
+    /// same identity guard the CLI destroy admission runs before its
+    /// dispatch.
+    pub(in crate::commands::project::lifecycle) fn registered_package_identity(
+        scope: &ProjectScope,
+        name: &str,
+        run: &MachineRun,
+    ) -> Result<crate::backends::utm::PackageIdentity> {
+        let receipt = bound_receipt(scope, name, run)?;
+        crate::backends::utm::prove_package_identity(&receipt)
+    }
+
     /// The plan arm for one registered UTM machine: the desired record must
     /// still match the manifest, and the action follows the owned readback.
     pub(in crate::commands::project::lifecycle) fn plan_arm(
@@ -439,6 +453,14 @@ mod flow_impl {
         exit::fail(Failure::Unsupported, PLATFORM)
     }
 
+    pub(in crate::commands::project::lifecycle) fn registered_package_identity(
+        _scope: &ProjectScope,
+        name: &str,
+        _run: &MachineRun,
+    ) -> Result<crate::backends::utm::PackageIdentity> {
+        exit::fail(Failure::Unsupported, format!("{name}: {PLATFORM}"))
+    }
+
     pub(in crate::commands::project::lifecycle) fn plan_arm(
         _scope: &ProjectScope,
         name: &str,
@@ -494,7 +516,8 @@ mod flow_impl {
 }
 
 pub(super) use flow_impl::{
-    apply_one, confirm_stopped, destroy_one, fence_label, observe_run, plan_arm, stop_one,
+    apply_one, confirm_stopped, destroy_one, fence_label, observe_run, plan_arm,
+    registered_package_identity, stop_one,
 };
 
 #[cfg(test)]
