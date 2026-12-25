@@ -131,8 +131,12 @@ in a live run.
 `exec`, `stats` and `logs` are refused for this profile with a typed refusal:
 the diskless profile has no SPICE channel and the guest agent is not
 installed inside the guest (the live lab record is OSStatus −2700). This is
-guidance, not a crash; an agent-equipped profile would be a separate,
-individually verified scope.
+guidance, not a crash. With `-o json` the same typed refusal travels as
+stdout's only document, `veltile.dev/error/v1` with kind `unsupported`
+(the typed management code itself, exit 3, stderr empty); the default mode
+keeps the management-failure report — exit 200 with the typed message on
+stderr. Both output modes are pinned by tests. An agent-equipped profile
+would be a separate, individually verified scope.
 
 ## Uncertainty rules
 

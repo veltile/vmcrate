@@ -303,6 +303,57 @@ mod mac {
     }
 
     #[test]
+    #[cfg(target_arch = "aarch64")]
+    fn the_exec_refusal_travels_as_the_typed_error_document_in_json_mode() {
+        let (p, parent) = registered_project();
+        let registry =
+            p.0.join("scratch-state")
+                .join("p")
+                .join({
+                    let manifest = p.0.join("veltile.yaml").canonicalize().unwrap();
+                    let owner = format!(
+                        "p{:x}",
+                        Sha256::digest(manifest.as_os_str().as_encoded_bytes())
+                    );
+                    owner[..25].to_owned()
+                })
+                .join("project.json");
+        let before = fs::read(&registry).unwrap();
+        let result = Command::new(env!("CARGO_BIN_EXE_vmcrate"))
+            .current_dir(&p.0)
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("VMCRATE_STATE_DIR", &parent)
+            .args([
+                "project",
+                "exec",
+                "demo",
+                "-o",
+                "json",
+                "--",
+                "/usr/bin/true",
+            ])
+            .output()
+            .unwrap();
+        // `-o json` uses the typed management code itself and carries the
+        // refusal as stdout's only document; stderr stays empty. The
+        // default mode keeps its EXIT_MANAGEMENT text report (pinned by
+        // `the_guest_channel_refuses_with_agent_guidance_before_any_probe`).
+        assert_eq!(result.status.code(), Some(3), "{result:?}");
+        assert!(result.stderr.is_empty(), "{result:?}");
+        let document = json(&result);
+        assert_eq!(document["schema"], "veltile.dev/error/v1");
+        assert_eq!(document["error"]["kind"], "unsupported");
+        assert_eq!(document["error"]["exit_code"], 3);
+        let message = document["error"]["message"].as_str().unwrap_or("");
+        assert!(
+            message.contains("the guest agent is not installed"),
+            "{message}"
+        );
+        assert_eq!(fs::read(&registry).unwrap(), before);
+    }
+
+    #[test]
     fn mixed_apply_fails_before_a_missing_other_image_or_provider() {
         let p = Project::new(&format!(
             "{PROJECT}  - name: independent\n    mode: micro\n    driver: micro\n    image: never-there\n    imageDigest: sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n"
