@@ -206,12 +206,21 @@ confirmed the owned stopped readback in ~3 s, and `destroy --confirm`
 completed with the package-absence proof and the registered fleet identical
 before and after. The negative pins were exercised live on the same bytes:
 `prepare` without `--confirm` refused before any import, a tampered
-registered config refused `apply` pre-dispatch, `stop --force` refused with
-no dispatch, and the guest channel refused with the typed agent-absent
-refusal on this diskless profile. The custody, import and status contract
-keeps its earlier preview-scope live PASS from the same day, and the
-offline pins stay in place (`tests/utm_project_preview.rs` plus the backend
-unit tests). Honest scope: `tui` was not exercised, and the dashboard's
-destroy refuses UTM targets by design — see the support matrix before
-claiming more. Records:
-`release-inputs/zcode-rc-20261219/r19-lab-utm-full/`.
+registered config refused `apply` pre-dispatch (exit 6, "UTM configuration
+no longer matches the receipt"), `stop --force` on the started machine
+refused typed `unsupported` (exit 3, no dispatch), and the guest channel
+refused with the typed agent-absent refusal on this diskless profile. The
+custody, import and status contract keeps its earlier preview-scope live
+PASS from the same day, and the offline pins stay in place
+(`tests/utm_project_preview.rs` plus the backend unit tests). Records:
+`release-inputs/zcode-rc-20261219/r19-lab-utm-full/` (per-step files,
+ledger notes) and `release-inputs/zcode-rc-20261219/r16-lab-utm-preview/`.
+
+Everything else is pinned offline against the real refusal paths with a
+fake runtime seam: the pending-reservation replay block, the mixed-project
+admission ordering, and — since the stop `--force` semantics and the
+dashboard's destroy identity guard were pinned in code — those two
+dashboard/CLI surfaces as well. Honest scope: `tui` was not exercised in
+the live run, the dashboard paths are offline-pinned only, and no second
+host or second guest has ever been verified — see the support matrix
+before claiming more.
