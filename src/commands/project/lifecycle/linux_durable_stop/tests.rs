@@ -1,12 +1,38 @@
 use super::*;
-use crate::backends::micro::checked_stop::durable::{Active, Reply, fixture::SyntheticGuest};
+use crate::backends::micro::checked_stop::durable::{
+    Active, CursorReceipt, Reply, fixture::SyntheticGuest,
+};
 use std::collections::BTreeSet;
 
 struct Fixture {
-    _scratch: crate::testutil::TempDir,
+    scratch: crate::testutil::TempDir,
     scope: ProjectScope,
     key: Key,
     adapter: Adapter,
+    cursor: FileCursor,
+}
+
+struct FileCursor {
+    path: PathBuf,
+    fail_persist: bool,
+}
+
+impl CursorStore for FileCursor {
+    fn load(&self) -> Result<Option<CursorReceipt>> {
+        match fs::read(&self.path) {
+            Ok(raw) => Ok(Some(serde_json::from_slice(&raw)?)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    fn persist(&mut self, previous: Option<&CursorReceipt>, next: &CursorReceipt) -> Result<()> {
+        if self.load()?.as_ref() != previous || self.fail_persist {
+            bail!("synthetic independent cursor persistence failure");
+        }
+        // Separate fixture authority file, not the project row/checkpoint.
+        crate::fsx::write_atomic(&self.path, &serde_json::to_string(next)?, 0o600)
+    }
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -172,16 +198,27 @@ impl Fixture {
             stopped: false,
             replace_row_on_active: false,
         };
+        let cursor = FileCursor {
+            path: scratch.join("independent-project-cursor.json"),
+            fail_persist: false,
+        };
         Ok(Self {
-            _scratch: scratch,
+            scratch,
             scope,
             key,
             adapter,
+            cursor,
         })
     }
 
     fn run(&mut self, faults: Faults) -> Result<()> {
-        durable_stop(&self.scope, false, &mut self.adapter, faults)
+        durable_stop(
+            &self.scope,
+            false,
+            &mut self.adapter,
+            &mut self.cursor,
+            faults,
+        )
     }
 
     fn phase(&self) -> Result<Phase> {
@@ -241,6 +278,7 @@ fn durable_caller_interrupted_before_stopping_publication_never_resends() -> Res
     for fault in [
         RowFault::AfterCreate,
         RowFault::AfterFileSync,
+        RowFault::AfterSealSync,
         RowFault::AfterExchange,
     ] {
         let mut f = Fixture::create()?;
@@ -299,7 +337,7 @@ fn durable_caller_actual_qualified_terminal_after_uncertain_stdout_recovers_with
 #[test]
 fn durable_caller_partial_stopping_row_and_force_refuse_without_admission() -> Result<()> {
     let mut f = Fixture::create()?;
-    assert!(durable_stop(&f.scope, true, &mut f.adapter, NO_FAULT).is_err());
+    assert!(durable_stop(&f.scope, true, &mut f.adapter, &mut f.cursor, NO_FAULT).is_err());
     assert_eq!(f.phase()?, Phase::Ready);
     {
         let _guard = f.scope.lock()?;
@@ -322,6 +360,7 @@ fn durable_caller_unconfirmed_stopped_row_preserves_evidence_and_no_resend() -> 
     for fault in [
         RowFault::AfterCreate,
         RowFault::AfterFileSync,
+        RowFault::AfterSealSync,
         RowFault::AfterExchange,
     ] {
         let mut f = Fixture::create()?;
@@ -339,14 +378,10 @@ fn durable_caller_unconfirmed_stopped_row_preserves_evidence_and_no_resend() -> 
         };
         assert_eq!(f.phase()?, phase);
         assert_eq!(f.adapter.calls, 1);
-        if phase == Phase::Stopped {
-            // The exchanged row is observable and exact; the provider is
-            // never resent. Its independent durable disposition recheck passes.
-            f.run(NO_FAULT)?;
-        } else {
-            // The occupied checkpoint is preserved, not blindly overwritten.
-            assert!(f.run(NO_FAULT).is_err());
-        }
+        // Visibility of an exchanged Stopped row is not an independently
+        // persisted current checkpoint receipt. Every interrupted stage
+        // retains prior cursor and MUST refuse recovery without resend.
+        assert!(f.run(NO_FAULT).is_err());
         assert_eq!(f.adapter.calls, 1);
         assert_eq!(f.records()?.len(), 1);
     }
@@ -390,5 +425,203 @@ fn durable_caller_old_boot_or_partial_persisted_seal_refuses_recovery() -> Resul
         assert_eq!(f.adapter.calls, 1);
         assert_eq!(fs::read(&path)?, raw);
     }
+    Ok(())
+}
+
+fn replace_same_bytes(path: &Path, retained: &Path) -> Result<()> {
+    use std::io::Write as _;
+    use std::os::unix::fs::OpenOptionsExt as _;
+    let bytes = fs::read(path)?;
+    fs::rename(path, retained)?;
+    let mut file = fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .mode(0o600)
+        .open(path)?;
+    file.write_all(&bytes)?;
+    file.sync_all()?;
+    assert_eq!(fs::read(path)?, fs::read(retained)?);
+    Ok(())
+}
+
+#[test]
+fn durable_checkpoint_restart_refuses_missing_or_stale_independent_cursor() -> Result<()> {
+    let mut f = Fixture::create()?;
+    f.adapter.reply_mode = ReplyMode::WrongStdout;
+    assert!(f.run(NO_FAULT).is_err());
+    let old = fs::read(&f.cursor.path)?;
+    f.run(NO_FAULT)?;
+    assert_eq!(f.phase()?, Phase::Stopped);
+    let actual = fs::read(&f.cursor.path)?;
+    assert_ne!(actual, old);
+    fs::write(&f.cursor.path, &old)?;
+    assert!(f.run(NO_FAULT).is_err());
+    assert_eq!(f.adapter.calls, 1);
+    fs::rename(&f.cursor.path, f.scratch.join("old-cursor-retained"))?;
+    assert!(f.run(NO_FAULT).is_err());
+    assert_eq!(f.adapter.calls, 1);
+    Ok(())
+}
+
+#[test]
+fn durable_checkpoint_restart_refuses_byte_identical_row_displaced_or_seal_replacement()
+-> Result<()> {
+    for case in ["current", "displaced", "seal"] {
+        let mut f = Fixture::create()?;
+        f.run(NO_FAULT)?;
+        let state = f.scope.read()?;
+        let run = &state.machines[&f.key.name];
+        let op = run
+            .checked_stop
+            .as_ref()
+            .context("missing fixture stop disposition")?
+            .operation();
+        // Replace older checkpoint (not just the newest) for the chain case.
+        let path = match case {
+            "current" => f.scope.ctx.state.dir.join("project.json"),
+            "displaced" => f
+                .scope
+                .ctx
+                .state
+                .dir
+                .join(format!("project.checked-stop-{op}-stopping.json")),
+            "seal" => f
+                .scope
+                .ctx
+                .state
+                .dir
+                .join(format!("project.checked-stop-{op}-stopping.seal.json")),
+            _ => bail!("unknown fixture case"),
+        };
+        replace_same_bytes(&path, &f.scratch.join("original-object-retained"))?;
+        assert!(f.run(NO_FAULT).is_err(), "{case}");
+        assert_eq!(f.adapter.calls, 1);
+        assert_eq!(f.phase()?, Phase::Stopped);
+    }
+    Ok(())
+}
+
+#[test]
+fn durable_checkpoint_cursor_persistence_failure_never_dispatches() -> Result<()> {
+    let mut f = Fixture::create()?;
+    f.cursor.fail_persist = true;
+    assert!(f.run(NO_FAULT).is_err());
+    assert_eq!(f.phase()?, Phase::Stopping);
+    assert_eq!(f.adapter.calls, 0);
+    assert!(!f.cursor.path.exists());
+    f.cursor.fail_persist = false;
+    assert!(f.run(NO_FAULT).is_err());
+    assert_eq!(f.adapter.calls, 0);
+    assert_eq!(f.records()?.len(), 1);
+    Ok(())
+}
+
+struct Multi {
+    guests: BTreeMap<String, Adapter>,
+    events: Vec<String>,
+}
+
+impl InjectedStop for Multi {
+    fn active(&mut self, cfg: &crate::config::Config, key: &Key) -> Result<Active> {
+        self.events.push(format!("active:{}", key.name));
+        self.guests
+            .get_mut(&key.name)
+            .context("missing synthetic guest")?
+            .active(cfg, key)
+    }
+
+    fn stop(&mut self, cfg: &crate::config::Config, key: &Key, pin: &str) -> Result<Reply> {
+        self.events.push(format!("stop:{}", key.name));
+        self.guests
+            .get_mut(&key.name)
+            .context("missing synthetic guest")?
+            .stop(cfg, key, pin)
+    }
+
+    fn stopped(&mut self, cfg: &crate::config::Config, key: &Key, pin: &str) -> Result<Reply> {
+        self.events.push(format!("stopped:{}", key.name));
+        self.guests
+            .get_mut(&key.name)
+            .context("missing synthetic guest")?
+            .stopped(cfg, key, pin)
+    }
+}
+
+fn second_guest(scope: &ProjectScope, key: &Key, second: &str) -> Result<(Key, Adapter)> {
+    let (second_key, guest) = {
+        let _guard = scope.lock()?;
+        let mut state = scope.read()?;
+        let mut run: MachineRun =
+            serde_json::from_value(serde_json::to_value(&state.machines[&key.name])?)?;
+        run.attempt_id = "e".repeat(32);
+        run.disk_id = Some(run.attempt_id.clone());
+        let second_key = linux_run_key(scope, second, &run)?;
+        state.machines.insert(second.into(), run);
+        scope.save(&state)?;
+        let guest = SyntheticGuest::create(&scope.ctx.cfg, &second_key)?;
+        (second_key, guest)
+    };
+    let second_adapter = Adapter {
+        guest,
+        pin: "d".repeat(64),
+        calls: 0,
+        reply_mode: ReplyMode::Complete,
+        stopped: false,
+        replace_row_on_active: false,
+    };
+    Ok((second_key, second_adapter))
+}
+
+fn assert_before(events: &[String], before: &str, dispatch: &str) -> Result<()> {
+    let stop = events
+        .iter()
+        .position(|event| event == dispatch)
+        .context("dispatch absent")?;
+    assert!(events[..stop].iter().any(|event| event == before));
+    Ok(())
+}
+
+#[test]
+fn durable_checkpoint_mixed_replay_and_fresh_sibling_admitted_before_dispatch() -> Result<()> {
+    let Fixture {
+        scratch: _scratch,
+        scope,
+        key,
+        mut adapter,
+        mut cursor,
+    } = Fixture::create()?;
+    let second = "worker-z";
+    let (second_key, second_adapter) = second_guest(&scope, &key, second)?;
+    adapter.reply_mode = ReplyMode::WrongStdout;
+    let mut multi = Multi {
+        guests: BTreeMap::from([
+            (key.name.clone(), adapter),
+            (second_key.name.clone(), second_adapter),
+        ]),
+        events: Vec::new(),
+    };
+    assert!(durable_stop(&scope, false, &mut multi, &mut cursor, NO_FAULT).is_err());
+    assert_eq!(multi.guests[&key.name].calls, 1);
+    assert_eq!(multi.guests[second].calls, 0);
+    assert_before(&multi.events, "active:worker-z", "stop:worker")?;
+    multi.events.clear();
+
+    durable_stop(&scope, false, &mut multi, &mut cursor, NO_FAULT)?;
+    assert_before(&multi.events, "stopped:worker", "stop:worker-z")?;
+    assert_before(&multi.events, "active:worker-z", "stop:worker-z")?;
+    assert!(!multi.events.iter().any(|e| e == "stop:worker"));
+    assert_eq!(multi.guests[&key.name].calls, 1);
+    assert_eq!(multi.guests[second].calls, 1);
+    assert!(
+        scope
+            .read()?
+            .machines
+            .values()
+            .all(|run| run.phase == Phase::Stopped)
+    );
+    // Reopen verifies the complete four-transition checkpoint chain.
+    durable_stop(&scope, false, &mut multi, &mut cursor, NO_FAULT)?;
+    assert_eq!(multi.guests[&key.name].calls, 1);
+    assert_eq!(multi.guests[second].calls, 1);
     Ok(())
 }

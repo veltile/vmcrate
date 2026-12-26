@@ -6,7 +6,7 @@ use super::super::app_metadata_linux::launch_evidence::{
     active as verify_active_launch,
     durable_admission::{self, AdmissionSeal, Expected, Fresh, Prior},
     hex,
-    project_stop_row::{Fault, Row, Stage},
+    project_stop_row::{Fault, Receipt, Row, Stage},
 };
 use super::{
     Key, check_admitted_terminal, check_stopped_status, commit_digest, launch_spec, metadata,
@@ -270,6 +270,7 @@ pub(crate) enum RowFault {
     None,
     AfterCreate,
     AfterFileSync,
+    AfterSealSync,
     AfterExchange,
 }
 
@@ -280,37 +281,91 @@ pub(crate) enum RowPhase {
     Stopped,
 }
 
+/// Opaque serializable cursor supplied by independent durable custody.
+/// It must never be minted from the current project pathname on restart.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(transparent)]
 #[allow(clippy::redundant_pub_crate)]
-pub(crate) struct ProjectRow<'a>(Row<'a>);
+pub(crate) struct CursorReceipt(Receipt);
+
+/// Test-only injected authority boundary. The native app/broker route is
+/// not authenticated by this trait; fixtures persist to separate files.
+/// Future production caller needs qualified durable independent custody.
+#[allow(clippy::redundant_pub_crate)]
+pub(crate) trait CursorStore {
+    fn load(&self) -> Result<Option<CursorReceipt>>;
+    fn persist(&mut self, previous: Option<&CursorReceipt>, next: &CursorReceipt) -> Result<()>;
+}
+
+#[allow(clippy::redundant_pub_crate)]
+pub(crate) struct RowWrite<'a> {
+    pub(crate) operation: &'a str,
+    pub(crate) phase: RowPhase,
+    pub(crate) raw: &'a [u8],
+    pub(crate) fault: RowFault,
+}
+
+#[allow(clippy::redundant_pub_crate)]
+pub(crate) struct ProjectRow<'a> {
+    row: Row<'a>,
+    cursor: Option<CursorReceipt>,
+}
 
 impl<'a> ProjectRow<'a> {
-    pub(crate) fn open(cfg: &'a Config) -> Result<Self> {
-        Ok(Self(Row::open(cfg)?))
+    pub(crate) fn open(cfg: &'a Config, external: &dyn CursorStore) -> Result<Self> {
+        let cursor = external.load()?;
+        let row = Row::open(cfg, cursor.as_ref().map(|receipt| &receipt.0))?;
+        let held = Self { row, cursor };
+        held.revalidate(external)?;
+        Ok(held)
     }
+
     pub(crate) fn bytes(&self) -> &[u8] {
-        self.0.bytes()
+        self.row.bytes()
     }
-    pub(crate) fn revalidate(&self) -> Result<()> {
-        self.0.revalidate()
+
+    pub(crate) const fn has_cursor(&self) -> bool {
+        self.cursor.is_some()
     }
+
+    pub(crate) fn revalidate(&self, external: &dyn CursorStore) -> Result<()> {
+        if external.load()? != self.cursor {
+            bail!("independent project checkpoint cursor changed");
+        }
+        self.row.revalidate()?;
+        if external.load()? != self.cursor {
+            bail!("independent project checkpoint cursor changed during verification");
+        }
+        Ok(())
+    }
+
     pub(crate) fn commit(
         &mut self,
-        operation: &str,
-        phase: RowPhase,
-        raw: &[u8],
-        fault: RowFault,
+        write: RowWrite<'_>,
+        external: &mut dyn CursorStore,
     ) -> Result<()> {
-        let stage = match phase {
+        self.revalidate(external)?;
+        let stage = match write.phase {
             RowPhase::Stopping => Stage::Stopping,
             RowPhase::Stopped => Stage::Stopped,
         };
-        let fault = match fault {
+        let fault = match write.fault {
             RowFault::None => Fault::None,
             RowFault::AfterCreate => Fault::AfterCreate,
             RowFault::AfterFileSync => Fault::AfterFileSync,
+            RowFault::AfterSealSync => Fault::AfterSealSync,
             RowFault::AfterExchange => Fault::AfterExchange,
         };
-        self.0.exchange(operation, stage, raw, fault)
+        let cursor = CursorReceipt(
+            self.row
+                .exchange(write.operation, stage, write.raw, fault)?,
+        );
+        external.persist(self.cursor.as_ref(), &cursor)?;
+        if external.load()?.as_ref() != Some(&cursor) {
+            bail!("independent cursor persistence could not be qualified");
+        }
+        self.cursor = Some(cursor);
+        self.revalidate(external)
     }
 }
 

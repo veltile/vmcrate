@@ -71,7 +71,7 @@ struct Intent {
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
-struct Identity {
+pub(super) struct Identity {
     device: u64,
     inode: u64,
     mount: u64,
@@ -105,7 +105,7 @@ impl AdmissionSeal {
     }
 }
 
-fn read_identity(file: &File) -> Result<Identity> {
+pub(super) fn read_identity(file: &File) -> Result<Identity> {
     const FLAGS: u32 = libc::STATX_BASIC_STATS | libc::STATX_BTIME | libc::STATX_MNT_ID;
     let mut stat = MaybeUninit::<libc::statx>::uninit();
     // SAFETY: live held fd, empty static name, writable statx output.

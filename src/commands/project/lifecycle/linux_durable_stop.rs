@@ -4,7 +4,8 @@ use super::*;
 use crate::backends::micro::{
     LinuxLaunchKey as Key,
     checked_stop::durable::{
-        self, AdmittedActive, InjectedStop, ProjectRow, RowFault, RowPhase, StoredStop,
+        self, AdmittedActive, CursorStore, InjectedStop, ProjectRow, RowFault, RowPhase, RowWrite,
+        StoredStop,
     },
 };
 
@@ -79,10 +80,18 @@ fn persist(
     row: &mut ProjectRow<'_>,
     current: &ProjectState,
     op: &str,
-    phase: RowPhase,
-    fault: RowFault,
+    stage: (RowPhase, RowFault),
+    external: &mut dyn CursorStore,
 ) -> Result<()> {
-    row.commit(op, phase, &serde_json::to_vec_pretty(current)?, fault)
+    row.commit(
+        RowWrite {
+            operation: op,
+            phase: stage.0,
+            raw: &serde_json::to_vec_pretty(current)?,
+            fault: stage.1,
+        },
+        external,
+    )
 }
 
 fn require_row(
@@ -90,8 +99,9 @@ fn require_row(
     row: &ProjectRow<'_>,
     key: &Key,
     stored: &StoredStop,
+    external: &dyn CursorStore,
 ) -> Result<()> {
-    row.revalidate()?;
+    row.revalidate(external)?;
     let current = scope.decode_state(Ok(row.bytes().to_vec()))?;
     let run = current
         .machines
@@ -108,12 +118,17 @@ fn require_row(
 }
 
 fn confirm_stopped(
-    row: &mut ProjectRow<'_>,
-    state: &mut ProjectState,
+    context: StateContext<'_, '_>,
     key: &Key,
     terminal: String,
     fault: RowFault,
 ) -> Result<()> {
+    let StateContext {
+        row,
+        state,
+        external,
+        ..
+    } = context;
     let run = machine_mut(state, &key.name)?;
     let stored = run
         .checked_stop
@@ -132,13 +147,14 @@ fn confirm_stopped(
     let op = stored.operation().to_owned();
     run.phase = Phase::Stopped;
     run.disk_id = Some(key.disk.clone());
-    persist(row, state, &op, RowPhase::Stopped, fault)
+    persist(row, state, &op, (RowPhase::Stopped, fault), external)
 }
 
 struct StateContext<'a, 'cfg> {
     scope: &'a ProjectScope,
     row: &'a mut ProjectRow<'cfg>,
     state: &'a mut ProjectState,
+    external: &'a mut dyn CursorStore,
 }
 
 fn execute_fresh(
@@ -148,7 +164,12 @@ fn execute_fresh(
     adapter: &mut impl InjectedStop,
     faults: Faults,
 ) -> Result<()> {
-    let StateContext { scope, row, state } = context;
+    let StateContext {
+        scope,
+        row,
+        state,
+        external,
+    } = context;
     let prepared = durable::prepare(&scope.ctx.cfg, &target.key, proof, adapter)?;
     let stored = prepared.stored().clone();
     let run = machine_mut(state, &target.key.name)?;
@@ -162,35 +183,54 @@ fn execute_fresh(
         row,
         state,
         stored.operation(),
-        RowPhase::Stopping,
-        faults.stopping,
+        (RowPhase::Stopping, faults.stopping),
+        external,
     )?;
-    require_row(scope, row, &target.key, &stored)?;
+    require_row(scope, row, &target.key, &stored, external)?;
     let terminal = prepared.dispatch_once(&scope.ctx.cfg, &stored, adapter, || {
-        require_row(scope, row, &target.key, &stored)
+        require_row(scope, row, &target.key, &stored, external)
     })?;
-    require_row(scope, row, &target.key, &stored)?;
-    confirm_stopped(row, state, &target.key, terminal, faults.stopped)
+    require_row(scope, row, &target.key, &stored, external)?;
+    confirm_stopped(
+        StateContext {
+            scope,
+            row,
+            state,
+            external,
+        },
+        &target.key,
+        terminal,
+        faults.stopped,
+    )
 }
 
 fn durable_stop(
     scope: &ProjectScope,
     force: bool,
     adapter: &mut impl InjectedStop,
+    external: &mut dyn CursorStore,
     faults: Faults,
 ) -> Result<()> {
     if force {
         bail!("durable Linux --force Stop refused before phase write");
     }
     let _locked = scope.lock()?;
-    let mut row = ProjectRow::open(&scope.ctx.cfg)?;
+    let mut row = ProjectRow::open(&scope.ctx.cfg, external)?;
     let mut state = scope.decode_state(Ok(row.bytes().to_vec()))?;
+    if !row.has_cursor()
+        && state
+            .machines
+            .values()
+            .any(|run| run.checked_stop.is_some())
+    {
+        bail!("durable Stop state without independently persisted project checkpoint cursor; HOLD");
+    }
     let targets = admit(scope, &state, adapter)?;
     for target in &targets {
         recheck(scope, target, adapter)?;
     }
     for target in targets {
-        row.revalidate()?;
+        row.revalidate(external)?;
         recheck(scope, &target, adapter)?;
         match &target.admission {
             Admission::Fresh(proof) => execute_fresh(
@@ -198,6 +238,7 @@ fn durable_stop(
                     scope,
                     row: &mut row,
                     state: &mut state,
+                    external,
                 },
                 &target,
                 proof,
@@ -206,11 +247,15 @@ fn durable_stop(
             )?,
             Admission::Replay { stored, terminal } => {
                 if state.machines[&target.key.name].phase == Phase::Stopping {
-                    require_row(scope, &row, &target.key, stored)?;
+                    require_row(scope, &row, &target.key, stored, external)?;
                 }
                 confirm_stopped(
-                    &mut row,
-                    &mut state,
+                    StateContext {
+                        scope,
+                        row: &mut row,
+                        state: &mut state,
+                        external,
+                    },
                     &target.key,
                     terminal.clone(),
                     faults.stopped,
