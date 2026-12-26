@@ -18,7 +18,7 @@ const INTENT_SUFFIX: &str = ".firecracker-intent.json";
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct Generation {
+struct GenerationClaim {
     schema: String,
     name: String,
     generation: String,
@@ -137,13 +137,13 @@ fn scan_locks(locks: &File) -> Result<Inventory> {
     lock_names(locks, LOCK_LIMIT).map_err(Into::into)
 }
 
-fn read_generations(locks: &File, entries: &Inventory, name: &str) -> Result<Vec<Generation>> {
+fn read_generations(locks: &File, entries: &Inventory, name: &str) -> Result<Vec<GenerationClaim>> {
     let mut generations = Vec::new();
     for leaf in entries {
         let leaf = std::str::from_utf8(leaf)?;
         if let Some(id) = exact_suffix(leaf, name, GENERATION_SUFFIX)? {
             let record = Record::open(locks, &CString::new(leaf)?, LIMIT)?;
-            let g: Generation = decode(&record.raw)?;
+            let g: GenerationClaim = decode(&record.raw)?;
             if generations.len() >= 64
                 || g.schema != "veltile.dev/firecracker-generation/v1"
                 || g.name != name
@@ -160,7 +160,7 @@ fn read_generations(locks: &File, entries: &Inventory, name: &str) -> Result<Vec
     Ok(generations)
 }
 
-fn verify_generations(locks: &File, generations: &[Generation], key: &Key) -> Result<()> {
+fn verify_generations(locks: &File, generations: &[GenerationClaim], key: &Key) -> Result<()> {
     let last = generations.last().context("generation claim missing")?;
     if last.generation != key.generation || last.owner != key.owner || last.disk != key.disk {
         bail!("retirement is historical or foreign to latest generation");
@@ -178,7 +178,11 @@ fn verify_generations(locks: &File, generations: &[Generation], key: &Key) -> Re
     Ok(())
 }
 
-fn verify_generation_link(locks: &File, earlier: &Generation, next: &Generation) -> Result<()> {
+fn verify_generation_link(
+    locks: &File,
+    earlier: &GenerationClaim,
+    next: &GenerationClaim,
+) -> Result<()> {
     let prior = next
         .previous
         .as_ref()
@@ -206,7 +210,7 @@ fn verify_generation_link(locks: &File, earlier: &Generation, next: &Generation)
 fn verify_current_intents(
     locks: &File,
     entries: &Inventory,
-    generations: &[Generation],
+    generations: &[GenerationClaim],
     key: &Key,
     release: &Release,
 ) -> Result<()> {

@@ -1,6 +1,6 @@
 //! Bounded generation cleanup plan. Records are observations; an execution
 //! scope still needs the exact held launch/terminal authority.
-use super::filesystem::{Identity, Properties, invalid, leaf};
+use super::filesystem::{Properties, invalid, leaf};
 use super::ledger::{ExpectedCheckpoint, Phase};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};

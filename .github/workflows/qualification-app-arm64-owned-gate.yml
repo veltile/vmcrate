@@ -2,7 +2,7 @@ name: Application Linux ARM64 owned retirement evidence qualification
 
 on:
   push:
-    branches: [ci/qualification-app-arm64-owned-retirement-evidence-r1]
+    branches: [ci/qualification-app-arm64-owned-retirement-evidence-r2]
 
 permissions:
   contents: read
@@ -12,14 +12,14 @@ jobs:
     if: >-
       github.repository == 'veltile/vmcrate' &&
       github.event_name == 'push' &&
-      github.ref == 'refs/heads/ci/qualification-app-arm64-owned-retirement-evidence-r1' &&
+      github.ref == 'refs/heads/ci/qualification-app-arm64-owned-retirement-evidence-r2' &&
       github.event.created == true &&
       github.run_attempt == 1
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 40
     env:
-      BASE_SHA: b9cd8fa6d28a618440161e7e63c16b7e015b52ff
-      PRODUCT_TREE: 8ea1f405f1c407d5edc7ecca6fbd93f9fb59a597
+      BASE_SHA: 4577820487791e41fec251accdbcc8640ab8d873
+      PRODUCT_TREE: 846f4d104db6c0d39e9e0ba8a71eaa21c63185f9
       TOOLCHAIN: 1.100.1-aarch64-unknown-linux-gnu
       RUST_COMMIT: 20ddd01716a87c0fcf06ae4752d85a4abc15bcdf
       LC_ALL: C
@@ -34,7 +34,7 @@ jobs:
         shell: bash
         run: |
           test "$GITHUB_REPOSITORY:$GITHUB_EVENT_NAME:$GITHUB_REF:$GITHUB_RUN_ATTEMPT" = \
-            "veltile/vmcrate:push:refs/heads/ci/qualification-app-arm64-owned-retirement-evidence-r1:1"
+            "veltile/vmcrate:push:refs/heads/ci/qualification-app-arm64-owned-retirement-evidence-r2:1"
           test "$(uname -s):$(uname -m)" = Linux:aarch64
           test "$(id -u)" -ne 0
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
@@ -66,6 +66,7 @@ jobs:
           cp tests/inventory.txt "$logs/inventory-spec.txt"
           printf 'prior native readiness R2a run 51984321012 commit b9cd8fa6d28a618440161e7e63c16b7e015b52ff product b80ce7f37f6e7c1f423338165fee6dab9aa36e60; 320 passed (250 library +70 other), eight additive retirement read-only evidence tests; expected 328\n' > "$logs/inventory-transition.txt"
           printf 'Readiness R1 was red; R2a exact native full test, strict lint, inventory, SBOM and pinned spelling all succeeded. Sorted exact prior passing-test-line SHA256 36220216bd67375b990b342b29ae851ed7a5874ceed794cb5f903f9ffe5152be; all prior names and inventory floors retained. Test-only module registration; no provider operations or state mutations activated. Growth remains fenced and Stop/retirement remain on HOLD.\n' >> "$logs/inventory-transition.txt"
+          printf 'Retirement R1 run 51985456732 commit 4577820487791e41fec251accdbcc8640ab8d873 product 8ea1f405f1c407d5edc7ecca6fbd93f9fb59a597 passed all 328 tests, exact 19 targets, inventory, doc tests, SBOM and spelling; strict lint alone failed with eleven diagnostics. R2 fixes observed style errors without changing test names, evidence schemas or enabling provider calls. Exact R1 passing-test-line SHA256 f36c1c9469ba0a1c326482b8d476e1e7d0661306f02b3769854ecc304125f31f.\n' >> "$logs/inventory-transition.txt"
           {
             uname -srm
             id -u
@@ -178,6 +179,7 @@ jobs:
             grep -E "^test .* \.\.\. ok$" "$1" | LC_ALL=C sort > "$2/all-passing-test-names.txt"
             test "$(wc -l < "$2/all-passing-test-names.txt")" -eq 328
             test "$(LC_ALL=C sort -u "$2/all-passing-test-names.txt" | wc -l)" -eq 328
+            printf "%s  %s\n" "f36c1c9469ba0a1c326482b8d476e1e7d0661306f02b3769854ecc304125f31f" "$2/all-passing-test-names.txt" | sha256sum -c -
             grep -Fvx -f "$2/retirement-test-names.txt" "$2/all-passing-test-names.txt" > "$2/readiness-passing-test-names.txt"
             test "$(wc -l < "$2/readiness-passing-test-names.txt")" -eq 320
             printf "%s  %s\n" "36220216bd67375b990b342b29ae851ed7a5874ceed794cb5f903f9ffe5152be" "$2/readiness-passing-test-names.txt" | sha256sum -c -
@@ -233,7 +235,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
-          name: application-quality-linux-arm64-owned-retirement-evidence-r1
+          name: application-quality-linux-arm64-owned-retirement-evidence-r2
           path: ${{ runner.temp }}/application-quality
           if-no-files-found: warn
           retention-days: 7

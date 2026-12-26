@@ -28,6 +28,7 @@ const SCOPE_LIMIT: u64 = 64 * 1024;
 const SCHEMA: &str = "veltile.dev/firecracker-purge-completion/v2";
 const ARCHIVE: &CStr = c"micro-meta-retired";
 
+#[derive(Clone, Copy)]
 pub(in crate::backends::micro) struct Reply<'a> {
     pub(in crate::backends::micro) code: i32,
     pub(in crate::backends::micro) stdout: &'a [u8],
@@ -201,9 +202,10 @@ impl Completion {
     }
 
     fn matches(&self, key: &Key) -> bool {
+        let exact_attempt = self.attempt_id == key.attempt;
         self.name == key.name
             && self.generation == key.generation
-            && self.attempt_id == key.attempt
+            && exact_attempt
             && self.owner_run_id == key.owner
             && self.disk_id == key.disk
     }
@@ -243,6 +245,7 @@ fn check_binding(binding: &Binding, tx: &Transaction, history: &History) -> Resu
     let c = &tx.result;
     let mut parents = vec![Some("firecracker".to_owned()); history.attempts.len()];
     parents.extend([None, None]);
+    let exact_proof = binding.proof == history.seals;
     if binding.name != c.name
         || binding.generation != c.generation
         || binding.attempt_id != c.attempt_id
@@ -250,7 +253,7 @@ fn check_binding(binding: &Binding, tx: &Transaction, history: &History) -> Resu
         || binding.disk_id != c.disk_id
         || binding.terminal_sha256 != c.terminal_sha256
         || binding.plan_sha256 != c.plan_sha256
-        || binding.proof != history.seals
+        || !exact_proof
         || binding.parents != parents
         || binding.directory != properties(&tx.pending)?.identity
     {
@@ -311,7 +314,7 @@ impl Transaction {
     }
 
     fn validate(&self, root: &File, key: &Key) -> Result<()> {
-        let current = Transaction::open(root, key)?;
+        let current = Self::open(root, key)?;
         for (held, named) in [
             (&self.engine, &current.engine),
             (&self.locks, &current.locks),
@@ -599,7 +602,7 @@ impl<'a> AppRetirement<'a> {
     }
 
     /// Recheck held app-side custody only. A future caller must also obtain
-    /// fresh full engine evidence via plan_app_retirement under the exact
+    /// fresh full engine evidence via `plan_app_retirement` under the exact
     /// project operation lock immediately before any move;
     /// this app-only check cannot certify unchanged engine history.
     pub(in crate::backends::micro) fn revalidate(&self) -> Result<()> {

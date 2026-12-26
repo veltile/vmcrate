@@ -121,7 +121,7 @@ impl Fixture {
     }
 
     fn launch(&self, backing: Identity, jail: Identity) -> Result<()> {
-        self.launch_attempt(backing, jail, 0, Value::Null)
+        self.launch_attempt(backing, jail, 0, &Value::Null)
     }
 
     fn launch_attempt(
@@ -129,7 +129,7 @@ impl Fixture {
         backing: Identity,
         jail: Identity,
         ordinal: u32,
-        previous: Value,
+        previous: &Value,
     ) -> Result<()> {
         let k = &self.key;
         let binding = json!({"name":k.name,"generation":k.generation,"attempt":k.attempt,"owner":k.owner,
@@ -764,7 +764,7 @@ fn long_managed_name_and_long_sibling_lock_are_not_cleanup_components() -> Resul
     .revalidate()?;
     let long_component = CString::new(sibling)?;
     assert!(filesystem::leaf(&long_component).is_err());
-    assert!(filesystem::names(&File::open(&f.locks)?, 20_000).is_err());
+    assert!(names(&File::open(&f.locks)?, 20_000).is_err());
     Ok(())
 }
 
@@ -790,7 +790,7 @@ fn resumed_fixture(f: &mut Fixture, predecessor: &str) -> Result<(Identity, Iden
     f.key.attempt = "4".repeat(32);
     fs::write(f.store.join("instance.conf"), f.marker_text())?;
     jail.inode += 10;
-    f.launch_attempt(backing, jail, 1, previous)?;
+    f.launch_attempt(backing, jail, 1, &previous)?;
     Ok((backing, engine))
 }
 
