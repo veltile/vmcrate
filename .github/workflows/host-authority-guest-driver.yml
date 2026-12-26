@@ -1,0 +1,196 @@
+name: Build isolated host authority guest driver
+
+on:
+  push:
+    branches: ['ci/host-authority-p1-driver']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  qualification:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      CARGO_BUILD_JOBS: '2'
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+
+      - name: Verify ordinary unenrolled Linux scope
+        id: preflight
+        shell: bash
+        run: |
+          set -euo pipefail
+          logs="$RUNNER_TEMP/host-authority-driver-logs"
+          install -d -m 0700 "$logs"
+          {
+            test "$GITHUB_REF" = refs/heads/ci/host-authority-p1-driver
+            test "$GITHUB_EVENT_NAME" = push
+            git rev-parse HEAD HEAD^{tree}
+            test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+            test -z "$(git status --porcelain --untracked-files=all)"
+            # Verify the reviewed product tree independently of the three test-only workflows
+            # and exact driver-only source files using a private temporary index, not the checkout.
+            review_index="$logs/review.index"
+            test ! -e "$review_index"
+            GIT_INDEX_FILE="$review_index" git read-tree HEAD
+            GIT_INDEX_FILE="$review_index" git update-index --force-remove -- .github/workflows/host-authority-containment.yml .github/workflows/host-authority-fixture-inputs.yml .github/workflows/host-authority-guest-driver.yml .github/fixtures/host-authority-p1-driver/bootstrap.rs .github/fixtures/host-authority-p1-driver/cases.rs
+            reviewed_tree="$(GIT_INDEX_FILE="$review_index" git write-tree)"
+            rm "$review_index"
+            printf 'Reviewed product tree: %s\n' "$reviewed_tree"
+            test "$reviewed_tree" = a80ffd8b15ca2369b49a17a20efa83ee23a48646
+            uname -s -m
+            test "$(id -u)" -ne 0
+            check_parent() {
+              local path="$1" mode
+              test -d "$path"
+              test ! -L "$path"
+              test "$(stat -c %u "$path")" = 0
+              mode="$(stat -c %a "$path")"
+              (( (8#$mode & 07022) == 0 ))
+              test -r "$path"
+              test -x "$path"
+              test ! -w "$path"
+              stat -c '%n uid=%u mode=%a' "$path"
+            }
+            for path in / /etc /var /var/lib /run; do
+              check_parent "$path"
+            done
+            if [[ -e /etc/veltile-compute || -L /etc/veltile-compute ]]; then
+              check_parent /etc/veltile-compute
+            fi
+            for path in /etc/veltile-compute/host-v1.json "/etc/veltile-compute/$(id -u).json" /var/lib/veltile /run/veltile; do
+              if [[ -e "$path" || -L "$path" ]]; then
+                echo "Host authority namespace already present; refusing CI fixture"
+                exit 2
+              fi
+            done
+            test_tmp=""
+            for candidate in /tmp /var/tmp; do
+              if [[ "$(findmnt -n -T "$candidate" -o FSTYPE)" == ext4 ]]; then
+                test_tmp="$(mktemp -d "$candidate/ha-ci.XXXXXX")"
+                break
+              fi
+            done
+            test -n "$test_tmp"
+            test "$(stat -c %a "$test_tmp")" = 700
+            test "$(stat -c %u "$test_tmp")" = "$(id -u)"
+            printf 'TMPDIR=%s\n' "$test_tmp" >> "$GITHUB_ENV"
+            echo "Ordinary nonroot ext4 fixture scope verified"
+          } 2>&1 | tee "$logs/preflight.log"
+
+      - name: Fetch locked dependencies and pinned toolchain
+        id: toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          logs="$RUNNER_TEMP/host-authority-driver-logs"
+          {
+            test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+            test -z "$(git status --porcelain --untracked-files=all)"
+            rustup toolchain install 1.100.1 --profile minimal --component clippy --component rustfmt
+            rustc +1.100.1 -vV
+            cargo +1.100.1 --version
+            rustup target add --toolchain 1.100.1 aarch64-unknown-linux-musl
+            cargo +1.100.1 fetch --manifest-path tools/host-authority-proof/Cargo.toml --locked
+          } 2>&1 | tee "$logs/toolchain.log"
+
+      - name: Compile test-only guest driver (no execution)
+        shell: bash
+        run: |
+          set -euo pipefail
+          logs="$RUNNER_TEMP/host-authority-driver-logs"
+          out="$RUNNER_TEMP/host-authority-driver-inputs"
+          test ! -e "$out"
+          test ! -L "$out"
+          mkdir -m 0700 "$out"
+          source_commit="$(git rev-parse HEAD)"
+          source_tree="$(git rev-parse HEAD^{tree})"
+          test "$source_commit" = "$GITHUB_SHA"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          sysroot="$(rustc +1.100.1 --print sysroot)"
+          linker="$sysroot/lib/rustlib/x86_64-unknown-linux-gnu/bin/rust-lld"
+          test -x "$linker"
+          export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER="$linker"
+          export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUSTFLAGS='-C linker-flavor=ld.lld'
+          src=.github/fixtures/host-authority-p1-driver
+          {
+            printf '%s  %s\n' '774a8beaac92a001e855508dc52be5c1c5c415838baa50723c05f6ab43c05813' "$src/bootstrap.rs" 'baf8f2242eea998c41f37d9d1c37badae9fba0be75ff31410aa6510d8b306043' "$src/cases.rs" | sha256sum -c -
+            rustfmt +1.100.1 --check --edition 2024 "$src/bootstrap.rs" "$src/cases.rs"
+            cargo +1.100.1 build --manifest-path tools/host-authority-proof/Cargo.toml --locked --offline --lib --target aarch64-unknown-linux-musl
+            target=tools/host-authority-proof/target/aarch64-unknown-linux-musl/debug
+            test -f "$target/libveltile_host_authority_proof.rlib"
+            deps="$target/deps"
+            externs=(--extern "veltile_host_authority_proof=$target/libveltile_host_authority_proof.rlib")
+            shopt -s nullglob
+            for dep in anyhow libc serde_json sha2; do
+              files=("$deps/lib$dep-"*.rlib)
+              test "${#files[@]}" = 1
+              test -f "${files[0]}"
+              externs+=(--extern "$dep=${files[0]}")
+            done
+            rustc +1.100.1 --edition 2024 --crate-name p1_guest_fixture_driver --target aarch64-unknown-linux-musl -C "linker=$linker" -C linker-flavor=ld.lld -D warnings -L "dependency=$deps" "${externs[@]}" "$src/bootstrap.rs" -o "$out/p1_guest_fixture_driver"
+            test "$(git rev-parse HEAD)" = "$source_commit"
+            test "$(git rev-parse HEAD^{tree})" = "$source_tree"
+            test -z "$(git status --porcelain --untracked-files=all)"
+            readelf -hW "$out/p1_guest_fixture_driver" | tee "$out/driver.elf-header.txt"
+            grep -E 'Machine:.*AArch64' "$out/driver.elf-header.txt"
+            readelf -lW "$out/p1_guest_fixture_driver" | tee "$out/driver.elf-program.txt"
+            readelf -dW "$out/p1_guest_fixture_driver" | tee "$out/driver.elf-dynamic.txt"
+            if grep INTERP "$out/driver.elf-program.txt"; then exit 3; fi
+            if grep NEEDED "$out/driver.elf-dynamic.txt"; then exit 3; fi
+            grep -F 'There is no dynamic section in this file.' "$out/driver.elf-dynamic.txt"
+            {
+              echo 'scope=isolated-test-driver-no-execution'
+              echo 'target=aarch64-unknown-linux-musl'
+              echo 'reviewed_product_tree=a80ffd8b15ca2369b49a17a20efa83ee23a48646'
+              printf 'source_commit=%s\n' "$source_commit"
+              printf 'source_tree=%s\n' "$source_tree"
+              printf 'run_id=%s\n' "$GITHUB_RUN_ID"
+              printf 'run_attempt=%s\n' "$GITHUB_RUN_ATTEMPT"
+              rustc +1.100.1 -vV
+              cargo +1.100.1 --version
+              sha256sum tools/host-authority-proof/Cargo.lock "$src/bootstrap.rs" "$src/cases.rs"
+            } > "$out/BUILD-RECEIPT.txt"
+            (
+              cd "$out"
+              expected=(BUILD-RECEIPT.txt p1_guest_fixture_driver driver.elf-header.txt driver.elf-program.txt driver.elf-dynamic.txt)
+              for name in "${expected[@]}"; do
+                test -f "$name"
+                test ! -L "$name"
+                test "$(stat -c %h "$name")" = 1
+              done
+              sha256sum "${expected[@]}" > SHA256SUMS
+              expected+=(SHA256SUMS)
+              test -f SHA256SUMS
+              test ! -L SHA256SUMS
+              test "$(stat -c %h SHA256SUMS)" = 1
+              test "$(find . -mindepth 1 -maxdepth 1 -printf '%f\n' | LC_ALL=C sort)" = "$(printf '%s\n' "${expected[@]}" | LC_ALL=C sort)"
+              sha256sum -c SHA256SUMS
+            )
+          } 2>&1 | tee "$logs/build.log"
+
+      - name: Upload isolated guest driver input
+        if: success()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: host-authority-p1-guest-driver
+          path: ${{ runner.temp }}/host-authority-driver-inputs/*
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Upload build logs
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: host-authority-driver-build-logs
+          path: ${{ runner.temp }}/host-authority-driver-logs/*.log
+          if-no-files-found: error
+          retention-days: 7
