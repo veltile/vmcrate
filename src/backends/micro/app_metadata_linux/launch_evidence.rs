@@ -768,6 +768,9 @@ fn own_history_leaf(machine: &str, leaf: &str) -> bool {
 }
 
 #[cfg(test)]
+mod retirement;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::testutil::TempDir;

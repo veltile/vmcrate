@@ -1,8 +1,8 @@
-name: Application Linux ARM64 owned readiness qualification
+name: Application Linux ARM64 owned retirement evidence qualification
 
 on:
   push:
-    branches: [ci/qualification-app-arm64-owned-readiness-r2]
+    branches: [ci/qualification-app-arm64-owned-retirement-evidence-r1]
 
 permissions:
   contents: read
@@ -12,14 +12,14 @@ jobs:
     if: >-
       github.repository == 'veltile/vmcrate' &&
       github.event_name == 'push' &&
-      github.ref == 'refs/heads/ci/qualification-app-arm64-owned-readiness-r2' &&
+      github.ref == 'refs/heads/ci/qualification-app-arm64-owned-retirement-evidence-r1' &&
       github.event.created == true &&
       github.run_attempt == 1
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 40
     env:
-      BASE_SHA: 22d08e5769df842c577dce2c61cc7f228eb6c0ef
-      PRODUCT_TREE: b80ce7f37f6e7c1f423338165fee6dab9aa36e60
+      BASE_SHA: b9cd8fa6d28a618440161e7e63c16b7e015b52ff
+      PRODUCT_TREE: 8ea1f405f1c407d5edc7ecca6fbd93f9fb59a597
       TOOLCHAIN: 1.100.1-aarch64-unknown-linux-gnu
       RUST_COMMIT: 20ddd01716a87c0fcf06ae4752d85a4abc15bcdf
       LC_ALL: C
@@ -34,7 +34,7 @@ jobs:
         shell: bash
         run: |
           test "$GITHUB_REPOSITORY:$GITHUB_EVENT_NAME:$GITHUB_REF:$GITHUB_RUN_ATTEMPT" = \
-            "veltile/vmcrate:push:refs/heads/ci/qualification-app-arm64-owned-readiness-r2:1"
+            "veltile/vmcrate:push:refs/heads/ci/qualification-app-arm64-owned-retirement-evidence-r1:1"
           test "$(uname -s):$(uname -m)" = Linux:aarch64
           test "$(id -u)" -ne 0
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
@@ -64,9 +64,8 @@ jobs:
           printf 'commit %s\nparent %s\nproduct-tree %s\nrunner %s\nrun %s\nattempt %s\n' \
             "$GITHUB_SHA" "$BASE_SHA" "$PRODUCT_TREE" "$(uname -s -m)" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" > "$logs/source.txt"
           cp tests/inventory.txt "$logs/inventory-spec.txt"
-          printf 'prior exact metadata R4 native run 51982515386; 311 passed (241 library +70 other), nine additive readiness tests; expected 320\n' > "$logs/inventory-transition.txt"
-          printf 'Readiness R1 run 51983289318 failed to compile a test fixture and failed strict lint; no test passes claimed. R2 corrects those diagnostics without changing the required 311 prior plus nine new tests.\n' >> "$logs/inventory-transition.txt"
-          printf 'R4 sorted exact passing-test-line SHA256 495989d1ac97d113f1cf4d8660d5e0bfae10978a7da6d8080ba6a765a50c4053; all prior names and inventory floors retained. Growth remains fenced and Stop/retirement remain on HOLD. No provider or VM execution.\n' >> "$logs/inventory-transition.txt"
+          printf 'prior native readiness R2a run 51984321012 commit b9cd8fa6d28a618440161e7e63c16b7e015b52ff product b80ce7f37f6e7c1f423338165fee6dab9aa36e60; 320 passed (250 library +70 other), eight additive retirement read-only evidence tests; expected 328\n' > "$logs/inventory-transition.txt"
+          printf 'Readiness R1 was red; R2a exact native full test, strict lint, inventory, SBOM and pinned spelling all succeeded. Sorted exact prior passing-test-line SHA256 36220216bd67375b990b342b29ae851ed7a5874ceed794cb5f903f9ffe5152be; all prior names and inventory floors retained. Test-only module registration; no provider operations or state mutations activated. Growth remains fenced and Stop/retirement remain on HOLD.\n' >> "$logs/inventory-transition.txt"
           {
             uname -srm
             id -u
@@ -157,13 +156,40 @@ jobs:
               grep -Fx "$expected" "$1"
             done < "$2"
           ' _ "$logs/test.txt" "$logs/readiness-test-names.txt"
-          capture owned-readiness-inventory 2m bash -ec '
+          printf '%s\n' \
+            'test backends::micro::app_metadata_linux::launch_evidence::retirement::tests::checked_stop_requires_exact_held_v3_status_and_child_exit ... ok' \
+            'test backends::micro::app_metadata_linux::launch_evidence::retirement::tests::completed_retirement_plans_only_and_reobserves_exact_proof ... ok' \
+            'test backends::micro::app_metadata_linux::launch_evidence::retirement::tests::completed_retirement_refuses_tampered_partial_foreign_or_stale_history ... ok' \
+            'test backends::micro::app_metadata_linux::launch_evidence::retirement::tests::completed_retirement_refuses_wrong_reply_and_preexisting_destination ... ok' \
+            'test backends::micro::app_metadata_linux::launch_evidence::retirement::tests::long_managed_name_and_long_sibling_lock_are_not_cleanup_components ... ok' \
+            'test backends::micro::app_metadata_linux::launch_evidence::retirement::tests::resume_from_v2_is_refused_even_with_valid_local_v3_receipts ... ok' \
+            'test backends::micro::app_metadata_linux::launch_evidence::retirement::tests::retirement_requires_complete_two_attempt_v3_create_resume_chain ... ok' \
+            'test backends::micro::app_metadata_linux::launch_evidence::retirement::tests::retirement_two_attempt_cid_order_and_historical_proof_mutation_refused ... ok' \
+            > "$logs/retirement-test-names.txt"
+          capture owned-retirement-regressions 2m bash -ec '
+            test "$(wc -l < "$2")" -eq 8
+            test "$(LC_ALL=C sort -u "$2" | wc -l)" -eq 8
+            while IFS= read -r expected; do
+              test "$(grep -Fxc "$expected" "$1")" -eq 1
+              grep -Fx "$expected" "$1"
+            done < "$2"
+          ' _ "$logs/test.txt" "$logs/retirement-test-names.txt"
+          capture owned-retirement-inventory 2m bash -ec '
             grep -E "^test .* \.\.\. ok$" "$1" | LC_ALL=C sort > "$2/all-passing-test-names.txt"
-            test "$(wc -l < "$2/all-passing-test-names.txt")" -eq 320
-            grep -Fvx -f "$2/readiness-test-names.txt" "$2/all-passing-test-names.txt" > "$2/prior-passing-test-names.txt"
+            test "$(wc -l < "$2/all-passing-test-names.txt")" -eq 328
+            test "$(LC_ALL=C sort -u "$2/all-passing-test-names.txt" | wc -l)" -eq 328
+            grep -Fvx -f "$2/retirement-test-names.txt" "$2/all-passing-test-names.txt" > "$2/readiness-passing-test-names.txt"
+            test "$(wc -l < "$2/readiness-passing-test-names.txt")" -eq 320
+            printf "%s  %s\n" "36220216bd67375b990b342b29ae851ed7a5874ceed794cb5f903f9ffe5152be" "$2/readiness-passing-test-names.txt" | sha256sum -c -
+            python3 -I -c "import json,sys; d=json.load(open(sys.argv[1])); c=d[\"counts\"]; expected=json.loads(sys.argv[2]); assert not d[\"parse_errors\"]; assert len(c)==19; assert {k:v[\"passed\"] for k,v in c.items()}==expected; assert not any(v[\"failed\"] or v[\"results\"]!=1 for v in c.values()); assert sum(expected.values())==328; print(\"19 exact targets, 258 library, 328 total; 320 exact prior names plus eight retirement\")" "$2/target-counts.txt" "$3"
+          ' _ "$logs/test.txt" "$logs" '{"bin:vmcrate":0,"lib:vmcrate":258,"test:cli":2,"test:guest_transport":5,"test:legacy_removed":5,"test:micro_integrity":0,"test:operation_locks":3,"test:project_admission_fence":0,"test:project_agent_unreachable":0,"test:project_beta":3,"test:project_cli_ux":8,"test:project_observation_ux":4,"test:project_recovery":0,"test:project_tart":0,"test:project_tart_unlisted":0,"test:project_tui_ux":15,"test:project_unrecorded_start":0,"test:tui_background":25,"test:utm_project_preview":0}'
+          capture owned-readiness-inventory 2m bash -ec '
+            test "$(wc -l < "$2/readiness-passing-test-names.txt")" -eq 320
+            printf "%s  %s\n" "36220216bd67375b990b342b29ae851ed7a5874ceed794cb5f903f9ffe5152be" "$2/readiness-passing-test-names.txt" | sha256sum -c -
+            grep -Fvx -f "$2/readiness-test-names.txt" "$2/readiness-passing-test-names.txt" > "$2/prior-passing-test-names.txt"
             test "$(wc -l < "$2/prior-passing-test-names.txt")" -eq 311
             printf "%s  %s\n" "495989d1ac97d113f1cf4d8660d5e0bfae10978a7da6d8080ba6a765a50c4053" "$2/prior-passing-test-names.txt" | sha256sum -c -
-            python3 -I -c "import json,sys; d=json.load(open(sys.argv[1])); c=d[\"counts\"]; assert not d[\"parse_errors\"]; assert len(c)==19; assert c[\"lib:vmcrate\"][\"passed\"]==250; assert sum(v[\"passed\"] for v in c.values())==320; assert not any(v[\"failed\"] for v in c.values()); print(\"19 targets, 250 library, 320 total; 311 exact prior names plus 9 readiness\")" "$2/target-counts.txt"
+            printf "%s\n" "311 exact metadata names plus nine exact readiness names preserved"
           ' _ "$logs/test.txt" "$logs"
           capture doc-test 4m cargo "+$TOOLCHAIN" test --workspace --locked --doc --all-features
           capture lint-audit 15m bash scripts/check.sh --lint-audit
@@ -207,7 +233,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
-          name: application-quality-linux-arm64-owned-readiness-r2
+          name: application-quality-linux-arm64-owned-retirement-evidence-r1
           path: ${{ runner.temp }}/application-quality
           if-no-files-found: warn
           retention-days: 7
