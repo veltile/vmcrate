@@ -2,30 +2,32 @@
 
 /// The only accepted apiVersion; additive minor versions arrive as new
 /// constants, never as relaxed parsing.
-// The strict-lint ping-pong pair: clippy's `redundant_pub_crate` rejects this
-// `pub(crate)` (the parent chain is not exported) while the `pub` it suggests
-// trips rustc's `unreachable_pub`; the item is allowed, one per site.
-#[allow(clippy::redundant_pub_crate)]
-pub(crate) const API_VERSION: &str = "veltile.dev/v1alpha1";
+pub const API_VERSION: &str = "veltile.dev/v1alpha1";
 
-/// The policy layer that produced a violation (review §15 layering):
-/// immutable host denials → profile ceilings → narrowing project rules →
+/// The policy layer that produced a violation.
+///
+/// Layering (review §15): immutable host denials → profile ceilings → narrowing project rules →
 /// narrowing per-VM/launch overrides. A lower layer may only narrow.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[allow(dead_code)]
 // test-pinned layering; the guarded apply path that arms Profile/Machine/Invocation is planned, not yet present
-#[allow(clippy::redundant_pub_crate)]
-pub(crate) enum PolicyLayer {
+pub enum PolicyLayer {
+    /// Immutable host policy.
     Host,
+    /// Profile policy ceiling.
     Profile,
+    /// Project declaration policy.
     Project,
+    /// Machine declaration policy.
     Machine,
+    /// Per-invocation policy.
     Invocation,
 }
 
 impl PolicyLayer {
     /// The stable machine-readable spelling used in JSON diagnostics.
-    pub(crate) const fn as_str(self) -> &'static str {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
         match self {
             Self::Host => "host",
             Self::Profile => "profile",
@@ -40,10 +42,12 @@ impl PolicyLayer {
 /// the layer that produced it. Never carries secret values, tokens, or
 /// data-bearing arguments.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[allow(clippy::redundant_pub_crate)]
-pub(crate) struct Violation {
+pub struct Violation {
+    /// Path in the validated declaration.
     pub field_path: String,
+    /// Stable machine-readable error code.
     pub code: &'static str,
+    /// Policy layer that produced this finding.
     pub layer: PolicyLayer,
 }
 
@@ -63,10 +67,7 @@ impl Violation {
 
 /// Why a project document could not be loaded.
 #[derive(Debug)]
-#[allow(clippy::redundant_pub_crate)]
-pub(crate) enum LoadError {
-    /// The file could not be read.
-    Io(std::io::Error),
+pub enum LoadError {
     /// The file is not valid YAML for the strict schema; the message names
     /// the parse failure, never file contents.
     Parse(String),
@@ -76,17 +77,26 @@ pub(crate) enum LoadError {
 
 /// One validated machine of a project document.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[allow(clippy::redundant_pub_crate)]
-pub(crate) struct MachineSpec {
+pub struct MachineSpec {
+    /// Declared name.
     pub name: String,
+    /// Declared VM mode.
     pub mode: Option<String>,
+    /// Declared driver spelling.
     pub driver: Option<String>,
+    /// Declared profile reference.
     pub profile: Option<String>,
+    /// Declared image reference.
     pub image: Option<String>,
+    /// Declared image digest.
     pub image_digest: Option<String>,
+    /// Requested virtual CPUs.
     pub cpu: Option<u32>,
+    /// Requested memory in MiB.
     pub memory_mib: Option<u32>,
+    /// Requested disk size in GiB.
     pub disk_gb: Option<u32>,
+    /// Declared readiness strategy.
     pub readiness: Option<String>,
     /// Per-machine policy: `Some(None)` is an explicitly empty set,
     /// `None` is absence; each present rule is `allow` or `deny`.
@@ -95,11 +105,15 @@ pub(crate) struct MachineSpec {
     #[allow(clippy::option_option)]
     pub policy_network: Option<Option<String>>,
     #[allow(clippy::option_option)]
+    /// Per-machine transfer rule; the same tri-state contract as network.
     pub policy_transfer: Option<Option<String>>,
     #[allow(clippy::option_option)]
+    /// Per-machine execution rule.
     pub policy_exec: Option<Option<String>>,
     #[allow(clippy::option_option)]
+    /// Per-machine terminal rule.
     pub policy_tty: Option<Option<String>>,
+    /// Declared lifetime.
     pub ttl: Option<String>,
     /// Guest this machine expects; `None` selects the profile's default.
     pub target: Option<TargetSpec>,
@@ -112,36 +126,42 @@ pub(crate) struct MachineSpec {
 
 /// An explicit guest target.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[allow(clippy::redundant_pub_crate)]
-pub(crate) struct TargetSpec {
+pub struct TargetSpec {
+    /// Guest OS spelling.
     pub os: String,
+    /// Guest architecture spelling.
     pub arch: String,
 }
 
 /// A service the destination owner registers for routes.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[allow(clippy::redundant_pub_crate)]
-pub(crate) struct ServiceSpec {
+pub struct ServiceSpec {
+    /// Declared name.
     pub name: String,
+    /// Registered service port.
     pub port: u16,
+    /// Registered service protocol.
     pub protocol: String,
 }
 
 /// One explicit, directional grant: `from` may reach exactly `service` on
 /// `to`. The reverse direction is a separate route.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[allow(clippy::redundant_pub_crate)]
-pub(crate) struct RouteSpec {
+pub struct RouteSpec {
+    /// Origin machine name.
     pub from: String,
+    /// Destination machine name.
     pub to: String,
+    /// Registered destination service name.
     pub service: String,
 }
 
 /// A validated project document (v1alpha1).
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[allow(clippy::redundant_pub_crate)]
-pub(crate) struct ProjectDocument {
+pub struct ProjectDocument {
+    /// Validated machine declarations.
     pub machines: Vec<MachineSpec>,
+    /// Validated directional routes.
     pub routes: Vec<RouteSpec>,
 }
 
