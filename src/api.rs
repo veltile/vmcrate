@@ -266,6 +266,8 @@ pub(crate) struct StartingProjectRun<'a> {
     pub generation: &'a str,
     pub attempt_id: &'a str,
     pub disk_id: Option<&'a str>,
+    #[cfg(target_os = "linux")]
+    pub image_digest: &'a str,
 }
 
 pub(crate) enum ProjectStartObservation {

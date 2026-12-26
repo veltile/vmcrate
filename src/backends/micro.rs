@@ -75,6 +75,11 @@ pub(crate) struct MicroBackend;
 #[cfg(target_os = "linux")]
 mod app_metadata_linux;
 
+#[cfg(target_os = "linux")]
+use app_metadata_linux::launch_evidence;
+#[cfg(target_os = "linux")]
+pub(crate) use app_metadata_linux::launch_evidence::Key as LinuxLaunchKey;
+
 fn clone_record(
     cfg: &Config,
     image: &str,
@@ -157,7 +162,7 @@ const EXIT_CANCELLED: i32 = 130;
 /// How long `run_detached` watches a freshly spawned `vmicro spawn` for an
 /// early exit before trusting the detach (a broken binary or a rejected
 /// spec dies within milliseconds; a healthy boot outlives the window).
-#[cfg(unix)]
+#[cfg(all(unix, not(target_os = "linux")))]
 const SPAWN_EXIT_PATIENCE: Duration = Duration::from_secs(2);
 /// Poll interval of the early-exit watch.
 #[cfg(unix)]
@@ -582,6 +587,10 @@ pub(crate) fn set_project_spawn_intent(cfg: &Config, name: &str, intent: &str) -
     inst.insert("PROJECT_INTENT".into(), intent.into());
     if intent == "create" {
         inst.remove("EXPECTED_DISK_ID");
+        if cfg!(target_os = "linux") {
+            inst.remove("PREVIOUS_ATTEMPT_ID");
+            inst.remove("PREVIOUS_TERMINAL_SHA256");
+        }
     }
     write_instance(cfg, name, &inst, false)
 }
@@ -970,6 +979,151 @@ fn spawn_spec_json(
     Ok(spec.to_string())
 }
 
+#[cfg(target_os = "linux")]
+#[allow(clippy::redundant_pub_crate)]
+pub(crate) fn validate_linux_project_name(name: &str) -> Result<()> {
+    launch_evidence::managed_name(name)
+}
+
+#[cfg(target_os = "linux")]
+fn linux_key_from_record(name: &str, record: &BTreeMap<String, String>) -> Result<LinuxLaunchKey> {
+    let meta: DelegationMeta = serde_json::from_str(instance_value(record, "DELEGATION")?)?;
+    let key = LinuxLaunchKey {
+        name: name.to_owned(),
+        owner: instance_value(record, "OWNER_RUN_ID")?.to_owned(),
+        generation: meta.generation,
+        attempt: instance_value(record, "ATTEMPT_ID")?.to_owned(),
+        disk: instance_value(record, "EXPECTED_DISK_ID")?.to_owned(),
+        image_digest: instance_value(record, "IMAGE_DIGEST")?.to_owned(),
+    };
+    key.verify()?;
+    if key.owner != meta.owner_run_id || meta.cmd != ["project"] || record.contains_key("PID") {
+        bail!("invalid managed Linux launch binding; preserving metadata");
+    }
+    Ok(key)
+}
+
+#[cfg(target_os = "linux")]
+#[allow(clippy::redundant_pub_crate)]
+pub(crate) fn require_linux_fresh_engine(cfg: &Config, key: &LinuxLaunchKey) -> Result<()> {
+    launch_evidence::fresh(cfg, key)
+}
+
+#[cfg(target_os = "linux")]
+fn verify_stopped_status(cfg: &Config, key: &LinuxLaunchKey, pid: u32) -> Result<()> {
+    let observed = read_delegated_status(cfg, &key.name, || Ok(QUERY_TIMEOUT))?;
+    if observed.json["disk_id"].as_str() != Some(key.disk.as_str())
+        || observed.json["pid"].as_u64() != Some(u64::from(pid))
+    {
+        bail!("Linux stopped observation is not the qualified prior disk/process");
+    }
+    let runtime = bind_delegated_runtime(
+        &key.name,
+        &key.owner,
+        &key.generation,
+        &key.attempt,
+        observed,
+    )?
+    .context("Linux Resume requires an exact retained stopped attempt")?;
+    if runtime.state != "stopped" || runtime.attempt_id.as_deref() != Some(key.attempt.as_str()) {
+        bail!("Linux Resume requires exact stopped status, not inferred absence");
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn verify_terminal_observation(cfg: &Config, key: &LinuxLaunchKey) -> Result<String> {
+    let proof = launch_evidence::terminal(cfg, key)?;
+    verify_stopped_status(cfg, key, proof.1)?;
+    if launch_evidence::terminal(cfg, key)? != proof {
+        bail!("Linux prior terminal changed while observing retained status");
+    }
+    Ok(proof.0)
+}
+
+#[cfg(target_os = "linux")]
+#[allow(clippy::redundant_pub_crate)]
+pub(crate) fn verify_linux_resume(cfg: &Config, key: &LinuxLaunchKey) -> Result<String> {
+    // Required capability and external pin are independently rechecked.
+    require_project_capabilities(cfg)?;
+    let before = read_instance(cfg, &key.name)?;
+    let actual = linux_key_from_record(&key.name, &before)?;
+    if actual.owner != key.owner
+        || actual.generation != key.generation
+        || actual.attempt != key.attempt
+        || actual.disk != key.disk
+        || actual.image_digest != key.image_digest
+    {
+        bail!("Linux retained app binding differs from the prior attempt");
+    }
+    let terminal = verify_terminal_observation(cfg, key)?;
+    if read_instance(cfg, &key.name)? != before {
+        bail!("Linux retained app marker changed while verifying the prior terminal");
+    }
+    Ok(terminal)
+}
+
+#[cfg(target_os = "linux")]
+#[allow(clippy::redundant_pub_crate)]
+pub(crate) fn set_linux_resume_predecessor(
+    cfg: &Config,
+    name: &str,
+    prior_attempt: &str,
+    terminal: &str,
+) -> Result<()> {
+    if !launch_evidence::hex(prior_attempt, 32) || !launch_evidence::hex(terminal, 64) {
+        bail!("invalid prior Linux attempt or terminal digest");
+    }
+    let mut record = read_instance(cfg, name)?;
+    if record.get("ATTEMPT_ID").map(String::as_str) != Some(prior_attempt) {
+        bail!("Linux app predecessor changed; preserving state");
+    }
+    record.insert("PREVIOUS_ATTEMPT_ID".into(), prior_attempt.into());
+    record.insert("PREVIOUS_TERMINAL_SHA256".into(), terminal.into());
+    write_instance(cfg, name, &record, false)
+}
+
+#[cfg(target_os = "linux")]
+fn validate_linux_launch_record(
+    cfg: &Config,
+    name: &str,
+    record: &BTreeMap<String, String>,
+) -> Result<LinuxLaunchKey> {
+    let intent = instance_value(record, "PROJECT_INTENT")
+        .context("Linux generic spawn is on HOLD; exact managed launch required")?;
+    let key = linux_key_from_record(name, record)?;
+    if record.get("BINARY").map(String::as_str) != Some(cfg.micro_bin.as_str()) {
+        bail!("Linux launch record names a different configured runtime");
+    }
+    require_project_capabilities(cfg)?;
+    match intent {
+        "create"
+            if key.disk == key.attempt
+                && !record.contains_key("PREVIOUS_ATTEMPT_ID")
+                && !record.contains_key("PREVIOUS_TERMINAL_SHA256") =>
+        {
+            launch_evidence::fresh(cfg, &key)?;
+        }
+        "resume" => {
+            let previous = instance_value(record, "PREVIOUS_ATTEMPT_ID")?;
+            let digest = instance_value(record, "PREVIOUS_TERMINAL_SHA256")?;
+            if previous == key.attempt
+                || !launch_evidence::hex(previous, 32)
+                || !launch_evidence::hex(digest, 64)
+            {
+                bail!("Linux Resume requires a fresh attempt and the exact prior terminal");
+            }
+            let mut prior = key.clone();
+            prior.attempt = previous.to_owned();
+            if verify_terminal_observation(cfg, &prior)? != digest {
+                bail!("Linux Resume prior qualified terminal changed");
+            }
+        }
+        _ => bail!("invalid managed Linux launch intent; preserving metadata"),
+    }
+    Ok(key)
+}
+
 /// Host-side delegation metadata as written by [`set_delegation`]. Unknown
 /// keys are a metadata corruption, not an optional extension.
 #[cfg(unix)]
@@ -1268,6 +1422,85 @@ fn exact_pending_spawn(
     Ok(true)
 }
 
+#[cfg(target_os = "linux")]
+fn verify_linux_ready_observation(
+    cfg: &Config,
+    expected: &crate::api::StartingProjectRun<'_>,
+    observed: &DelegatedStatusReply,
+) -> Result<()> {
+    let (key, pid) = linux_ready_tuple(expected, observed)?;
+    let record = read_instance(cfg, expected.name)?;
+    if linux_key_from_record(expected.name, &record)? != key
+        || record.get("BINARY").map(String::as_str) != Some(cfg.micro_bin.as_str())
+    {
+        bail!("Linux app metadata does not match the recorded launch tuple");
+    }
+    let dir = instance_dir(cfg, expected.name);
+    let spec = spawn_spec_json(
+        &record,
+        expected.name,
+        &dir.join(SOCKET_NAME),
+        &dir.join("overlay.img"),
+    )?;
+    let predecessor = match instance_value(&record, "PROJECT_INTENT")? {
+        "create"
+            if !record.contains_key("PREVIOUS_ATTEMPT_ID")
+                && !record.contains_key("PREVIOUS_TERMINAL_SHA256") =>
+        {
+            None
+        }
+        "resume" => Some((
+            instance_value(&record, "PREVIOUS_ATTEMPT_ID")?,
+            instance_value(&record, "PREVIOUS_TERMINAL_SHA256")?,
+        )),
+        _ => bail!("Linux readiness is missing the exact launch intent"),
+    };
+    launch_evidence::active(
+        cfg,
+        &key,
+        pid,
+        &format!("{:x}", Sha256::digest(spec.as_bytes())),
+        predecessor,
+    )?;
+    if read_instance(cfg, expected.name)? != record {
+        bail!("Linux app launch metadata changed during readiness observation");
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn linux_ready_tuple(
+    expected: &crate::api::StartingProjectRun<'_>,
+    observed: &DelegatedStatusReply,
+) -> Result<(LinuxLaunchKey, u32)> {
+    let key = LinuxLaunchKey {
+        name: expected.name.into(),
+        owner: expected.owner.into(),
+        generation: expected.generation.into(),
+        attempt: expected.attempt_id.into(),
+        disk: expected
+            .disk_id
+            .context("Linux readiness requires the recorded disk")?
+            .into(),
+        image_digest: expected.image_digest.into(),
+    };
+    key.verify()?;
+    if !observed.success
+        || observed.json["owner_run_id"].as_str() != Some(expected.owner)
+        || observed.json["generation"].as_str() != Some(expected.generation)
+        || observed.json["attempt_id"].as_str() != Some(expected.attempt_id)
+        || observed.json["disk_id"].as_str() != Some(key.disk.as_str())
+    {
+        bail!("Linux live status does not match the recorded launch tuple");
+    }
+    let pid = observed.json["pid"]
+        .as_u64()
+        .and_then(|pid| u32::try_from(pid).ok())
+        .filter(|&pid| pid >= 2)
+        .context("Linux live status lacks a valid committed process")?;
+    Ok((key, pid))
+}
+
 #[allow(clippy::redundant_pub_crate)]
 pub(crate) fn observe_starting_project_run(
     cfg: &Config,
@@ -1275,6 +1508,10 @@ pub(crate) fn observe_starting_project_run(
     deadline: std::time::Instant,
 ) -> Result<crate::api::ProjectStartObservation> {
     use crate::api::{ProjectRunObservation, ProjectStartObservation};
+    #[cfg(target_os = "linux")]
+    if vmicro_digest_expectation().is_none() {
+        bail!("Linux readiness requires the exact externally pinned vmicro");
+    }
     let observed = read_delegated_status(cfg, expected.name, || {
         let remaining = deadline.saturating_duration_since(std::time::Instant::now());
         if remaining.is_zero() {
@@ -1284,6 +1521,10 @@ pub(crate) fn observe_starting_project_run(
     })?;
     if exact_pending_spawn(&observed, expected)? {
         return Ok(ProjectStartObservation::PendingSpawn);
+    }
+    #[cfg(target_os = "linux")]
+    if observed.state.as_deref() == Some("running") {
+        verify_linux_ready_observation(cfg, expected, &observed)?;
     }
     Ok(ProjectStartObservation::Runtime(
         bind_delegated_runtime(
@@ -1335,6 +1576,14 @@ pub(crate) fn stop_bound(
     attempt_id: &str,
     flush_guest: bool,
 ) -> Result<()> {
+    #[cfg(target_os = "linux")]
+    require_no_legacy_metadata(cfg, name)?;
+    if cfg!(target_os = "linux") {
+        if !flush_guest {
+            bail!("Linux --force Stop is refused; no guest flush proof");
+        }
+        bail!("Linux checked Stop transaction is on HOLD; qualified v3 retained state required");
+    }
     match observe_project_attempt(cfg, name, owner, generation, attempt_id, QUERY_TIMEOUT)?
         .as_deref()
     {
@@ -1375,6 +1624,106 @@ pub(crate) fn stop_bound(
         bail!("runtime did not confirm absence for lease '{name}'");
     }
     Ok(())
+}
+
+#[cfg(target_os = "linux")]
+const LINUX_SPAWN_INPUT_LIMIT: usize = 64 * 1024;
+#[cfg(target_os = "linux")]
+const LINUX_SUPERVISOR_WAIT: Duration = Duration::from_secs(130);
+
+#[cfg(target_os = "linux")]
+fn write_linux_supervisor_input(
+    mut input: std::process::ChildStdin,
+    mut bytes: &[u8],
+    deadline: std::time::Instant,
+) -> Result<()> {
+    use std::os::fd::AsRawFd as _;
+    if bytes.len() > LINUX_SPAWN_INPUT_LIMIT {
+        bail!("Linux supervisor input exceeds 64 KiB");
+    }
+    let fd = input.as_raw_fd();
+    // SAFETY: this is the owned pipe to our direct supervisor child.
+    let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+    if flags < 0 {
+        return Err(std::io::Error::last_os_error().into());
+    }
+    // SAFETY: only this held writer's file status flags are changed.
+    if unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0 {
+        return Err(std::io::Error::last_os_error().into());
+    }
+    while !bytes.is_empty() {
+        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+        if remaining.is_zero() {
+            bail!("Linux supervisor input timed out; preserving uncertain state");
+        }
+        match input.write(bytes) {
+            Ok(0) => bail!("Linux supervisor input closed before completion"),
+            Ok(written) => bytes = &bytes[written..],
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                std::thread::sleep(remaining.min(SPAWN_POLL));
+            }
+            Err(error) => return Err(error).context("Linux supervisor input failed"),
+        }
+    }
+    // Drop closes stdin and signals the complete JSON request.
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn wait_linux_supervisor(
+    mut observe: impl FnMut() -> std::io::Result<Option<std::process::ExitStatus>>,
+    deadline: std::time::Instant,
+    now: impl Fn() -> std::time::Instant,
+    mut sleep: impl FnMut(Duration),
+) -> Result<()> {
+    loop {
+        let remaining = deadline.saturating_duration_since(now());
+        if remaining.is_zero() {
+            bail!("managed Linux supervisor handoff timed out; preserving uncertain state");
+        }
+        match observe()? {
+            Some(status) if status.success() => return Ok(()),
+            Some(status) => {
+                bail!("managed Linux supervisor refused launch: {status}; preserving state")
+            }
+            None => sleep(remaining.min(SPAWN_POLL)),
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn managed_linux_supervisor(
+    mut child: std::process::Child,
+    input: &[u8],
+    deadline: std::time::Instant,
+) -> Result<u32> {
+    // This is the transient launcher PID, not VMM identity. The exact
+    // committed status and disk are verified by the project readiness path.
+    let pid = child.id();
+    let result = (|| {
+        let stdin = child
+            .stdin
+            .take()
+            .context("missing Linux supervisor input pipe")?;
+        write_linux_supervisor_input(stdin, input, deadline)?;
+        wait_linux_supervisor(
+            || child.try_wait(),
+            deadline,
+            std::time::Instant::now,
+            std::thread::sleep,
+        )
+    })();
+    if result.is_err() && child.try_wait().ok().flatten().is_none() {
+        // An uncertain child is not killed, adopted, or retried. Reap this
+        // exact direct child if it later exits while a dashboard stays open.
+        let _ = std::thread::Builder::new()
+            .name("vmicro-supervisor-reaper".into())
+            .spawn(move || {
+                let _ = child.wait();
+            });
+    }
+    result.map(|()| pid)
 }
 
 impl Backend for MicroBackend {
@@ -1618,9 +1967,9 @@ impl Backend for MicroBackend {
     /// Detached start: `vmicro spawn` with the JSON spec on
     /// stdin, own process group (terminal signals cannot reach it),
     /// stdout/stderr into the log file. The parent never waits on a healthy
-    /// child — but it watches for an early exit ([`SPAWN_EXIT_PATIENCE`]) so
-    /// a vmicro that dies immediately (rejected spec, unknown image) fails
-    /// the start closed instead of returning a pid for a dead process.
+    /// child on macOS, while an early exit fails its start. Managed Linux
+    /// waits for the direct supervisor handoff within one bounded deadline;
+    /// the returned launcher PID is never evidence of guest readiness.
     //
     // Detachment relies on Unix process groups; non-Unix hosts fail closed
     // instead of running unattached-to-any-group children (house pattern of
@@ -1640,16 +1989,23 @@ impl Backend for MicroBackend {
         if !registry_exists(cfg, name)? {
             bail!("VM '{name}' is not a micro instance (missing {INSTANCE_FILE}); clone it first");
         }
+        #[cfg(not(target_os = "linux"))]
         match self.state_checked(cfg, name)?.as_deref() {
             Some("stopped") => {}
             Some("running") => bail!("VM '{name}' is already running"),
             other => bail!("cannot start VM '{name}': runtime state is uncertain ({other:?})"),
         }
         let inst = read_instance(cfg, name)?;
+        #[cfg(target_os = "linux")]
+        validate_linux_launch_record(cfg, name, &inst)?;
         let dir = instance_dir(cfg, name);
         let socket = dir.join(SOCKET_NAME);
         let overlay = dir.join("overlay.img");
         let spec = spawn_spec_json(&inst, name, &socket, &overlay)?;
+        #[cfg(target_os = "linux")]
+        if spec.len() > LINUX_SPAWN_INPUT_LIMIT {
+            bail!("Linux managed spawn specification exceeds 64 KiB; no dispatch");
+        }
         let log = fs::OpenOptions::new()
             .create(true)
             .write(true)
@@ -1657,7 +2013,9 @@ impl Backend for MicroBackend {
             .open(log_file)
             .with_context(|| format!("cannot open the log file {}", log_file.display()))?;
         let stderr = log.try_clone().context("failed to clone the log handle")?;
-        let mut child = vmicro_command(cfg)?
+        #[cfg(target_os = "linux")]
+        let deadline = std::time::Instant::now() + LINUX_SUPERVISOR_WAIT;
+        let child = vmicro_command(cfg)?
             .arg("spawn")
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::from(log))
@@ -1665,54 +2023,62 @@ impl Backend for MicroBackend {
             .process_group(0)
             .spawn()
             .with_context(|| format!("failed to spawn {} spawn", cfg.micro_bin))?;
-        // the spec travels on stdin (never argv) — write, then drop so the
-        // child sees EOF; a small spec never blocks on the pipe buffer
-        if let Some(mut stdin) = child.stdin.take() {
-            stdin
-                .write_all(spec.as_bytes())
-                .context("failed to write the vmicro spawn spec")?;
+        #[cfg(target_os = "linux")]
+        {
+            managed_linux_supervisor(child, spec.as_bytes(), deadline)
         }
-        let pid = child.id();
-        // early-exit watch: a broken spawn dies within milliseconds
-        let deadline = std::time::Instant::now() + SPAWN_EXIT_PATIENCE;
-        while std::time::Instant::now() < deadline {
-            match child.try_wait() {
-                Ok(Some(status)) => {
-                    if !status.success() {
-                        let tail = fs::read_to_string(log_file).unwrap_or_default();
-                        let tail: String = tail
-                            .lines()
-                            .rev()
-                            .take(5)
-                            .collect::<Vec<_>>()
-                            .into_iter()
-                            .rev()
-                            .collect::<Vec<_>>()
-                            .join("\n");
-                        bail!(
-                            "{} spawn for VM '{name}' exited early ({}): {}",
-                            cfg.micro_bin,
-                            status,
-                            tail.trim()
-                        );
-                    }
-                    // exited 0 within the window: spawn reported success and
-                    // vmicro owns the VM now — liveness is `vmicro status`
-                    break;
-                }
-                Ok(None) => std::thread::sleep(SPAWN_POLL),
-                Err(error) => return Err(anyhow!("cannot wait for vmicro spawn: {error}")),
+        #[cfg(not(target_os = "linux"))]
+        {
+            let mut child = child;
+            // the spec travels on stdin (never argv) — write, then drop so the
+            // child sees EOF; a small spec never blocks on the pipe buffer
+            if let Some(mut stdin) = child.stdin.take() {
+                stdin
+                    .write_all(spec.as_bytes())
+                    .context("failed to write the vmicro spawn spec")?;
             }
+            let pid = child.id();
+            // early-exit watch: a broken spawn dies within milliseconds
+            let deadline = std::time::Instant::now() + SPAWN_EXIT_PATIENCE;
+            while std::time::Instant::now() < deadline {
+                match child.try_wait() {
+                    Ok(Some(status)) => {
+                        if !status.success() {
+                            let tail = fs::read_to_string(log_file).unwrap_or_default();
+                            let tail: String = tail
+                                .lines()
+                                .rev()
+                                .take(5)
+                                .collect::<Vec<_>>()
+                                .into_iter()
+                                .rev()
+                                .collect::<Vec<_>>()
+                                .join("\n");
+                            bail!(
+                                "{} spawn for VM '{name}' exited early ({}): {}",
+                                cfg.micro_bin,
+                                status,
+                                tail.trim()
+                            );
+                        }
+                        // exited 0 within the window: spawn reported success and
+                        // vmicro owns the VM now — liveness is `vmicro status`
+                        break;
+                    }
+                    Ok(None) => std::thread::sleep(SPAWN_POLL),
+                    Err(error) => return Err(anyhow!("cannot wait for vmicro spawn: {error}")),
+                }
+            }
+            // deliberately drop the still-running child handle: the CLI parent
+            // exits right after the spawn and the child (own process group)
+            // re-parents on exit — no zombie, same contract as the vetu path.
+            // The recorded PID is bookkeeping only; liveness is `vmicro status`.
+            let mut inst = inst;
+            inst.insert("PID".to_string(), pid.to_string());
+            inst.insert("BINARY".to_string(), cfg.micro_bin.clone());
+            write_instance(cfg, name, &inst, false)?;
+            Ok(pid)
         }
-        // deliberately drop the still-running child handle: the CLI parent
-        // exits right after the spawn and the child (own process group)
-        // re-parents on exit — no zombie, same contract as the vetu path.
-        // The recorded PID is bookkeeping only; liveness is `vmicro status`.
-        let mut inst = inst;
-        inst.insert("PID".to_string(), pid.to_string());
-        inst.insert("BINARY".to_string(), cfg.micro_bin.clone());
-        write_instance(cfg, name, &inst, false)?;
-        Ok(pid)
     }
 
     #[cfg(not(unix))]
@@ -1791,6 +2157,87 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn managed_linux_binding_rejects_partial_foreign_or_zero_identity() {
+        let owner = format!("p{}", "a".repeat(64));
+        let generation = "b".repeat(32);
+        let attempt = "c".repeat(32);
+        let record = BTreeMap::from([
+            ("OWNER_RUN_ID".into(), owner.clone()),
+            ("ATTEMPT_ID".into(), attempt.clone()),
+            ("EXPECTED_DISK_ID".into(), attempt),
+            ("IMAGE_DIGEST".into(), format!("sha256:{}", "d".repeat(64))),
+            (
+                "DELEGATION".into(),
+                serde_json::json!({"owner_run_id":owner,"generation":generation,"cmd":["project"]})
+                    .to_string(),
+            ),
+        ]);
+        assert!(linux_key_from_record("worker", &record).is_ok());
+        for field in record.keys() {
+            let mut missing = record.clone();
+            missing.remove(field);
+            assert!(
+                linux_key_from_record("worker", &missing).is_err(),
+                "{field}"
+            );
+        }
+        for (field, value) in [
+            ("OWNER_RUN_ID", format!("p{}", "f".repeat(64))),
+            ("ATTEMPT_ID", "0".repeat(32)),
+            ("EXPECTED_DISK_ID", "0".repeat(32)),
+            ("PID", "42".into()),
+            (
+                "DELEGATION",
+                serde_json::json!({"owner_run_id":owner,"generation":generation,"cmd":["remote"]})
+                    .to_string(),
+            ),
+        ] {
+            let mut corrupt = record.clone();
+            corrupt.insert(field.into(), value);
+            assert!(
+                linux_key_from_record("worker", &corrupt).is_err(),
+                "{field}"
+            );
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn managed_linux_supervisor_requires_real_success_exit_within_one_budget() {
+        use std::cell::Cell;
+        use std::os::unix::process::ExitStatusExt as _;
+        use std::time::Instant;
+        let started = Instant::now();
+        let now = Cell::new(started);
+        let count = Cell::new(0);
+        let deadline = started + Duration::from_millis(25);
+        let result = wait_linux_supervisor(
+            || {
+                count.set(count.get() + 1);
+                Ok(None)
+            },
+            deadline,
+            || now.get(),
+            |delay| now.set(now.get() + delay),
+        );
+        assert!(result.unwrap_err().to_string().contains("timed out"));
+        assert_eq!(now.get(), deadline);
+        assert!(count.get() > 0);
+        for code in [0, 7 << 8] {
+            let sleep_count = Cell::new(0);
+            let result = wait_linux_supervisor(
+                || Ok(Some(std::process::ExitStatus::from_raw(code))),
+                deadline,
+                || started,
+                |_| sleep_count.set(sleep_count.get() + 1),
+            );
+            assert_eq!(sleep_count.get(), 0);
+            assert_eq!(result.is_ok(), code == 0);
+        }
+    }
+
     #[test]
     fn a_pending_spawn_wait_needs_the_exact_starting_tuple() {
         let expected = crate::api::StartingProjectRun {
@@ -1799,6 +2246,8 @@ mod tests {
             generation: "abcd",
             attempt_id: "0123456789abcdef0123456789abcdef",
             disk_id: Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),
+            #[cfg(target_os = "linux")]
+            image_digest: "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         };
         let exact = serde_json::json!({
             "name": "worker", "state": "process_unknown", "pid": null, "image": null,
@@ -2664,6 +3113,16 @@ exit 2
 
         // run args carry only the name; the spec is assembled inside
         let args = vec![name.to_string()];
+        if cfg!(target_os = "linux") {
+            let before = calls_log(&dir);
+            let error = backend
+                .run_detached(&cfg, &args, &dir.path().join("vm-live.log"))
+                .unwrap_err();
+            assert!(error.to_string().contains("generic spawn is on HOLD"));
+            assert!(!dir.path().join("vm-live.log").exists());
+            assert_eq!(calls_log(&dir), before);
+            return;
+        }
         let pid = backend
             .run_detached(&cfg, &args, &dir.path().join("vm-live.log"))
             .unwrap();
@@ -2717,18 +3176,6 @@ exit 2
             Some("running")
         );
         assert!(backend.running(&cfg, name));
-        if cfg!(target_os = "linux") {
-            let before = calls_log(&dir);
-            let refused = backend.stop_checked(&cfg, name, Duration::from_secs(5));
-            assert!(
-                refused
-                    .unwrap_err()
-                    .to_string()
-                    .contains("generic stop is on HOLD")
-            );
-            assert_eq!(calls_log(&dir), before);
-            return;
-        }
         backend
             .stop_checked(&cfg, name, Duration::from_secs(5))
             .unwrap();
@@ -2763,6 +3210,16 @@ exit 2
 
         backend.clone(&cfg, image.to_str().unwrap(), name).unwrap();
 
+        if cfg!(target_os = "linux") {
+            let before = calls_log(&dir);
+            let error = backend
+                .run_detached(&cfg, &[name.into()], &dir.path().join("f.log"))
+                .unwrap_err();
+            assert!(error.to_string().contains("generic spawn is on HOLD"));
+            assert!(!dir.path().join("f.log").exists());
+            assert_eq!(calls_log(&dir), before);
+            return;
+        }
         // a spawn that exits nonzero within the patience window fails the
         // start closed (the shim writes the state only on success)
         set_mode(&dir, "mode-spawn-exit", "3");
@@ -2826,7 +3283,12 @@ exit 2
         let err = backend
             .run_detached(&cfg, &["vm-c".to_owned()], &dir.path().join("unknown.log"))
             .unwrap_err();
-        assert!(err.to_string().contains("runtime state is uncertain"));
+        let reason = if cfg!(target_os = "linux") {
+            "generic spawn is on HOLD"
+        } else {
+            "runtime state is uncertain"
+        };
+        assert!(err.to_string().contains(reason));
         assert!(!dir.path().join("unknown.log").exists());
         backend.delete(&cfg, "vm-c");
         assert!(backend.exists(&cfg, "vm-c").unwrap());

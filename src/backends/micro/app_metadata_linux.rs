@@ -606,3 +606,6 @@ mod tests {
         assert!(!target.join("absent-root").exists());
     }
 }
+
+#[allow(clippy::redundant_pub_crate)]
+pub(super) mod launch_evidence;

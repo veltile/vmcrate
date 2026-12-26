@@ -501,6 +501,10 @@ fn check_name(name: &str) -> Result<()> {
 fn generation() -> Result<String> {
     let mut bytes = [0u8; 16];
     fs::File::open("/dev/urandom")?.read_exact(&mut bytes)?;
+    #[cfg(target_os = "linux")]
+    if bytes == [0; 16] {
+        bail!("generated zero identity; no launch admitted");
+    }
     let mut hex = String::with_capacity(bytes.len() * 2);
     for byte in bytes {
         use std::fmt::Write as _;
@@ -532,6 +536,10 @@ fn decide_machine(root: &Path, spec: MachineSpec) -> Result<(String, DesiredMach
         spec.driver.as_deref(),
         spec.target.as_ref(),
     )?;
+    #[cfg(target_os = "linux")]
+    if profile == Profile::FirecrackerMicro {
+        crate::backends::micro::validate_linux_project_name(&spec.name)?;
+    }
     if spec.profile.is_some() || spec.ttl.is_some() || spec.disk_gb.is_some() {
         bail!(
             "{}: profile, ttl and disk_gb are not enforced by this release",
@@ -944,6 +952,11 @@ fn plan(
                     (Phase::Stopping, None) => {
                         bail!("'{name}' has no matching stop receipt; refusing resume")
                     }
+                    #[cfg(target_os = "linux")]
+                    (Phase::Starting, None) => bail!(
+                        "{name}: interrupted Linux Starting has no exact runtime evidence; HOLD, no retry or adoption"
+                    ),
+                    #[cfg(not(target_os = "linux"))]
                     (Phase::Starting, None) => {
                         // The disk alone cannot prove that the prior attempt
                         // has terminated. An attempt the runtime never
@@ -954,6 +967,25 @@ fn plan(
                             "'{name}': reconciliation_required: the runtime has no record of the interrupted start, so project stop cannot confirm it; see docs/recovery.md, \"Unrecorded start\""
                         );
                     }
+                    #[cfg(target_os = "linux")]
+                    (Phase::Stopped, Some("stopped")) => {
+                        crate::backends::micro::verify_linux_resume(
+                            &scope.ctx.cfg,
+                            &linux_run_key(scope, name, run)?,
+                        )?;
+                        Action::Start
+                    }
+                    #[cfg(target_os = "linux")]
+                    (
+                        Phase::Prepared
+                        | Phase::CreatePending
+                        | Phase::ResumePending
+                        | Phase::Stopped,
+                        _,
+                    ) => bail!(
+                        "{name}: Linux interrupted or unproved launch is on HOLD; no retry or adoption"
+                    ),
+                    #[cfg(not(target_os = "linux"))]
                     (
                         Phase::Prepared
                         | Phase::CreatePending
@@ -1401,32 +1433,45 @@ fn fence_apply_actions(
                 );
             }
             (Action::Start, Some(run)) if run.phase == Phase::Stopped && !tart::is_tart(run) => {
-                let disk_id = run
-                    .disk_id
-                    .as_deref()
-                    .filter(|id| !id.is_empty())
-                    .with_context(|| {
-                        format!("{name}: stopped run has no recorded disk identity")
-                    })?;
-                api::require_project_disk(
-                    &scope.ctx.cfg,
-                    name,
-                    &scope.owner,
-                    &desired
-                        .get(name)
-                        .context("fenced action missing validated specification")?
-                        .digest,
-                    &run.generation,
-                )?;
-                let disk_path = scope
-                    .ctx
-                    .state
-                    .dir
-                    .join("micro")
-                    .join(name)
-                    .join("disk.json");
-                if read_created_disk_id(&disk_path, name)? != disk_id {
-                    return Err(invalid(format!("{name}: retained disk identity changed")));
+                let desired = desired
+                    .get(name)
+                    .context("fenced action missing validated specification")?;
+                #[cfg(target_os = "linux")]
+                {
+                    if desired.digest != run.desired.digest {
+                        bail!("{name}: Linux resumed image identity differs");
+                    }
+                    crate::backends::micro::verify_linux_resume(
+                        &scope.ctx.cfg,
+                        &linux_run_key(scope, name, run)?,
+                    )?;
+                }
+                #[cfg(not(target_os = "linux"))]
+                {
+                    let disk_id = run
+                        .disk_id
+                        .as_deref()
+                        .filter(|id| !id.is_empty())
+                        .with_context(|| {
+                            format!("{name}: stopped run has no recorded disk identity")
+                        })?;
+                    api::require_project_disk(
+                        &scope.ctx.cfg,
+                        name,
+                        &scope.owner,
+                        &desired.digest,
+                        &run.generation,
+                    )?;
+                    let disk_path = scope
+                        .ctx
+                        .state
+                        .dir
+                        .join("micro")
+                        .join(name)
+                        .join("disk.json");
+                    if read_created_disk_id(&disk_path, name)? != disk_id {
+                        return Err(invalid(format!("{name}: retained disk identity changed")));
+                    }
                 }
                 "resume"
             }
@@ -2044,6 +2089,75 @@ fn apply_tart_one(
     Ok("running")
 }
 
+#[cfg(target_os = "linux")]
+fn linux_run_key(
+    scope: &ProjectScope,
+    name: &str,
+    run: &MachineRun,
+) -> Result<crate::backends::micro::LinuxLaunchKey> {
+    let disk = run
+        .disk_id
+        .as_ref()
+        .or_else(|| (run.operation.as_deref() == Some("create")).then_some(&run.attempt_id))
+        .context("Linux launch requires its exact recorded disk")?;
+    let key = crate::backends::micro::LinuxLaunchKey {
+        name: name.into(),
+        owner: scope.owner.clone(),
+        generation: run.generation.clone(),
+        attempt: run.attempt_id.clone(),
+        disk: disk.clone(),
+        image_digest: run.desired.digest.clone(),
+    };
+    key.verify()?;
+    Ok(key)
+}
+
+#[cfg(target_os = "linux")]
+fn observe_linux_ready(
+    scope: &ProjectScope,
+    name: &str,
+    run: &MachineRun,
+    exec: bool,
+    deadline: Instant,
+) -> Result<String> {
+    let key = linux_run_key(scope, name, run)?;
+    let expected = api::StartingProjectRun {
+        name,
+        owner: &key.owner,
+        generation: &key.generation,
+        attempt_id: &key.attempt,
+        disk_id: Some(&key.disk),
+        image_digest: &key.image_digest,
+    };
+    confirm_linux_ready_before_deadline(exec, deadline, Instant::now, || {
+        api::observe_starting_project_run(&scope.ctx.cfg, &expected, deadline)
+    })
+    .with_context(|| format!("{name}: Linux guest lacks exact Ready evidence"))?;
+    Ok(key.disk)
+}
+
+#[cfg(target_os = "linux")]
+fn confirm_linux_ready_before_deadline(
+    exec: bool,
+    deadline: Instant,
+    now: impl Fn() -> Instant,
+    observe: impl FnOnce() -> Result<api::ProjectStartObservation>,
+) -> Result<()> {
+    if now() >= deadline {
+        bail!("Linux final readiness deadline elapsed");
+    }
+    let observation = observe()?;
+    if now() >= deadline {
+        bail!("Linux final readiness deadline elapsed; state preserved");
+    }
+    match observation {
+        api::ProjectStartObservation::Runtime(Some(observed)) if observed.state == "running" => {
+            guest_ready(observed.capabilities, exec).map_err(anyhow::Error::msg)
+        }
+        _ => bail!("Linux guest lacks the exact Ready observation"),
+    }
+}
+
 /// The microVM branch of one apply action (Apple Virtualization and
 /// Firecracker through the pinned vmicro binary).
 // Structural debt (r11-s4c inventory): long orchestration function; a behavior-preserving split needs its own reviewed brief.
@@ -2058,27 +2172,41 @@ fn apply_micro_one(
     let name = name.to_owned();
     if matches!(action, Action::Keep | Action::UpdatePolicy) {
         let run_snapshot = &current.machines[&name];
-        let observation = api::observe_project_run_detail(
-            &scope.ctx.cfg,
+        #[cfg(target_os = "linux")]
+        observe_linux_ready(
+            scope,
             &name,
-            &scope.owner,
-            &run_snapshot.generation,
-            &run_snapshot.attempt_id,
-        )?;
-        let Some(observation) = observation else {
-            bail!(
-                "{name}: guest is not running; state remains {:?}",
-                run_snapshot.phase
-            );
-        };
-        if observation.state != "running" {
-            bail!(
-                "{name}: guest is not running; state remains {:?}",
-                run_snapshot.phase
-            );
+            run_snapshot,
+            spec.exec,
+            Instant::now() + Duration::from_secs(4),
+        )
+        .kind_with(Failure::Uncertain, || {
+            format!("{name}: exact Linux Ready observation failed; state preserved")
+        })?;
+        #[cfg(not(target_os = "linux"))]
+        {
+            let observation = api::observe_project_run_detail(
+                &scope.ctx.cfg,
+                &name,
+                &scope.owner,
+                &run_snapshot.generation,
+                &run_snapshot.attempt_id,
+            )?;
+            let Some(observation) = observation else {
+                bail!(
+                    "{name}: guest is not running; state remains {:?}",
+                    run_snapshot.phase
+                );
+            };
+            if observation.state != "running" {
+                bail!(
+                    "{name}: guest is not running; state remains {:?}",
+                    run_snapshot.phase
+                );
+            }
+            guest_ready(observation.capabilities, spec.exec)
+                .map_err(|reason| anyhow::anyhow!("{name}: {reason}; state remains Ready"))?;
         }
-        guest_ready(observation.capabilities, spec.exec)
-            .map_err(|reason| anyhow::anyhow!("{name}: {reason}; state remains Ready"))?;
         let run = machine_mut(current, &name)?;
         run.phase = Phase::Ready;
         run.desired.exec = spec.exec;
@@ -2087,50 +2215,67 @@ fn apply_micro_one(
     }
     if matches!(action, Action::Recover) {
         let run = &current.machines[&name];
-        let observed = api::observe_project_run_detail(
-            &scope.ctx.cfg,
+        #[cfg(target_os = "linux")]
+        let disk_id = observe_linux_ready(
+            scope,
             &name,
-            &scope.owner,
-            &run.generation,
-            &run.attempt_id,
-        )?;
-        let observation = observed
-            .as_ref()
-            .filter(|o| o.state == "running")
-            .context("recovery guest is not running; state remains Starting")?;
-        guest_ready(observation.capabilities, spec.exec)
-            .map_err(|reason| anyhow::anyhow!("{name}: {reason}; state remains Starting"))?;
-        api::require_project_disk(
-            &scope.ctx.cfg,
-            &name,
-            &scope.owner,
-            &spec.digest,
-            &run.generation,
+            run,
+            spec.exec,
+            Instant::now() + Duration::from_secs(4),
         )
-        .with_context(|| format!("{name}: recovery disk proof failed; state remains Starting"))?;
-        let disk_path = scope
-            .ctx
-            .state
-            .dir
-            .join("micro")
-            .join(&name)
-            .join("disk.json");
-        let disk: serde_json::Value =
-            serde_json::from_slice(&fs::read(&disk_path).with_context(|| {
-                format!("{name}: recovery disk.json missing; state remains Starting")
-            })?)?;
-        let disk_id = disk
-            .get("disk_id")
-            .and_then(serde_json::Value::as_str)
-            .context("recovery disk.json missing disk_id; state remains Starting")?
-            .to_owned();
-        if current.machines[&name]
-            .disk_id
-            .as_deref()
-            .is_some_and(|old| old != disk_id)
-        {
-            bail!("{name}: recovery disk identity mismatch; state remains Starting");
-        }
+        .kind_with(Failure::Uncertain, || {
+            format!("{name}: exact Linux recovery proof failed; state remains Starting")
+        })?;
+        #[cfg(not(target_os = "linux"))]
+        let disk_id = {
+            let observed = api::observe_project_run_detail(
+                &scope.ctx.cfg,
+                &name,
+                &scope.owner,
+                &run.generation,
+                &run.attempt_id,
+            )?;
+            let observation = observed
+                .as_ref()
+                .filter(|o| o.state == "running")
+                .context("recovery guest is not running; state remains Starting")?;
+            guest_ready(observation.capabilities, spec.exec)
+                .map_err(|reason| anyhow::anyhow!("{name}: {reason}; state remains Starting"))?;
+            api::require_project_disk(
+                &scope.ctx.cfg,
+                &name,
+                &scope.owner,
+                &spec.digest,
+                &run.generation,
+            )
+            .with_context(|| {
+                format!("{name}: recovery disk proof failed; state remains Starting")
+            })?;
+            let disk_path = scope
+                .ctx
+                .state
+                .dir
+                .join("micro")
+                .join(&name)
+                .join("disk.json");
+            let disk: serde_json::Value =
+                serde_json::from_slice(&fs::read(&disk_path).with_context(|| {
+                    format!("{name}: recovery disk.json missing; state remains Starting")
+                })?)?;
+            let disk_id = disk
+                .get("disk_id")
+                .and_then(serde_json::Value::as_str)
+                .context("recovery disk.json missing disk_id; state remains Starting")?
+                .to_owned();
+            if current.machines[&name]
+                .disk_id
+                .as_deref()
+                .is_some_and(|old| old != disk_id)
+            {
+                bail!("{name}: recovery disk identity mismatch; state remains Starting");
+            }
+            disk_id
+        };
         let run = machine_mut(current, &name)?;
         run.disk_id = Some(disk_id);
         run.phase = Phase::Ready;
@@ -2151,12 +2296,26 @@ fn apply_micro_one(
                 "{name}: create slot changed after admission; refusing adoption"
             )));
         }
+        let generation = generation()?;
+        let attempt_id = attempt_id()?;
+        #[cfg(target_os = "linux")]
+        crate::backends::micro::require_linux_fresh_engine(
+            &scope.ctx.cfg,
+            &crate::backends::micro::LinuxLaunchKey {
+                name: name.clone(),
+                owner: scope.owner.clone(),
+                generation: generation.clone(),
+                attempt: attempt_id.clone(),
+                disk: attempt_id.clone(),
+                image_digest: spec.digest.clone(),
+            },
+        )?;
         current.machines.insert(
             name.clone(),
             MachineRun {
                 desired: spec.clone(),
-                generation: generation()?,
-                attempt_id: attempt_id()?,
+                generation,
+                attempt_id,
                 disk_id: None,
                 operation: Some("create".into()),
                 phase: Phase::CreatePending,
@@ -2171,6 +2330,18 @@ fn apply_micro_one(
         || prior_phase == Phase::Prepared && current.machines[&name].disk_id.is_none();
     let resuming = matches!(prior_phase, Phase::Stopped | Phase::ResumePending)
         || (prior_phase == Phase::Prepared && current.machines[&name].disk_id.is_some());
+    #[cfg(target_os = "linux")]
+    let predecessor = if resuming {
+        if prior_phase != Phase::Stopped {
+            bail!("{name}: Linux Resume requires an exact stopped attempt; no retry");
+        }
+        let key = linux_run_key(scope, &name, &current.machines[&name])?;
+        let terminal = crate::backends::micro::verify_linux_resume(&scope.ctx.cfg, &key)?;
+        Some((key.attempt, terminal))
+    } else {
+        None
+    };
+    #[cfg(not(target_os = "linux"))]
     if resuming {
         api::require_project_disk(
             &scope.ctx.cfg,
@@ -2199,7 +2370,12 @@ fn apply_micro_one(
     let run = machine_mut(current, &name)?;
     run.desired.exec = spec.exec;
     if !matches!(action, Action::Create) {
-        run.attempt_id = attempt_id()?;
+        let fresh_attempt = attempt_id()?;
+        #[cfg(target_os = "linux")]
+        if fresh_attempt == run.attempt_id {
+            bail!("{name}: Linux Resume requires a new attempt identity");
+        }
+        run.attempt_id = fresh_attempt;
     }
     if create_intent {
         run.phase = Phase::CreatePending;
@@ -2228,8 +2404,16 @@ fn apply_micro_one(
             Some(&spec.digest),
         )?;
     }
+    #[cfg(target_os = "linux")]
+    if let Some((prior, terminal)) = predecessor {
+        crate::backends::micro::set_linux_resume_predecessor(cfg, &name, &prior, &terminal)?;
+    }
     api::set_project_spawn_intent(cfg, &name, if resuming { "resume" } else { "create" })?;
     api::set_project_attempt(cfg, &name, &current.machines[&name].attempt_id)?;
+    #[cfg(target_os = "linux")]
+    if !resuming {
+        api::set_expected_disk_id(cfg, &name, &current.machines[&name].attempt_id)?;
+    }
     if resuming {
         api::set_expected_disk_id(
             cfg,
@@ -2273,30 +2457,45 @@ fn apply_micro_one(
             owner: &scope.owner,
             generation: &run.generation,
             attempt_id: &run.attempt_id,
+            #[cfg(not(target_os = "linux"))]
             disk_id: run.disk_id.as_deref(),
+            #[cfg(target_os = "linux")]
+            disk_id: Some(run.disk_id.as_deref().unwrap_or(&run.attempt_id)),
+            #[cfg(target_os = "linux")]
+            image_digest: &run.desired.digest,
         };
+        let ready_deadline = Instant::now() + Duration::from_secs(35);
         wait_for_starting_guest(
             &name,
             spec.exec,
-            Instant::now() + Duration::from_secs(35),
+            ready_deadline,
             |deadline| api::observe_starting_project_run(&scope.ctx.cfg, &expected, deadline),
             Instant::now,
             std::thread::sleep,
         )?;
+        #[cfg(target_os = "linux")]
+        let proven_disk = observe_linux_ready(scope, &name, run, spec.exec, ready_deadline)?;
         complete_start_after_agent(
             machine_mut(current, &name)?,
             || {
-                if resuming {
-                    return Ok(None);
+                #[cfg(target_os = "linux")]
+                {
+                    Ok((!resuming).then_some(proven_disk))
                 }
-                let disk_path = scope
-                    .ctx
-                    .state
-                    .dir
-                    .join("micro")
-                    .join(&name)
-                    .join("disk.json");
-                read_created_disk_id(&disk_path, &name).map(Some)
+                #[cfg(not(target_os = "linux"))]
+                {
+                    if resuming {
+                        return Ok(None);
+                    }
+                    let disk_path = scope
+                        .ctx
+                        .state
+                        .dir
+                        .join("micro")
+                        .join(&name)
+                        .join("disk.json");
+                    read_created_disk_id(&disk_path, &name).map(Some)
+                }
             },
             event_time_ms,
         )?;
@@ -2446,10 +2645,38 @@ impl StopOutput {
     }
 }
 
+#[cfg(target_os = "linux")]
+fn linux_stop_admission(current: &ProjectState, force: bool) -> Result<()> {
+    if current
+        .machines
+        .values()
+        .any(|run| !run.is_utm() && !tart::is_tart(run))
+    {
+        return exit::fail(
+            if force {
+                Failure::Denied
+            } else {
+                Failure::Unsupported
+            },
+            if force {
+                "Linux --force Stop is refused before changing project state"
+            } else {
+                "Linux Stop is on HOLD pending exact qualified terminal transaction"
+            },
+        );
+    }
+    Ok(())
+}
+
 fn stop(scope: &ProjectScope, force: bool) -> Result<i32> {
-    reject_utm_manifest_mutation(scope, &scope.read()?)?;
+    let before = scope.read()?;
+    reject_utm_manifest_mutation(scope, &before)?;
+    #[cfg(target_os = "linux")]
+    linux_stop_admission(&before, force)?;
     let _guard = scope.lock()?;
     let mut current = scope.read()?;
+    #[cfg(target_os = "linux")]
+    linux_stop_admission(&current, force)?;
     let targets = stop_targets(scope, &current, false)?;
     stop_admitted(scope, &mut current, targets, force, &mut StopOutput::Cli)
 }
@@ -2463,6 +2690,8 @@ fn stop_targets(
     verified_only: bool,
 ) -> Result<Vec<StopTarget>> {
     reject_utm_manifest_mutation(scope, current)?;
+    #[cfg(target_os = "linux")]
+    linux_stop_admission(current, false)?;
     // Every machine is admitted before the first effect: one that cannot be
     // confirmed stops the whole command with nothing changed.
     let mut targets = Vec::new();
@@ -2588,6 +2817,8 @@ fn stop_admitted(
     force: bool,
     output: &mut StopOutput,
 ) -> Result<i32> {
+    #[cfg(target_os = "linux")]
+    linux_stop_admission(current, force)?;
     let total = targets.len();
     let mut stopped = 0usize;
     for (
@@ -2630,6 +2861,8 @@ fn stop_one(
     force: bool,
     tart_identity: Option<tart_backend::ProcessIdentity>,
 ) -> Result<()> {
+    #[cfg(target_os = "linux")]
+    linux_stop_admission(current, force)?;
     if stop_runtime {
         // A UTM `--force` refusal is a policy refusal before any effect:
         // refuse before the `Stopping` phase is recorded so a refused
@@ -4268,6 +4501,107 @@ mod readiness_deadline_tests {
                 ..Default::default()
             },
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_final_ready_after_deadline_never_authorizes_phase_change() {
+        let started = Instant::now();
+        let deadline = started + Duration::from_millis(10);
+        let now = Cell::new(started);
+        let running = || {
+            api::ProjectStartObservation::Runtime(Some(api::ProjectRunObservation {
+                state: "running".into(),
+                attempt_id: Some("b".repeat(32)),
+                capabilities: crate::backends::micro::AgentCapabilities {
+                    peer_v2: true,
+                    exec2: true,
+                    flush: true,
+                },
+            }))
+        };
+        assert!(
+            confirm_linux_ready_before_deadline(true, deadline, || now.get(), || Ok(running()))
+                .is_ok()
+        );
+        let run = pending_run();
+        assert!(
+            confirm_linux_ready_before_deadline(
+                true,
+                deadline,
+                || now.get(),
+                || {
+                    now.set(deadline);
+                    Ok(running())
+                }
+            )
+            .is_err()
+        );
+        assert_eq!(run.phase, Phase::Starting);
+        assert!(run.disk_id.is_none());
+        assert!(run.launch_events.ready_ms.is_none());
+    }
+
+    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+    #[test]
+    fn linux_reserved_project_name_refused_before_image_or_state_access() {
+        let scratch = crate::testutil::TempDir::new(&std::env::temp_dir(), "linux-project-name");
+        let root = scratch.join("no-image-or-state");
+        for name in [
+            "terminals",
+            "vz-stop",
+            "firecracker",
+            "vmicro.log",
+            "workspace-example",
+        ] {
+            let spec = MachineSpec {
+                name: name.into(),
+                mode: Some("micro".into()),
+                driver: Some("micro".into()),
+                profile: None,
+                image: Some("absent".into()),
+                image_digest: None,
+                cpu: None,
+                memory_mib: None,
+                disk_gb: None,
+                readiness: None,
+                policy_network: None,
+                policy_transfer: None,
+                policy_exec: None,
+                policy_tty: None,
+                ttl: None,
+                target: None,
+                depends_on: vec![],
+                services: vec![],
+            };
+            assert!(
+                decide_machine(&root, spec)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("invalid managed Linux instance name")
+            );
+            assert!(!root.exists());
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_stop_admission_refuses_force_and_unqualified_stop_before_phase_change() {
+        let mut current = ProjectState {
+            owner: format!("p{}", "a".repeat(64)),
+            machines: BTreeMap::new(),
+        };
+        current.machines.insert("worker".into(), pending_run());
+        let before = serde_json::to_vec(&current).unwrap();
+        assert_eq!(
+            exit::exit_code(&linux_stop_admission(&current, true).unwrap_err()),
+            Failure::Denied.code()
+        );
+        assert_eq!(
+            exit::exit_code(&linux_stop_admission(&current, false).unwrap_err()),
+            Failure::Unsupported.code()
+        );
+        assert_eq!(serde_json::to_vec(&current).unwrap(), before);
     }
 
     #[test]

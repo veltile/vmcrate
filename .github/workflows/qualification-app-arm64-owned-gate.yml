@@ -1,8 +1,8 @@
-name: Application Linux ARM64 owned metadata qualification
+name: Application Linux ARM64 owned readiness qualification
 
 on:
   push:
-    branches: [ci/qualification-app-arm64-owned-metadata-r4]
+    branches: [ci/qualification-app-arm64-owned-readiness-r1]
 
 permissions:
   contents: read
@@ -12,14 +12,14 @@ jobs:
     if: >-
       github.repository == 'veltile/vmcrate' &&
       github.event_name == 'push' &&
-      github.ref == 'refs/heads/ci/qualification-app-arm64-owned-metadata-r4' &&
+      github.ref == 'refs/heads/ci/qualification-app-arm64-owned-readiness-r1' &&
       github.event.created == true &&
       github.run_attempt == 1
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 40
     env:
-      BASE_SHA: 45a42a0f4d25b7dcb378c7750dfa2ea876f3a8b7
-      PRODUCT_TREE: 93a557ce4076de4de1c8ade7348a858d3a0df3e4
+      BASE_SHA: a5598bb1021a968fe36ba160d6c9557ee51b4cbe
+      PRODUCT_TREE: 623d27a7cf985bcde109bdf68d22caa252f5c49e
       TOOLCHAIN: 1.100.1-aarch64-unknown-linux-gnu
       RUST_COMMIT: 20ddd01716a87c0fcf06ae4752d85a4abc15bcdf
       LC_ALL: C
@@ -34,7 +34,7 @@ jobs:
         shell: bash
         run: |
           test "$GITHUB_REPOSITORY:$GITHUB_EVENT_NAME:$GITHUB_REF:$GITHUB_RUN_ATTEMPT" = \
-            "veltile/vmcrate:push:refs/heads/ci/qualification-app-arm64-owned-metadata-r4:1"
+            "veltile/vmcrate:push:refs/heads/ci/qualification-app-arm64-owned-readiness-r1:1"
           test "$(uname -s):$(uname -m)" = Linux:aarch64
           test "$(id -u)" -ne 0
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
@@ -64,8 +64,8 @@ jobs:
           printf 'commit %s\nparent %s\nproduct-tree %s\nrunner %s\nrun %s\nattempt %s\n' \
             "$GITHUB_SHA" "$BASE_SHA" "$PRODUCT_TREE" "$(uname -s -m)" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" > "$logs/source.txt"
           cp tests/inventory.txt "$logs/inventory-spec.txt"
-          printf 'prior native gate run 51978757903; measured total 304\n' > "$logs/inventory-transition.txt"
-          printf 'Current tree intentionally fences generic Linux Stop and retirement; prior non-Linux positive fixtures are retained on those hosts. Current count is measured, not asserted as prior count. Existing inventory floors are unchanged.\n' >> "$logs/inventory-transition.txt"
+          printf 'prior exact metadata R4 native run 51982515386; 311 passed (241 library +70 other), nine additive readiness tests; expected 320\n' > "$logs/inventory-transition.txt"
+          printf 'R4 sorted exact passing-test-line SHA256 495989d1ac97d113f1cf4d8660d5e0bfae10978a7da6d8080ba6a765a50c4053; all prior names and inventory floors retained. Growth remains fenced and Stop/retirement remain on HOLD. No provider or VM execution.\n' >> "$logs/inventory-transition.txt"
           {
             uname -srm
             id -u
@@ -138,6 +138,32 @@ jobs:
               grep -Fx "test project_metrics_lane::$name ... ok" "$1"
             done
           ' _ "$logs/test.txt"
+          printf '%s\n' \
+            'test backends::micro::tests::managed_linux_binding_rejects_partial_foreign_or_zero_identity ... ok' \
+            'test backends::micro::tests::managed_linux_supervisor_requires_real_success_exit_within_one_budget ... ok' \
+            'test backends::micro::app_metadata_linux::launch_evidence::tests::exact_held_launch_refuses_other_owner_disk_process_partial_commit_and_stop ... ok' \
+            'test backends::micro::app_metadata_linux::launch_evidence::tests::provider_directory_accepts_owned_0755_and_refuses_mutable_foreign_or_linked ... ok' \
+            'test backends::micro::app_metadata_linux::launch_evidence::tests::resume_requires_exact_prior_terminal_commit_disk_and_sequential_same_boot_attempt ... ok' \
+            'test backends::micro::app_metadata_linux::launch_evidence::tests::managed_names_and_exact_sibling_history_are_fail_closed_without_effects ... ok' \
+            'test commands::project::lifecycle::readiness_deadline_tests::linux_final_ready_after_deadline_never_authorizes_phase_change ... ok' \
+            'test commands::project::lifecycle::readiness_deadline_tests::linux_reserved_project_name_refused_before_image_or_state_access ... ok' \
+            'test commands::project::lifecycle::readiness_deadline_tests::linux_stop_admission_refuses_force_and_unqualified_stop_before_phase_change ... ok' \
+            > "$logs/readiness-test-names.txt"
+          capture owned-readiness-regressions 2m bash -ec '
+            test "$(wc -l < "$2")" -eq 9
+            while IFS= read -r expected; do
+              test "$(grep -Fxc "$expected" "$1")" -eq 1
+              grep -Fx "$expected" "$1"
+            done < "$2"
+          ' _ "$logs/test.txt" "$logs/readiness-test-names.txt"
+          capture owned-readiness-inventory 2m bash -ec '
+            grep -E "^test .* \.\.\. ok$" "$1" | LC_ALL=C sort > "$2/all-passing-test-names.txt"
+            test "$(wc -l < "$2/all-passing-test-names.txt")" -eq 320
+            grep -Fvx -f "$2/readiness-test-names.txt" "$2/all-passing-test-names.txt" > "$2/prior-passing-test-names.txt"
+            test "$(wc -l < "$2/prior-passing-test-names.txt")" -eq 311
+            printf "%s  %s\n" "495989d1ac97d113f1cf4d8660d5e0bfae10978a7da6d8080ba6a765a50c4053" "$2/prior-passing-test-names.txt" | sha256sum -c -
+            python3 -I -c "import json,sys; d=json.load(open(sys.argv[1])); c=d[\"counts\"]; assert not d[\"parse_errors\"]; assert len(c)==19; assert c[\"lib:vmcrate\"][\"passed\"]==250; assert sum(v[\"passed\"] for v in c.values())==320; assert not any(v[\"failed\"] for v in c.values()); print(\"19 targets, 250 library, 320 total; 311 exact prior names plus 9 readiness\")" "$2/target-counts.txt"
+          ' _ "$logs/test.txt" "$logs"
           capture doc-test 4m cargo "+$TOOLCHAIN" test --workspace --locked --doc --all-features
           capture lint-audit 15m bash scripts/check.sh --lint-audit
           capture sbom 3m python3 -I -B scripts/test-sbom.py
@@ -180,7 +206,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
-          name: application-quality-linux-arm64-owned-metadata-r4
+          name: application-quality-linux-arm64-owned-readiness-r1
           path: ${{ runner.temp }}/application-quality
           if-no-files-found: warn
           retention-days: 7
