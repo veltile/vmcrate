@@ -662,6 +662,7 @@ pub(crate) fn purge_bound(
     Ok(())
 }
 
+#[cfg(not(target_os = "linux"))]
 #[allow(clippy::redundant_pub_crate)]
 pub(crate) fn require_project_disk(
     cfg: &Config,
@@ -686,6 +687,7 @@ pub(crate) fn require_project_disk(
 /// VZ retains an overlay in the instance directory. Neither is recreated on
 /// resume. The project separately compares disk.json to its recorded disk ID,
 /// and vmicro repeats the provider-specific checks before attaching the disk.
+#[cfg(any(test, not(target_os = "linux")))]
 fn require_retained_project_disk(
     root: &Path,
     name: &str,
@@ -1088,7 +1090,7 @@ fn validate_linux_launch_record(
     cfg: &Config,
     name: &str,
     record: &BTreeMap<String, String>,
-) -> Result<LinuxLaunchKey> {
+) -> Result<()> {
     let intent = instance_value(record, "PROJECT_INTENT")
         .context("Linux generic spawn is on HOLD; exact managed launch required")?;
     let key = linux_key_from_record(name, record)?;
@@ -1113,15 +1115,15 @@ fn validate_linux_launch_record(
             {
                 bail!("Linux Resume requires a fresh attempt and the exact prior terminal");
             }
-            let mut prior = key.clone();
-            prior.attempt = previous.to_owned();
+            let mut prior = key;
+            previous.clone_into(&mut prior.attempt);
             if verify_terminal_observation(cfg, &prior)? != digest {
                 bail!("Linux Resume prior qualified terminal changed");
             }
         }
         _ => bail!("invalid managed Linux launch intent; preserving metadata"),
     }
-    Ok(key)
+    Ok(())
 }
 
 /// Host-side delegation metadata as written by [`set_delegation`]. Unknown

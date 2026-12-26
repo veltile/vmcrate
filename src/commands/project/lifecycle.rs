@@ -1398,6 +1398,20 @@ fn apply_registry(scope: &ProjectScope) -> Result<(ProjectState, Option<[u8; 32]
     Ok((scope.decode_state(bytes)?, fingerprint))
 }
 
+#[cfg(target_os = "linux")]
+fn verify_linux_resume_admission(
+    scope: &ProjectScope,
+    name: &str,
+    run: &MachineRun,
+    desired: &DesiredMachine,
+) -> Result<()> {
+    if desired.digest != run.desired.digest {
+        bail!("{name}: Linux resumed image identity differs");
+    }
+    crate::backends::micro::verify_linux_resume(&scope.ctx.cfg, &linux_run_key(scope, name, run)?)?;
+    Ok(())
+}
+
 /// Reject interrupted starts and policy changes rather than implicitly
 /// confirming them through a create/resume dialog. Registration and runtime
 /// proofs are read-only here; the backend repeats its own checks at execution.
@@ -1437,15 +1451,7 @@ fn fence_apply_actions(
                     .get(name)
                     .context("fenced action missing validated specification")?;
                 #[cfg(target_os = "linux")]
-                {
-                    if desired.digest != run.desired.digest {
-                        bail!("{name}: Linux resumed image identity differs");
-                    }
-                    crate::backends::micro::verify_linux_resume(
-                        &scope.ctx.cfg,
-                        &linux_run_key(scope, name, run)?,
-                    )?;
-                }
+                verify_linux_resume_admission(scope, name, run, desired)?;
                 #[cfg(not(target_os = "linux"))]
                 {
                     let disk_id = run
@@ -2158,6 +2164,74 @@ fn confirm_linux_ready_before_deadline(
     }
 }
 
+#[cfg(target_os = "linux")]
+fn linux_resume_predecessor(
+    scope: &ProjectScope,
+    name: &str,
+    run: &MachineRun,
+    resuming: bool,
+) -> Result<Option<(String, String)>> {
+    if !resuming {
+        return Ok(None);
+    }
+    if run.phase != Phase::Stopped {
+        bail!("{name}: Linux Resume requires an exact stopped attempt; no retry");
+    }
+    let key = linux_run_key(scope, name, run)?;
+    let terminal = crate::backends::micro::verify_linux_resume(&scope.ctx.cfg, &key)?;
+    Ok(Some((key.attempt, terminal)))
+}
+
+fn maintain_micro_ready(
+    scope: &ProjectScope,
+    current: &mut ProjectState,
+    name: &str,
+    action: Action,
+    spec: &DesiredMachine,
+) -> Result<&'static str> {
+    let run_snapshot = &current.machines[name];
+    #[cfg(target_os = "linux")]
+    observe_linux_ready(
+        scope,
+        name,
+        run_snapshot,
+        spec.exec,
+        Instant::now() + Duration::from_secs(4),
+    )
+    .kind_with(Failure::Uncertain, || {
+        format!("{name}: exact Linux Ready observation failed; state preserved")
+    })?;
+    #[cfg(not(target_os = "linux"))]
+    {
+        let observation = api::observe_project_run_detail(
+            &scope.ctx.cfg,
+            name,
+            &scope.owner,
+            &run_snapshot.generation,
+            &run_snapshot.attempt_id,
+        )?;
+        let Some(observation) = observation else {
+            bail!(
+                "{name}: guest is not running; state remains {:?}",
+                run_snapshot.phase
+            );
+        };
+        if observation.state != "running" {
+            bail!(
+                "{name}: guest is not running; state remains {:?}",
+                run_snapshot.phase
+            );
+        }
+        guest_ready(observation.capabilities, spec.exec)
+            .map_err(|reason| anyhow::anyhow!("{name}: {reason}; state remains Ready"))?;
+    }
+    let run = machine_mut(current, name)?;
+    run.phase = Phase::Ready;
+    run.desired.exec = spec.exec;
+    scope.save(current)?;
+    Ok(action.label())
+}
+
 /// The microVM branch of one apply action (Apple Virtualization and
 /// Firecracker through the pinned vmicro binary).
 // Structural debt (r11-s4c inventory): long orchestration function; a behavior-preserving split needs its own reviewed brief.
@@ -2171,47 +2245,7 @@ fn apply_micro_one(
 ) -> Result<&'static str> {
     let name = name.to_owned();
     if matches!(action, Action::Keep | Action::UpdatePolicy) {
-        let run_snapshot = &current.machines[&name];
-        #[cfg(target_os = "linux")]
-        observe_linux_ready(
-            scope,
-            &name,
-            run_snapshot,
-            spec.exec,
-            Instant::now() + Duration::from_secs(4),
-        )
-        .kind_with(Failure::Uncertain, || {
-            format!("{name}: exact Linux Ready observation failed; state preserved")
-        })?;
-        #[cfg(not(target_os = "linux"))]
-        {
-            let observation = api::observe_project_run_detail(
-                &scope.ctx.cfg,
-                &name,
-                &scope.owner,
-                &run_snapshot.generation,
-                &run_snapshot.attempt_id,
-            )?;
-            let Some(observation) = observation else {
-                bail!(
-                    "{name}: guest is not running; state remains {:?}",
-                    run_snapshot.phase
-                );
-            };
-            if observation.state != "running" {
-                bail!(
-                    "{name}: guest is not running; state remains {:?}",
-                    run_snapshot.phase
-                );
-            }
-            guest_ready(observation.capabilities, spec.exec)
-                .map_err(|reason| anyhow::anyhow!("{name}: {reason}; state remains Ready"))?;
-        }
-        let run = machine_mut(current, &name)?;
-        run.phase = Phase::Ready;
-        run.desired.exec = spec.exec;
-        scope.save(current)?;
-        return Ok(action.label());
+        return maintain_micro_ready(scope, current, &name, action, spec);
     }
     if matches!(action, Action::Recover) {
         let run = &current.machines[&name];
@@ -2331,16 +2365,7 @@ fn apply_micro_one(
     let resuming = matches!(prior_phase, Phase::Stopped | Phase::ResumePending)
         || (prior_phase == Phase::Prepared && current.machines[&name].disk_id.is_some());
     #[cfg(target_os = "linux")]
-    let predecessor = if resuming {
-        if prior_phase != Phase::Stopped {
-            bail!("{name}: Linux Resume requires an exact stopped attempt; no retry");
-        }
-        let key = linux_run_key(scope, &name, &current.machines[&name])?;
-        let terminal = crate::backends::micro::verify_linux_resume(&scope.ctx.cfg, &key)?;
-        Some((key.attempt, terminal))
-    } else {
-        None
-    };
+    let predecessor = linux_resume_predecessor(scope, &name, &current.machines[&name], resuming)?;
     #[cfg(not(target_os = "linux"))]
     if resuming {
         api::require_project_disk(

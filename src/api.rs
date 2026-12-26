@@ -183,6 +183,7 @@ pub(crate) fn validate_project_disk(
     backends::micro::validate_project_disk(cfg, name, owner, digest)
 }
 
+#[cfg(not(target_os = "linux"))]
 pub(crate) fn require_project_disk(
     cfg: &Config,
     name: &str,

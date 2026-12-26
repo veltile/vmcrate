@@ -2,7 +2,7 @@ name: Application Linux ARM64 owned readiness qualification
 
 on:
   push:
-    branches: [ci/qualification-app-arm64-owned-readiness-r1]
+    branches: [ci/qualification-app-arm64-owned-readiness-r2]
 
 permissions:
   contents: read
@@ -12,14 +12,14 @@ jobs:
     if: >-
       github.repository == 'veltile/vmcrate' &&
       github.event_name == 'push' &&
-      github.ref == 'refs/heads/ci/qualification-app-arm64-owned-readiness-r1' &&
+      github.ref == 'refs/heads/ci/qualification-app-arm64-owned-readiness-r2' &&
       github.event.created == true &&
       github.run_attempt == 1
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 40
     env:
-      BASE_SHA: a5598bb1021a968fe36ba160d6c9557ee51b4cbe
-      PRODUCT_TREE: 623d27a7cf985bcde109bdf68d22caa252f5c49e
+      BASE_SHA: 22d08e5769df842c577dce2c61cc7f228eb6c0ef
+      PRODUCT_TREE: b80ce7f37f6e7c1f423338165fee6dab9aa36e60
       TOOLCHAIN: 1.100.1-aarch64-unknown-linux-gnu
       RUST_COMMIT: 20ddd01716a87c0fcf06ae4752d85a4abc15bcdf
       LC_ALL: C
@@ -34,7 +34,7 @@ jobs:
         shell: bash
         run: |
           test "$GITHUB_REPOSITORY:$GITHUB_EVENT_NAME:$GITHUB_REF:$GITHUB_RUN_ATTEMPT" = \
-            "veltile/vmcrate:push:refs/heads/ci/qualification-app-arm64-owned-readiness-r1:1"
+            "veltile/vmcrate:push:refs/heads/ci/qualification-app-arm64-owned-readiness-r2:1"
           test "$(uname -s):$(uname -m)" = Linux:aarch64
           test "$(id -u)" -ne 0
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
@@ -65,6 +65,7 @@ jobs:
             "$GITHUB_SHA" "$BASE_SHA" "$PRODUCT_TREE" "$(uname -s -m)" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" > "$logs/source.txt"
           cp tests/inventory.txt "$logs/inventory-spec.txt"
           printf 'prior exact metadata R4 native run 51982515386; 311 passed (241 library +70 other), nine additive readiness tests; expected 320\n' > "$logs/inventory-transition.txt"
+          printf 'Readiness R1 run 51983289318 failed to compile a test fixture and failed strict lint; no test passes claimed. R2 corrects those diagnostics without changing the required 311 prior plus nine new tests.\n' >> "$logs/inventory-transition.txt"
           printf 'R4 sorted exact passing-test-line SHA256 495989d1ac97d113f1cf4d8660d5e0bfae10978a7da6d8080ba6a765a50c4053; all prior names and inventory floors retained. Growth remains fenced and Stop/retirement remain on HOLD. No provider or VM execution.\n' >> "$logs/inventory-transition.txt"
           {
             uname -srm
@@ -206,7 +207,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
-          name: application-quality-linux-arm64-owned-readiness-r1
+          name: application-quality-linux-arm64-owned-readiness-r2
           path: ${{ runner.temp }}/application-quality
           if-no-files-found: warn
           retention-days: 7

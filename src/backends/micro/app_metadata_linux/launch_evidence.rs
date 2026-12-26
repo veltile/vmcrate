@@ -936,9 +936,10 @@ mod tests {
             commit_sha,
             ..
         } = fixture;
+        let request_id = [1_u8; 16];
         let mut stop = json!({"schema":"veltile.dev/firecracker-stop-intent/v2","name":key.name,
             "owner":key.owner,"generation":key.generation,"attempt":key.attempt,"disk":key.disk,
-            "provider":provider,"launch_commit_sha256":commit_sha,"flush":"requested","request_id":json!([1_u8;16]),
+            "provider":provider,"launch_commit_sha256":commit_sha,"flush":"requested","request_id":request_id,
             "guest_budget_ms":8000,"stop_intent_sha256":null,"guest_ack_sha256":null,"child_wait_sha256":null,"evidence":null});
         let stop_sha = write_record(locks, key, "firecracker-stop-intent.json", &stop)?;
         assert!(active(cfg, key, 42, spec, None).is_err());
@@ -946,7 +947,7 @@ mod tests {
         stop["schema"] = json!("veltile.dev/firecracker-terminal/v2");
         stop["flush"] = json!("confirmed");
         stop["stop_intent_sha256"] = json!(stop_sha);
-        stop["guest_ack_sha256"] = json!(ack_hash(key, nonce, [1; 16])?);
+        stop["guest_ack_sha256"] = json!(ack_hash(key, nonce, request_id)?);
         stop["evidence"] = json!("guest-quiesce-sync-ack-plus-held-pidfd-exit");
         write_record(locks, key, "firecracker-terminal.json", &stop)?;
         let wait_sha = write_record(
