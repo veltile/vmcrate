@@ -97,7 +97,7 @@ impl AdmissionSeal {
     fn verify(&self, held: &Record) -> Result<()> {
         if !hex(&self.raw_sha256, 64)
             || hash(&held.raw) != self.raw_sha256
-            || Identity::read(&held.file)? != self.intent
+            || read_identity(&held.file)? != self.intent
         {
             bail!("durable Stop admission differs from independently persisted seal");
         }
@@ -105,41 +105,39 @@ impl AdmissionSeal {
     }
 }
 
-impl Identity {
-    fn read(file: &File) -> Result<Self> {
-        const FLAGS: u32 = libc::STATX_BASIC_STATS | libc::STATX_BTIME | libc::STATX_MNT_ID;
-        let mut stat = MaybeUninit::<libc::statx>::uninit();
-        // SAFETY: live held fd, empty static name, writable statx output.
-        if unsafe {
-            libc::statx(
-                file.as_raw_fd(),
-                c"".as_ptr(),
-                libc::AT_EMPTY_PATH | libc::AT_SYMLINK_NOFOLLOW,
-                FLAGS,
-                stat.as_mut_ptr(),
-            )
-        } != 0
-        {
-            return Err(std::io::Error::last_os_error().into());
-        }
-        // SAFETY: statx reported successful initialization.
-        let stat = unsafe { stat.assume_init() };
-        if stat.stx_mask & FLAGS != FLAGS
-            || stat.stx_ino == 0
-            || stat.stx_mnt_id == 0
-            || stat.stx_btime.tv_nsec >= 1_000_000_000
-            || (stat.stx_btime.tv_sec == 0 && stat.stx_btime.tv_nsec == 0)
-        {
-            bail!("durable Stop scope lacks inode, mount or birth identity");
-        }
-        Ok(Self {
-            device: libc::makedev(stat.stx_dev_major, stat.stx_dev_minor),
-            inode: stat.stx_ino,
-            mount: stat.stx_mnt_id,
-            birth_seconds: stat.stx_btime.tv_sec,
-            birth_nanos: stat.stx_btime.tv_nsec,
-        })
+fn read_identity(file: &File) -> Result<Identity> {
+    const FLAGS: u32 = libc::STATX_BASIC_STATS | libc::STATX_BTIME | libc::STATX_MNT_ID;
+    let mut stat = MaybeUninit::<libc::statx>::uninit();
+    // SAFETY: live held fd, empty static name, writable statx output.
+    if unsafe {
+        libc::statx(
+            file.as_raw_fd(),
+            c"".as_ptr(),
+            libc::AT_EMPTY_PATH | libc::AT_SYMLINK_NOFOLLOW,
+            FLAGS,
+            stat.as_mut_ptr(),
+        )
+    } != 0
+    {
+        return Err(std::io::Error::last_os_error().into());
     }
+    // SAFETY: statx reported successful initialization.
+    let stat = unsafe { stat.assume_init() };
+    if stat.stx_mask & FLAGS != FLAGS
+        || stat.stx_ino == 0
+        || stat.stx_mnt_id == 0
+        || stat.stx_btime.tv_nsec >= 1_000_000_000
+        || (stat.stx_btime.tv_sec == 0 && stat.stx_btime.tv_nsec == 0)
+    {
+        bail!("durable Stop scope lacks inode, mount or birth identity");
+    }
+    Ok(Identity {
+        device: libc::makedev(stat.stx_dev_major, stat.stx_dev_minor),
+        inode: stat.stx_ino,
+        mount: stat.stx_mnt_id,
+        birth_seconds: stat.stx_btime.tv_sec,
+        birth_nanos: stat.stx_btime.tv_nsec,
+    })
 }
 
 #[derive(Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -155,11 +153,11 @@ struct Custody {
 impl Custody {
     fn read(scope: &AppScope<'_>, journal: &File) -> Result<Self> {
         Ok(Self {
-            root: Identity::read(&scope.slot.root)?,
-            app: Identity::read(&scope.slot.app)?,
-            slot: Identity::read(&scope.slot.dir)?,
-            marker: Identity::read(&scope.marker.file)?,
-            journal: Identity::read(journal)?,
+            root: read_identity(&scope.slot.root)?,
+            app: read_identity(&scope.slot.app)?,
+            slot: read_identity(&scope.slot.dir)?,
+            marker: read_identity(&scope.marker.file)?,
+            journal: read_identity(journal)?,
         })
     }
 }
@@ -407,7 +405,7 @@ impl Fresh<'_> {
 }
 
 /// Exclusive admission under a held project operation lock. Any failure
-/// after O_EXCL keeps the occupied leaf, including interrupted writes or
+/// after `O_EXCL` keeps the occupied leaf, including interrupted writes or
 /// sync failures. Existing leaves always HOLD: never resume a dispatch.
 pub(in crate::backends::micro) fn prepare<'a>(
     cfg: &'a Config,
@@ -440,7 +438,7 @@ pub(in crate::backends::micro) fn prepare<'a>(
     journal.sync_all()?;
     let seal = AdmissionSeal {
         raw_sha256: hash(&raw),
-        intent: Identity::read(&file)?,
+        intent: read_identity(&file)?,
     };
     let held = Held::open(scope, journal, expected)?;
     same_inode(&file, &held.intent.file)?;
