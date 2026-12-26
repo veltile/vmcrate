@@ -82,6 +82,8 @@ const fn mode_checked(mode: u32, exact: bool, required: u32) -> bool {
 pub(super) struct Chain {
     root: File,
     chain: Vec<(CString, Shape, File)>,
+    #[cfg(test)]
+    fixture_root: Option<Box<(std::path::PathBuf, u32)>>,
 }
 
 impl Chain {
@@ -90,7 +92,30 @@ impl Chain {
         Ok(Self {
             root,
             chain: Vec::new(),
+            #[cfg(test)]
+            fixture_root: None,
         })
+    }
+
+    // Test-only root for a newly created, same-user private descriptor
+    // fixture. Production Chain::root always opens the host root; this
+    // constructor is absent from all production builds.
+    #[cfg(test)]
+    pub(super) fn fixture_private(path: &std::path::Path, uid: u32) -> Result<Self> {
+        let root = open_fixture_private(path, uid)?;
+        Ok(Self {
+            root,
+            chain: Vec::new(),
+            fixture_root: Some(Box::new((path.to_path_buf(), uid))),
+        })
+    }
+
+    #[cfg(test)]
+    fn observe_root(&self) -> Result<File> {
+        if let Some((path, uid)) = self.fixture_root.as_deref() {
+            return open_fixture_private(path, *uid);
+        }
+        root()
     }
 
     pub(super) fn last(&self) -> &File {
@@ -106,6 +131,9 @@ impl Chain {
     }
 
     pub(super) fn revalidate(&self) -> Result<()> {
+        #[cfg(test)]
+        let now = self.observe_root()?;
+        #[cfg(not(test))]
         let now = root()?;
         same_inode(&self.root, &now)?;
         native::same_mount(&self.root, &now)?;
@@ -119,6 +147,17 @@ impl Chain {
         }
         Ok(())
     }
+}
+
+#[cfg(test)]
+fn open_fixture_private(path: &std::path::Path, uid: u32) -> Result<File> {
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(path)?;
+    Shape::private_dir(uid).verify(&file)?;
+    native::verify_fs(&file)?;
+    Ok(file)
 }
 
 fn open_root() -> io::Result<File> {

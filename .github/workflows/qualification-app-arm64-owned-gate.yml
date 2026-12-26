@@ -2,7 +2,7 @@ name: Application ARM64 V3 native qualification and static build
 
 on:
   push:
-    branches: [ci/qualification-app-arm64-v3-integrated-r1]
+    branches: [ci/qualification-app-arm64-v3-integrated-r2]
 
 permissions:
   contents: read
@@ -12,15 +12,15 @@ jobs:
     if: >-
       github.repository == 'veltile/vmcrate' &&
       github.event_name == 'push' &&
-      github.ref == 'refs/heads/ci/qualification-app-arm64-v3-integrated-r1' &&
+      github.ref == 'refs/heads/ci/qualification-app-arm64-v3-integrated-r2' &&
       github.event.created == true &&
       github.run_attempt == 1
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 55
     env:
-      BASE_SHA: 7cad22704284f6ad0f5c66d4e17295d450fc270b
-      PRODUCT_TREE: e21709f9322156828aee78a43cec396e023b86b9
-      BROKER_TREE: fe491695cb8f23bace80a766cd1363354758d7ef
+      BASE_SHA: 18aa477d46aa2e128565e6437b8f1d6ce2e42056
+      PRODUCT_TREE: 9efe4aa0fc188b2335d61984a563fbc14f24e1e6
+      BROKER_TREE: 2e1c9d8b5ab4c291309492ba2ff350192994c291
       TOOLCHAIN: 1.100.1-aarch64-unknown-linux-gnu
       RUST_COMMIT: 20ddd01716a87c0fcf06ae4752d85a4abc15bcdf
       TARGET: aarch64-unknown-linux-musl
@@ -41,7 +41,7 @@ jobs:
           set -euo pipefail
           logs="$RUNNER_TEMP/v3-application-receipts"
           mkdir -m 700 "$logs"
-          test "$GITHUB_REPOSITORY:$GITHUB_EVENT_NAME:$GITHUB_REF:$GITHUB_RUN_ATTEMPT" = "veltile/vmcrate:push:refs/heads/ci/qualification-app-arm64-v3-integrated-r1:1"
+          test "$GITHUB_REPOSITORY:$GITHUB_EVENT_NAME:$GITHUB_REF:$GITHUB_RUN_ATTEMPT" = "veltile/vmcrate:push:refs/heads/ci/qualification-app-arm64-v3-integrated-r2:1"
           test "$(uname -s):$(uname -m)" = Linux:aarch64
           test "$(id -u)" -ne 0
           grep -Eq '^CapEff:[[:space:]]+0+$' /proc/self/status
@@ -69,9 +69,11 @@ jobs:
           printf 'commit %s\nparent %s\nproduct-tree %s\nbroker-subtree %s\nrunner %s\nrun %s\nattempt %s\n' "$GITHUB_SHA" "$BASE_SHA" "$PRODUCT_TREE" "$BROKER_TREE" "$(uname -s -m)" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" > "$logs/source.txt"
           cp tests/inventory.txt "$logs/inventory-spec.txt"
           printf '%s\n' 'Prior actual integrated app run51997931481 commit7cad22704284f6ad0f5c66d4e17295d450fc270b: 383 tests, 20 targets, all33 gates. Prior actual A2 broker run51997766990 commit4ec2840d480b4689cdfd03b832aef50b7f134e1e: 65 library tests and empty binary, all31 gates. New exact expected 405 app/21 targets and 110 broker/2 targets; expectation is not a result.' > "$logs/prior.txt"
+          printf '%s\n' 'Actual R1 run52019175685 commit18aa477d46aa2e128565e6437b8f1d6ce2e42056: all405 app tests/21 targets (qualified roster c78c4c3d0b49f52df8b3cd1ff2ecce2f48ed52aa4b40ae3c348c125bef7be27b), app inventory/docs/strict/SBOM and broker check/list/strict/spelling passed; 109 of110 broker tests, sole native manifest fixture inherited host ACL, actual 109 roster3bd57511378f0ee1622c2e96d8624fe69d4203ae6a50529a7b2fec1bd0772761. Raw receipt artifact17939574241 ZIP6e0abb2bdf31ac4e576a4655c4e212be8c4f7da9268805aeabfcf732985bd0e6. R2 fixes exact private native test fixture; no relaxation of root/home/ACL/FS checks, no test removed; static skipped in R1.' >> "$logs/prior.txt"
           {
             uname -srm
             id -u
+            stat -f -c 'temporary fixture filesystem %t' "${TMPDIR:-/tmp}"
             if test -c /dev/kvm; then stat -c 'kvm character-device %a %u:%g' /dev/kvm; else echo 'no KVM character device'; fi
             echo 'No KVM open, ioctl, root service, privileged installation, provider, or VM operation.'
           } > "$logs/preflight.txt"
@@ -198,11 +200,9 @@ jobs:
               previous[path] = keyed(registry(tomllib.loads(subprocess.check_output(["git","show",sys.argv[1]+":"+path],text=True))))
           assert current["Cargo.lock"] == previous["Cargo.lock"]
           standalone = "tools/host-authority-proof/Cargo.lock"
-          assert len(current[standalone]) == 33 and len(previous[standalone]) == 22
-          assert all(current[standalone].get(k)==v for k,v in previous[standalone].items())
-          added = current[standalone].keys()-previous[standalone].keys()
-          assert len(added) == 11 and all(current[standalone][k]==current["Cargo.lock"].get(k) for k in added)
-          print("All 22 old standalone registry records exact; 11 pure parser dependency records already pinned in the app lock.")
+          assert len(current[standalone]) == len(previous[standalone]) == 33
+          assert current[standalone] == previous[standalone]
+          print("All 33 prior actual R1 standalone registry records and 119 app registry records are unchanged.")
           app = json.loads(subprocess.check_output(["cargo","metadata","--locked","--offline","--format-version","1"],text=True))
           broker = json.loads(subprocess.check_output(["cargo","metadata","--locked","--offline","--format-version","1","--manifest-path","tools/host-authority-proof/Cargo.toml"],text=True))
           members = lambda m:{p["name"] for p in m["packages"] if p["id"] in m["workspace_members"]}
@@ -343,7 +343,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
-          name: application-arm64-v3-integrated-r1-receipts
+          name: application-arm64-v3-integrated-r2-receipts
           path: ${{ runner.temp }}/v3-application-receipts
           if-no-files-found: error
           retention-days: 7
@@ -351,7 +351,7 @@ jobs:
         if: success()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
-          name: application-arm64-v3-integrated-r1-static
+          name: application-arm64-v3-integrated-r2-static
           path: ${{ runner.temp }}/v3-static-success
           if-no-files-found: error
           retention-days: 7

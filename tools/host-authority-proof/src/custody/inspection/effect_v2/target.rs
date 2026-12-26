@@ -325,6 +325,14 @@ impl Manifest {
     ) -> Result<Self> {
         let (directory, name) = rel.rsplit_once('/').unwrap_or(("", rel));
         let parent = relative_dir(home, uid, directory, false)?;
+        Self::open_parent(parent, name, uid, passed)
+    }
+    pub(in crate::custody::inspection) fn open_parent(
+        parent: Chain,
+        name: &str,
+        uid: u32,
+        passed: &File,
+    ) -> Result<Self> {
         let name = component(name)?;
         let file = open_user_file(parent.last(), &name, uid, InputKind::Manifest)?;
         matches_fd(&file, passed)?;

@@ -92,6 +92,17 @@ impl V3Manifest {
         owner.verify(target)?;
         require_passed(&passed)?;
         let named = Manifest::open(&owner.home, owner.uid, &target.manifest_rel, &passed)?;
+        let held = Self::from_named(owner.uid, owner.path.clone(), target, named, passed)?;
+        owner.verify(target)?;
+        Ok(held)
+    }
+    fn from_named(
+        uid: u32,
+        path: String,
+        target: &TargetKey,
+        named: Manifest,
+        passed: File,
+    ) -> Result<Self> {
         let len = named.file().metadata()?.len();
         if len == 0 || len > MAX_MANIFEST as u64 {
             bail!("manifest extent refused");
@@ -104,15 +115,14 @@ impl V3Manifest {
             bail!("native manifest digest mismatch");
         }
         let held = Self {
-            uid: owner.uid,
-            path: owner.path.clone(),
+            uid,
+            path,
             named,
             passed,
             bytes,
             digest,
         };
         held.verify()?;
-        owner.verify(target)?;
         Ok(held)
     }
     pub(crate) fn verify(&self) -> Result<()> {
@@ -154,31 +164,91 @@ mod tests {
         assert!(require_passed(&writable).is_err());
         assert!(require_passed(&special).is_err());
     }
-    #[test]
-    fn v3_native_manifest_owner_bytes_and_inode_are_exact() {
-        use std::{
-            fs::{self, DirBuilder, OpenOptions},
-            io::Write as _,
-            os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _},
-        };
-        // Ordinary nonroot hosted native test only; no shared user fixture.
-        let uid = unsafe { libc::geteuid() };
-        assert_ne!(uid, 0);
-        let home = passwd_home(uid).unwrap();
+    struct Fixture(PathBuf);
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    fn fixture() -> Fixture {
+        use std::{fs::DirBuilder, os::unix::fs::DirBuilderExt as _};
         let leaf = format!(
-            ".veltile-v3-manifest-{}-{}",
+            "veltile-v3-manifest-{}-{}",
             std::process::id(),
             super::super::frame::boot_ms().unwrap()
         );
-        let root = home.join(&leaf);
+        let root = std::env::temp_dir().join(leaf);
         DirBuilder::new().mode(0o700).create(&root).unwrap();
-        struct Fixture(PathBuf);
-        impl Drop for Fixture {
-            fn drop(&mut self) {
-                let _ = fs::remove_dir_all(&self.0);
-            }
+        Fixture(root)
+    }
+    fn target(path: &std::path::Path, relative: &str) -> TargetKey {
+        let owner: [u8; 32] = Sha256::digest(path.to_str().unwrap().as_bytes()).into();
+        let manifest: [u8; 32] = Sha256::digest(b"native manifest fixture").into();
+        TargetKey {
+            owner: format!("p{}", hex(&owner)),
+            machine: "alpha".into(),
+            generation: "1".repeat(32),
+            attempt: "2".repeat(32),
+            disk_id: "2".repeat(32),
+            manifest_rel: relative.into(),
+            manifest_sha256: hex(&manifest),
         }
-        let _fixture = Fixture(root.clone());
+    }
+    fn set_test_acl(file: &File, uid: u32) {
+        // Linux POSIX ACL xattr version 2, owner RW, one additional user
+        // with zero permissions, group/mask/other zero. An extended ACL
+        // must be refused even though ordinary permission bits stay 0600.
+        let mut bytes = 2_u32.to_le_bytes().to_vec();
+        for (tag, mode, id) in [
+            (1_u16, 6_u16, u32::MAX),
+            (2, 0, uid.checked_add(1).unwrap()),
+            (4, 0, u32::MAX),
+            (16, 0, u32::MAX),
+            (32, 0, u32::MAX),
+        ] {
+            bytes.extend_from_slice(&tag.to_le_bytes());
+            bytes.extend_from_slice(&mode.to_le_bytes());
+            bytes.extend_from_slice(&id.to_le_bytes());
+        }
+        // SAFETY: exact newly created test-owned regular file and valid
+        // bounded ACL xattr bytes; no user or root authority file touched.
+        let result = unsafe {
+            libc::fsetxattr(
+                file.as_raw_fd(),
+                c"system.posix_acl_access".as_ptr(),
+                bytes.as_ptr().cast(),
+                bytes.len(),
+                0,
+            )
+        };
+        assert_eq!(result, 0, "native ext-family ACL fixture must be supported");
+    }
+    fn open_fixture(
+        root: &std::path::Path,
+        uid: u32,
+        target: &TargetKey,
+        passed: File,
+    ) -> Result<V3Manifest> {
+        target.validate()?;
+        require_passed(&passed)?;
+        let parent = Chain::fixture_private(root, uid)?;
+        let named = Manifest::open_parent(parent, "project.yaml", uid, &passed)?;
+        let path = root.join("project.yaml").to_str().unwrap().to_owned();
+        V3Manifest::from_named(uid, path, target, named, passed)
+    }
+    #[test]
+    fn v3_native_manifest_owner_bytes_and_inode_are_exact() {
+        use std::{
+            fs::{self, OpenOptions},
+            io::Write as _,
+            os::unix::fs::OpenOptionsExt as _,
+        };
+        // Same-user actual descriptor fixture, always exercises the real
+        // file shape/ACL/readback checks without trusting a CI image's home.
+        let uid = unsafe { libc::geteuid() };
+        assert_ne!(uid, 0);
+        let fixture = fixture();
+        let root = &fixture.0;
         let manifest = root.join("project.yaml");
         let alias = root.join("alias.yaml");
         for path in [&manifest, &alias] {
@@ -190,29 +260,46 @@ mod tests {
                 .unwrap();
             file.write_all(b"native manifest fixture").unwrap();
         }
-        let target = TargetKey {
-            owner: format!(
-                "p{}",
-                hex(&<[u8; 32]>::from(Sha256::digest(
-                    manifest.to_str().unwrap().as_bytes()
-                )))
-            ),
-            machine: "alpha".into(),
-            generation: "1".repeat(32),
-            attempt: "2".repeat(32),
-            disk_id: "2".repeat(32),
-            manifest_rel: format!("{leaf}/project.yaml"),
-            manifest_sha256: hex(&<[u8; 32]>::from(Sha256::digest(
-                b"native manifest fixture",
-            ))),
-        };
-        let owner = OwnerBinding::open(uid, &target).unwrap();
-        assert!(V3Manifest::open(&owner, &target, File::open(&alias).unwrap()).is_err());
-        let held = V3Manifest::open(&owner, &target, File::open(&manifest).unwrap()).unwrap();
+        let expected = target(&manifest, "project.yaml");
+        assert!(open_fixture(root, uid, &expected, File::open(&alias).unwrap()).is_err());
+        let held = open_fixture(root, uid, &expected, File::open(&manifest).unwrap()).unwrap();
         assert_eq!(held.bytes(), b"native manifest fixture");
         assert_eq!(held.path(), manifest.to_str().unwrap());
         held.verify().unwrap();
-        fs::write(&manifest, b"different manifest bytes").unwrap();
-        assert!(held.verify().is_err());
+        let mut wrong_digest = expected.clone();
+        wrong_digest.manifest_sha256 = "f".repeat(64);
+        assert!(open_fixture(root, uid, &wrong_digest, File::open(&manifest).unwrap()).is_err());
+        // Native ACL refusal on the exact fixture inode, not an unrelated
+        // shape error. The positive descriptor above already succeeded.
+        set_test_acl(&File::open(&manifest).unwrap(), uid);
+        assert!(
+            held.verify()
+                .is_err_and(|error| error.to_string().contains("ACL"))
+        );
+        assert!(
+            open_fixture(root, uid, &expected, File::open(&manifest).unwrap())
+                .is_err_and(|error| error.to_string().contains("ACL"))
+        );
+        // Independently prove changed bytes without an ACL guard masking it.
+        let other = target(&alias, "alias.yaml");
+        let parent = Chain::fixture_private(root, uid).unwrap();
+        let passed = File::open(&alias).unwrap();
+        let named = Manifest::open_parent(parent, "alias.yaml", uid, &passed).unwrap();
+        let other_held =
+            V3Manifest::from_named(uid, alias.to_str().unwrap().into(), &other, named, passed)
+                .unwrap();
+        fs::write(&alias, b"different manifest bytes").unwrap();
+        assert!(other_held.verify().is_err());
+        // The actual production passwd-home guard is still exercised; if
+        // the runner admin configured an ACL, the correct result is refusal.
+        let home = passwd_home(uid).unwrap();
+        let native_target = target(&home.join("project.yaml"), "project.yaml");
+        assert_eq!(
+            OwnerBinding::open(uid, &native_target).is_ok(),
+            home_chain(&home, uid).is_ok()
+        );
+        let mut wrong_owner = native_target;
+        wrong_owner.owner = format!("p{}", "f".repeat(64));
+        assert!(OwnerBinding::open(uid, &wrong_owner).is_err());
     }
 }
