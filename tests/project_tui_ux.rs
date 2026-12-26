@@ -303,7 +303,7 @@ mod pty {
             r#"#!/bin/sh
 case "$1" in
   --version|-V) printf '%s\n' 'vmicro 0.1.0-fake sha256-fake0123' ;;
-  capabilities) printf '%s\n' '{"schema_version":1,"delegated_spawn":true,"project_flush":true,"helpers":{"process_identity":true,"disk_id":true,"intent":true}}' ;;
+  capabilities) printf '%s\n' '{"schema_version":1,"delegated_spawn":true,"project_flush":true,"managed_firecracker_lifecycle_implementation_v2":true,"managed_firecracker_lifecycle_v2":true,"helpers":{"process_identity":true,"disk_id":true,"intent":true}}' ;;
   *) printf '%s\n' "$*" >> unexpected-provider-call; exit 2 ;;
 esac
 "#,
@@ -315,11 +315,14 @@ esac
             format!("apiVersion: veltile.dev/v1alpha1\nkind: Project\nmachines:\n  - name: demo\n    mode: micro\n    driver: micro\n    image: ./image\n    imageDigest: {digest}\n"),
         )
         .unwrap();
-        let mut terminal = Terminal::start(
-            fixture.command(&["project", "tui", "-f", "veltile.yaml"]),
-            100,
-            24,
-        );
+        let mut command = fixture.command(&["project", "tui", "-f", "veltile.yaml"]);
+        if cfg!(target_os = "linux") {
+            command.env(
+                "VMCRATE_MICRO_SHA256",
+                format!("{:x}", Sha256::digest(fs::read(&fake).unwrap())),
+            );
+        }
+        let mut terminal = Terminal::start(command, 100, 24);
         terminal.until("No machines applied");
         terminal.send(b"p");
         terminal.until("Project plan | Read-only preview");
@@ -339,6 +342,214 @@ esac
         assert!(exit.success(), "{output}");
         assert!(!fixture.0.join("state").exists());
         assert!(!fixture.0.join("unexpected-provider-call").exists());
+    }
+
+    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+    fn linux_growth_capabilities() -> serde_json::Value {
+        serde_json::json!({
+            "schema_version":1, "delegated_spawn":true, "project_flush":true,
+            "managed_firecracker_lifecycle_implementation_v2":true,
+            "managed_firecracker_lifecycle_v2":true,
+            "helpers":{"process_identity":true,"disk_id":true,"intent":true}
+        })
+    }
+
+    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+    fn linux_growth_fixture() -> (Fixture, String) {
+        let fixture = Fixture::under(Path::new("/tmp"));
+        let image = fixture.0.join("image");
+        fs::create_dir(&image).unwrap();
+        fs::write(image.join("vmlinux"), b"test kernel").unwrap();
+        fs::write(image.join("rootfs.ext4"), b"test disk").unwrap();
+        let digest = common::canonical_bundle_digest(&image);
+        fs::write(
+            fixture.0.join("veltile.yaml"),
+            format!("apiVersion: veltile.dev/v1alpha1\nkind: Project\nmachines:\n  - name: demo\n    mode: micro\n    driver: micro\n    image: ./image\n    imageDigest: {digest}\n"),
+        )
+        .unwrap();
+        let fake = fixture.0.join("fake-provider");
+        // This fixture implements only the read-only capability query;
+        // any attempted provider dispatch is logged and explicitly fails.
+        fs::write(
+            &fake,
+            r#"#!/bin/sh
+printf '%s\n' "$*" >> calls
+case "$1" in
+  capabilities)
+    if [ -f capabilities-recheck.json ] && [ "$(wc -l < calls)" -gt 1 ]; then
+      cat capabilities-recheck.json
+    else
+      cat capabilities.json
+    fi ;;
+  *) exit 97 ;;
+esac
+"#,
+        )
+        .unwrap();
+        fs::set_permissions(&fake, fs::Permissions::from_mode(0o700)).unwrap();
+        fs::write(
+            fixture.0.join("capabilities.json"),
+            linux_growth_capabilities().to_string(),
+        )
+        .unwrap();
+        let checksum = format!("{:x}", Sha256::digest(fs::read(fake).unwrap()));
+        (fixture, checksum)
+    }
+
+    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+    fn assert_linux_growth_refused(
+        fixture: &Fixture,
+        pin: Option<&str>,
+        diagnostic: &str,
+        capability_called: bool,
+    ) {
+        let mut command = fixture.command(&["project", "apply", "-f", "veltile.yaml"]);
+        if let Some(pin) = pin {
+            command.env("VMCRATE_MICRO_SHA256", pin);
+        }
+        let output = command.output().unwrap();
+        assert_eq!(output.status.code(), Some(3), "{output:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains(diagnostic),
+            "{output:?}"
+        );
+        assert!(
+            !fixture.0.join("state").exists(),
+            "refusal created project state"
+        );
+        let calls = fixture.0.join("calls");
+        if capability_called {
+            assert_eq!(fs::read_to_string(&calls).unwrap(), "capabilities\n");
+            fs::remove_file(calls).unwrap();
+        } else {
+            assert!(!calls.exists(), "untrusted binary was invoked");
+        }
+    }
+
+    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+    #[test]
+    fn linux_cli_requires_pinned_engine_and_both_owned_growth_capabilities() {
+        let (fixture, checksum) = linux_growth_fixture();
+        let plan = fixture
+            .command(&["project", "plan", "-f", "veltile.yaml"])
+            .output()
+            .unwrap();
+        assert!(plan.status.success(), "{plan:?}");
+        assert!(!fixture.0.join("state").exists());
+        assert!(!fixture.0.join("calls").exists());
+        assert_linux_growth_refused(&fixture, None, "VMCRATE_MICRO_SHA256 is required", false);
+        assert_linux_growth_refused(&fixture, Some(""), "expected SHA-256", false);
+        assert_linux_growth_refused(&fixture, Some(&"00".repeat(32)), "SHA-256 mismatch", false);
+
+        for field in [
+            "managed_firecracker_lifecycle_implementation_v2",
+            "managed_firecracker_lifecycle_v2",
+        ] {
+            for value in [
+                None,
+                Some(serde_json::json!(false)),
+                Some(serde_json::json!("true")),
+            ] {
+                let mut capability = linux_growth_capabilities();
+                let object = capability.as_object_mut().unwrap();
+                if let Some(value) = value {
+                    object.insert(field.to_owned(), value);
+                } else {
+                    object.remove(field);
+                }
+                fs::write(fixture.0.join("capabilities.json"), capability.to_string()).unwrap();
+                assert_linux_growth_refused(&fixture, Some(&checksum), field, true);
+            }
+        }
+    }
+
+    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+    fn assert_linux_no_growth_intent(fixture: &Fixture) {
+        let owner = format!(
+            "p{:x}",
+            Sha256::digest(
+                fixture
+                    .0
+                    .join("veltile.yaml")
+                    .as_os_str()
+                    .as_encoded_bytes()
+            )
+        );
+        let scope = fixture.0.join("state/p").join(&owner[..25]);
+        assert!(!scope.join("project.json").exists());
+        assert!(!scope.join("micro").exists());
+        assert_eq!(
+            fs::read_to_string(fixture.0.join("calls")).unwrap(),
+            "capabilities\ncapabilities\n"
+        );
+    }
+
+    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+    #[test]
+    fn linux_cli_rechecks_owned_growth_after_acquiring_the_project_lock() {
+        let (fixture, checksum) = linux_growth_fixture();
+        let mut held = linux_growth_capabilities();
+        held["managed_firecracker_lifecycle_v2"] = false.into();
+        fs::write(
+            fixture.0.join("capabilities-recheck.json"),
+            held.to_string(),
+        )
+        .unwrap();
+        let output = fixture
+            .command(&["project", "apply", "-f", "veltile.yaml"])
+            .env("VMCRATE_MICRO_SHA256", checksum)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(3), "{output:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("managed_firecracker_lifecycle_v2"),
+            "{output:?}"
+        );
+        assert_linux_no_growth_intent(&fixture);
+    }
+
+    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+    #[test]
+    fn linux_dashboard_refuses_unpinned_preview_and_rechecks_hold_at_confirmation() {
+        let (fixture, checksum) = linux_growth_fixture();
+        let mut terminal = Terminal::start(
+            fixture.command(&["project", "tui", "-f", "veltile.yaml"]),
+            100,
+            24,
+        );
+        terminal.until("No machines applied");
+        terminal.send(b"a");
+        terminal.until("Cannot preview apply:");
+        terminal.until("VMCRATE_MICRO_SHA256 is required");
+        let before_back = terminal.output.len();
+        terminal.send(b"\x1b");
+        terminal.until_after("No machines applied", before_back);
+        terminal.send(b"q");
+        let (exit, output) = terminal.finish();
+        assert!(exit.success(), "{output}");
+        assert!(!fixture.0.join("state").exists());
+        assert!(!fixture.0.join("calls").exists());
+
+        let mut command = fixture.command(&["project", "tui", "-f", "veltile.yaml"]);
+        command.env("VMCRATE_MICRO_SHA256", checksum);
+        let mut terminal = Terminal::start(command, 100, 24);
+        terminal.until("No machines applied");
+        terminal.send(b"a");
+        terminal.until("demo: create");
+        terminal.until("y confirm");
+        let mut held = linux_growth_capabilities();
+        held["managed_firecracker_lifecycle_v2"] = false.into();
+        fs::write(fixture.0.join("capabilities.json"), held.to_string()).unwrap();
+        terminal.send(b"y");
+        terminal.until("Apply failed");
+        terminal.until("managed_firecracker_lifecycle_v2");
+        let before_back = terminal.output.len();
+        terminal.send(b"\x1b");
+        terminal.until_after("No machines applied", before_back);
+        terminal.send(b"q");
+        let (exit, output) = terminal.finish();
+        assert!(exit.success(), "{output}");
+        assert_linux_no_growth_intent(&fixture);
     }
 
     #[test]

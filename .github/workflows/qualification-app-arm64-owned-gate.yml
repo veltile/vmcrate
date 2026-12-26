@@ -1,0 +1,168 @@
+name: Application Linux ARM64 owned-growth qualification
+
+on:
+  push:
+    branches: [ci/qualification-app-arm64-owned-gate-r1]
+
+permissions:
+  contents: read
+
+jobs:
+  qualification:
+    if: >-
+      github.repository == 'veltile/vmcrate' &&
+      github.event_name == 'push' &&
+      github.ref == 'refs/heads/ci/qualification-app-arm64-owned-gate-r1' &&
+      github.event.created == true &&
+      github.run_attempt == 1
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 40
+    env:
+      BASE_SHA: 47dd9e26fe538f728116ce7075715b5fdef75f4a
+      PRODUCT_TREE: 555510103199d40ab125bc67fa15290e443a6666
+      TOOLCHAIN: 1.100.1-aarch64-unknown-linux-gnu
+      RUST_COMMIT: 20ddd01716a87c0fcf06ae4752d85a4abc15bcdf
+      LC_ALL: C
+    steps:
+      - name: Read exact proof source
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify entry, product tree and nonprovider environment
+        shell: bash
+        run: |
+          test "$GITHUB_REPOSITORY:$GITHUB_EVENT_NAME:$GITHUB_REF:$GITHUB_RUN_ATTEMPT" = \
+            "veltile/vmcrate:push:refs/heads/ci/qualification-app-arm64-owned-gate-r1:1"
+          test "$(uname -s):$(uname -m)" = Linux:aarch64
+          test "$(id -u)" -ne 0
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git show -s --format=%P HEAD)" = "$BASE_SHA"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          file=.github/workflows/qualification-app-arm64-owned-gate.yml
+          test "$(git diff --name-status HEAD^ HEAD -- "$file")" = "$(printf 'A\t%s' "$file")"
+          idx=$(mktemp -d "$RUNNER_TEMP/app-product-index.XXXXXXXX")
+          trap 'rm -f "$idx/index"; rmdir "$idx"' EXIT
+          GIT_INDEX_FILE="$idx/index" git read-tree HEAD
+          GIT_INDEX_FILE="$idx/index" git update-index --force-remove -- "$file"
+          test "$(GIT_INDEX_FILE="$idx/index" git write-tree)" = "$PRODUCT_TREE"
+          grep -Eq '^CapEff:[[:space:]]+0+$' /proc/self/status
+          for b in firecracker jailer tart utmctl; do
+            if command -v "$b" >/dev/null 2>&1; then
+              echo "Refusing unexpected installed provider: $b" >&2
+              exit 1
+            fi
+          done
+          for k in /etc/veltile /etc/veltile-host-authority /var/lib/veltile; do
+            test ! -e "$k"
+            test ! -L "$k"
+          done
+          logs="$RUNNER_TEMP/application-quality"
+          test ! -e "$logs"
+          mkdir -m 700 "$logs"
+          printf 'commit %s\nparent %s\nproduct-tree %s\nrunner %s\nrun %s\nattempt %s\n' \
+            "$GITHUB_SHA" "$BASE_SHA" "$PRODUCT_TREE" "$(uname -s -m)" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" > "$logs/source.txt"
+          cp tests/inventory.txt "$logs/inventory-spec.txt"
+          {
+            uname -srm
+            id -u
+            if test -c /dev/kvm; then
+              stat -c 'kvm character-device %a %u:%g' /dev/kvm
+              echo 'no KVM open, ioctl or VM attempted'
+            elif test -e /dev/kvm || test -L /dev/kvm; then
+              echo 'kvm present but not a character device; no VM attempted'
+            else
+              echo 'kvm absent; no VM attempted'
+            fi
+          } | tee "$logs/qualification-preflight.txt"
+      - name: Prepare exact toolchain and complete locked graph
+        shell: bash
+        env:
+          CARGO_HOME: ${{ runner.temp }}/quality-cargo
+        run: |
+          test ! -e "$CARGO_HOME"
+          rustup toolchain install "$TOOLCHAIN" --profile minimal --component rustfmt --component clippy
+          rustc "+$TOOLCHAIN" -vV | tee "$RUNNER_TEMP/application-quality/rustc.txt"
+          grep -Fx "commit-hash: $RUST_COMMIT" "$RUNNER_TEMP/application-quality/rustc.txt"
+          grep -Fx "host: aarch64-unknown-linux-gnu" "$RUNNER_TEMP/application-quality/rustc.txt"
+          cargo "+$TOOLCHAIN" fetch --locked
+      - name: Native test, inventory, strict lint and offline SBOM
+        shell: bash
+        env:
+          CARGO_HOME: ${{ runner.temp }}/quality-cargo
+          CARGO_NET_OFFLINE: 'true'
+          CARGO_INCREMENTAL: '0'
+          CARGO_BUILD_JOBS: '2'
+          RUSTUP_TOOLCHAIN: ${{ env.TOOLCHAIN }}
+          CARGO_TARGET_DIR: ${{ runner.temp }}/quality-target
+        run: |
+          logs="$RUNNER_TEMP/application-quality"
+          test ! -e "$CARGO_TARGET_DIR"
+          failed=0
+          capture() {
+            local mode="$1" limit="$2"
+            shift 2
+            set +e
+            timeout "$limit" "$@" 2>&1 | tee "$logs/$mode.txt"
+            local rc=( "${PIPESTATUS[@]}" )
+            set -e
+            printf '%s %s %s\n' "$mode" "${rc[0]}" "${rc[1]}" | tee -a "$logs/status.txt"
+            if test "${rc[0]}" -ne 0 || test "${rc[1]}" -ne 0; then failed=1; fi
+          }
+          capture fmt 3m bash scripts/check.sh --fmt
+          capture test 16m cargo "+$TOOLCHAIN" test --workspace --locked --all-targets --all-features --no-fail-fast
+          # Record a separate inventory outcome even when tests fail or stop.
+          capture inventory 2m python3 -I scripts/check-test-inventory.py tests/inventory.txt < "$logs/test.txt"
+          capture target-counts 2m python3 -I -c 'import json, pathlib, runpy, sys; p=runpy.run_path("scripts/check-test-inventory.py"); blocks, errors=p["parse_log"](pathlib.Path(sys.argv[1]).read_text(encoding="utf-8", errors="replace")); print(json.dumps({"counts":blocks,"parse_errors":errors},sort_keys=True,indent=2)); sys.exit(bool(errors))' "$logs/test.txt"
+          capture owned-growth-regressions 2m bash -ec '
+            for name in linux_cli_requires_pinned_engine_and_both_owned_growth_capabilities linux_cli_rechecks_owned_growth_after_acquiring_the_project_lock linux_dashboard_refuses_unpinned_preview_and_rechecks_hold_at_confirmation; do
+              grep -Fx "test pty::$name ... ok" "$1"
+            done
+          ' _ "$logs/test.txt"
+          capture doc-test 4m cargo "+$TOOLCHAIN" test --workspace --locked --doc --all-features
+          capture lint-audit 15m bash scripts/check.sh --lint-audit
+          capture sbom 3m python3 -I -B scripts/test-sbom.py
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          test "$failed" -eq 0
+      - name: Pinned spelling gate
+        if: always()
+        shell: bash
+        env:
+          CARGO_HOME: ${{ runner.temp }}/quality-cargo
+          CARGO_BUILD_JOBS: '2'
+        run: |
+          logs="$RUNNER_TEMP/application-quality"
+          test -f "$logs/source.txt"
+          set +e
+          timeout 8m cargo "+$TOOLCHAIN" install --locked typos-cli --version 1.53.0 --root "$RUNNER_TEMP/quality-spelling" 2>&1 | tee "$logs/typos-install.txt"
+          rc=( "${PIPESTATUS[@]}" )
+          set -e
+          printf 'typos-install %s %s\n' "${rc[0]}" "${rc[1]}" | tee -a "$logs/status.txt"
+          test "${rc[0]}" -eq 0
+          test "${rc[1]}" -eq 0
+          set +e
+          timeout 2m "$RUNNER_TEMP/quality-spelling/bin/typos" 2>&1 | tee "$logs/typos.txt"
+          rc=( "${PIPESTATUS[@]}" )
+          set -e
+          printf 'typos %s %s\n' "${rc[0]}" "${rc[1]}" | tee -a "$logs/status.txt"
+          test "${rc[0]}" -eq 0
+          test "${rc[1]}" -eq 0
+          test -z "$(git status --porcelain --untracked-files=all)"
+      - name: Preserve native quality receipts after any result
+        if: always()
+        shell: bash
+        run: |
+          logs="$RUNNER_TEMP/application-quality"
+          if test -d "$logs"; then
+            (cd "$logs" && sha256sum *.txt > SHA256SUMS)
+          fi
+      - name: Upload quality logs
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: application-quality-linux-arm64-owned-growth-r1
+          path: ${{ runner.temp }}/application-quality
+          if-no-files-found: warn
+          retention-days: 7

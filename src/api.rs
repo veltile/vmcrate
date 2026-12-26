@@ -453,7 +453,13 @@ pub(crate) fn purge_project_run(
 /// spawn fails (for example the log file cannot be opened).
 pub fn run_detached(cfg: &Config, args: &[String], log_file: &Path) -> Result<u32> {
     let name = args.last().map_or("", String::as_str);
-    vm_backend(cfg, name)?.run_detached(cfg, args, log_file)
+    let selected = vm_backend(cfg, name)?;
+    if cfg!(target_os = "linux") && selected.kind() == BackendKind::Micro {
+        // Defense in depth: a direct API caller cannot bypass the project
+        // admission or dispatch Linux growth using an unpinned/HOLD engine.
+        backends::micro::require_project_capabilities(cfg)?;
+    }
+    selected.run_detached(cfg, args, log_file)
 }
 
 /// Pure assembly of the backend's run arguments (security checks happen

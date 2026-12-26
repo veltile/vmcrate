@@ -267,7 +267,11 @@ fn vmicro_digest_expectation() -> Option<OsString> {
 /// Build every vmicro command from the locally resolved executable.
 #[allow(clippy::redundant_pub_crate)]
 pub(crate) fn vmicro_command(cfg: &Config) -> Result<Command> {
-    let mut command = Command::new(resolve_vmicro(cfg, vmicro_digest_expectation().as_deref())?);
+    vmicro_command_with_digest(cfg, vmicro_digest_expectation().as_deref())
+}
+
+fn vmicro_command_with_digest(cfg: &Config, expected: Option<&OsStr>) -> Result<Command> {
+    let mut command = Command::new(resolve_vmicro(cfg, expected)?);
     command.env("VMICRO_STATE_DIR", instance_root(cfg));
     Ok(command)
 }
@@ -915,12 +919,16 @@ pub(crate) fn set_delegation(
 
 #[allow(clippy::redundant_pub_crate)]
 pub(crate) fn require_project_capabilities(cfg: &Config) -> Result<()> {
-    require_bound_spawn(cfg, true)
-}
-
-fn require_bound_spawn(cfg: &Config, project: bool) -> Result<()> {
+    let expected = vmicro_digest_expectation();
+    if cfg!(target_os = "linux") && expected.is_none() {
+        bail!("{VMICRO_DIGEST_ENV} is required for managed Linux Firecracker growth");
+    }
+    // The external pin is checked before executing the capability query.
+    // This is a necessary admission gate, not executable identity attestation:
+    // the canonical path and its ancestors must remain trusted between
+    // hashing and execution (see resolve_vmicro).
     let output = super::run_bounded(
-        vmicro_command(cfg)?.arg("capabilities"),
+        vmicro_command_with_digest(cfg, expected.as_deref())?.arg("capabilities"),
         QUERY_TIMEOUT,
         "vmicro capabilities",
     )?;
@@ -928,6 +936,18 @@ fn require_bound_spawn(cfg: &Config, project: bool) -> Result<()> {
         bail!("vmicro/provider does not advertise generation-bound delegation");
     }
     let capability: serde_json::Value = serde_json::from_slice(&output.stdout)?;
+    if cfg!(target_os = "linux") {
+        for field in [
+            "managed_firecracker_lifecycle_implementation_v2",
+            "managed_firecracker_lifecycle_v2",
+        ] {
+            if capability.get(field).and_then(serde_json::Value::as_bool) != Some(true) {
+                bail!(
+                    "configured vmicro does not advertise {field}=true; managed Linux Firecracker growth refused"
+                );
+            }
+        }
+    }
     if capability
         .get("schema_version")
         .and_then(serde_json::Value::as_u64)
@@ -939,28 +959,25 @@ fn require_bound_spawn(cfg: &Config, project: bool) -> Result<()> {
     {
         bail!("vmicro/provider does not advertise generation-bound delegation");
     }
-    if project
-        && capability
-            .get("project_flush")
-            .and_then(serde_json::Value::as_bool)
-            != Some(true)
+    if capability
+        .get("project_flush")
+        .and_then(serde_json::Value::as_bool)
+        != Some(true)
     {
         bail!("configured vmicro does not advertise the native project disk-flush contract");
     }
-    if project {
-        let helpers = capability
-            .get("helpers")
-            .and_then(serde_json::Value::as_object);
-        for field in ["process_identity", "disk_id", "intent"] {
-            if helpers
-                .and_then(|h| h.get(field))
-                .and_then(serde_json::Value::as_bool)
-                != Some(true)
-            {
-                bail!(
-                    "configured vmicro helper lacks required '{field}' capability; install the ownership-bound vmicro helper before using projects"
-                );
-            }
+    let helpers = capability
+        .get("helpers")
+        .and_then(serde_json::Value::as_object);
+    for field in ["process_identity", "disk_id", "intent"] {
+        if helpers
+            .and_then(|h| h.get(field))
+            .and_then(serde_json::Value::as_bool)
+            != Some(true)
+        {
+            bail!(
+                "configured vmicro helper lacks required '{field}' capability; install the ownership-bound vmicro helper before using projects"
+            );
         }
     }
     Ok(())

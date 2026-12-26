@@ -541,6 +541,7 @@ mod tests {
     use super::{Phase, decide, guest_refusal, stop_required};
     use crate::application::exit::{self, Failure};
     use crate::project::{MachineSpec, TargetSpec};
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     use anyhow::Result;
 
     fn spec() -> MachineSpec {
@@ -617,6 +618,18 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+    fn decide_refuses_unsupported_hosts_before_opening_a_bundle() {
+        let error = decide(std::path::Path::new("/unused"), &spec()).unwrap_err();
+        let typed = error
+            .downcast_ref::<exit::CommandError>()
+            .expect("admission refusal must carry its typed failure");
+        assert_eq!(typed.failure, Failure::Unsupported);
+        assert!(typed.message.contains("requires a macOS/arm64 host"));
+    }
+
+    #[test]
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     fn decide_resolves_the_prepare_spelling_without_requiring_the_bundle() -> Result<()> {
         let scratch = crate::testutil::TempDir::new(&std::env::temp_dir(), "utm-decide");
         let root = scratch.path().canonicalize()?;

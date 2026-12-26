@@ -1314,6 +1314,11 @@ fn apply(scope: &ProjectScope) -> Result<i32> {
     verify_runtimes(scope, &desired)?;
     verify_images(&desired)?;
     let _guard = scope.lock()?;
+    if cfg!(target_os = "linux") {
+        // Repeat growth admission while holding the same lock protecting
+        // intent and reservation writes, just as dashboard confirmation does.
+        verify_runtimes(scope, &desired)?;
+    }
     let mut current = scope.read()?;
     let order = order_of(&snapshot.document)?;
     let actions = plan(scope, &current, &desired, &order)?;
