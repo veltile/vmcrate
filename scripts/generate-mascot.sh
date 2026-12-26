@@ -10,7 +10,7 @@ command -v chafa >/dev/null 2>&1 || {
 python3 - <<'PY'
 from PIL import Image, ImageDraw, ImageOps
 
-source = Image.open("docs/assets/kraken.png").convert("L")
+source = Image.open("assets/kraken.png").convert("L")
 source = source.point(lambda value: 255 if value < 128 else 0)
 bounds = source.getbbox()
 if bounds is None:
@@ -21,12 +21,12 @@ circle = Image.new("L", (48, 48), 0)
 ImageDraw.Draw(circle).ellipse((0.5, 0.5, 46.5, 46.5), fill=255)
 logo = Image.composite(logo, Image.new("L", (48, 48), 255), circle)
 logo = ImageOps.invert(logo).resize((192, 192), Image.Resampling.NEAREST)
-logo.save("docs/assets/mascot-tui-pixel.png")
+logo.save("assets/mascot-tui-pixel.png")
 PY
 chafa --polite on --format symbols --symbols space+solid+vhalf --size 24x12 --stretch \
     --colors full --animate off --probe off --optimize 0 --work 9 \
-    docs/assets/mascot-tui-pixel.png > docs/assets/mascot-color.ansi
+    assets/mascot-tui-pixel.png > assets/mascot-color.ansi
 chafa --polite on --format symbols --symbols space+solid+vhalf --size 24x12 --stretch \
     --colors none --animate off --probe off --optimize 0 --work 9 \
     --preprocess off \
-    docs/assets/mascot-tui-pixel.png > docs/assets/mascot-mono.txt
+    assets/mascot-tui-pixel.png > assets/mascot-mono.txt

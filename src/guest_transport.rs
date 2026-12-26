@@ -1,5 +1,5 @@
 //! Bounded guest command transports behind the backend-neutral
-//! [`GuestTransport`] trait (task B2.1, `docs/plan/two-track-backlog.md`):
+//! [`GuestTransport`] trait:
 //!
 //! - `TartAgentStdio` (back-compat alias [`TartGuestTransport`]): the
 //!   original Tart Guest Agent stdio channel. Every exec spawns a bounded

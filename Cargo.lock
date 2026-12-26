@@ -937,6 +937,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ba73ea9cf16a25df0c8caa16c51acb937d5712a8429db78a3ee29d5dcacd3a65"
 
 [[package]]
+name = "veltile-host-command"
+version = "0.1.6"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
 name = "veltile-project-spec"
 version = "0.1.6"
 dependencies = [
@@ -965,6 +974,7 @@ dependencies = [
  "tracing",
  "tracing-appender",
  "tracing-subscriber",
+ "veltile-host-command",
  "veltile-project-spec",
  "walkdir",
 ]

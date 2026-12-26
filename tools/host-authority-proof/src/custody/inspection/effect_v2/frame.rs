@@ -12,6 +12,13 @@ use std::{
 
 const IO_LIMIT: Duration = Duration::from_secs(2);
 
+// Linux GNU and MUSL use different integer widths for ancillary lengths.
+fn abi_length<Source: TryInto<Target>, Target>(length: Source) -> Result<Target> {
+    length
+        .try_into()
+        .map_err(|_| anyhow::anyhow!("ancillary length exceeds platform ABI"))
+}
+
 fn remaining(deadline: Instant) -> Result<Duration> {
     deadline
         .checked_duration_since(Instant::now())
@@ -49,20 +56,22 @@ fn ancillary(msg: &libc::msghdr) -> Result<Vec<OwnedFd>> {
         // SAFETY: CMSG_LEN(0) is a pure platform layout calculation.
         let prefix = unsafe { libc::CMSG_LEN(0) } as usize;
         let start = msg.msg_control as usize;
+        let control_len: usize = abi_length(msg.msg_controllen)?;
+        let header_len: usize = abi_length(cmsg.cmsg_len)?;
         let end = start
-            .checked_add(msg.msg_controllen)
+            .checked_add(control_len)
             .context("ancillary extent overflow")?;
         let at = header as usize;
         if at < start
-            || cmsg.cmsg_len < prefix
-            || at.checked_add(cmsg.cmsg_len).is_none_or(|last| last > end)
+            || header_len < prefix
+            || at.checked_add(header_len).is_none_or(|last| last > end)
         {
             bail!("malformed ancillary header");
         }
         if cmsg.cmsg_level == libc::SOL_SOCKET && cmsg.cmsg_type == libc::SCM_RIGHTS {
             // Always adopt every complete delivered descriptor, even
             // after an earlier header was found invalid.
-            invalid |= !adopt_rights(header, cmsg.cmsg_len - prefix, &mut owned);
+            invalid |= !adopt_rights(header, header_len - prefix, &mut owned);
         } else {
             invalid = true;
         }
@@ -88,7 +97,7 @@ fn recv(stream: &UnixStream, bytes: &mut [u8], deadline: Instant) -> Result<(usi
     msg.msg_iov = &raw mut iov;
     msg.msg_iovlen = 1;
     msg.msg_control = control.as_mut_ptr().cast();
-    msg.msg_controllen = size_of_val(&control);
+    msg.msg_controllen = abi_length(size_of_val(&control))?;
     // SAFETY: stream and buffers are live and valid, kernel sets CLOEXEC on
     // all delivered fds before returning to userspace.
     let rc = unsafe { libc::recvmsg(stream.as_raw_fd(), &raw mut msg, libc::MSG_CMSG_CLOEXEC) };
@@ -224,12 +233,12 @@ mod tests {
         let extent = u32::try_from(size_of_val(fds)).unwrap();
         // SAFETY: fixed aligned buffer with enough capacity for the given test FDs.
         unsafe {
-            msg.msg_controllen = libc::CMSG_SPACE(extent) as usize;
+            msg.msg_controllen = abi_length(libc::CMSG_SPACE(extent)).unwrap();
             let cmsg = libc::CMSG_FIRSTHDR(&msg);
             assert!(!cmsg.is_null());
             (*cmsg).cmsg_level = libc::SOL_SOCKET;
             (*cmsg).cmsg_type = libc::SCM_RIGHTS;
-            (*cmsg).cmsg_len = libc::CMSG_LEN(extent) as usize;
+            (*cmsg).cmsg_len = abi_length(libc::CMSG_LEN(extent)).unwrap();
             std::ptr::copy_nonoverlapping(fds.as_ptr(), libc::CMSG_DATA(cmsg).cast(), fds.len());
             assert_eq!(
                 libc::sendmsg(stream.as_raw_fd(), &msg, libc::MSG_NOSIGNAL),

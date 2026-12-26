@@ -16,6 +16,7 @@ crossterm = "0.29"
 jiff = "0.2"
 sha2 = "0.10"
 veltile-project-spec = { path = "crates/project-spec" }
+veltile-host-command = { path = "crates/host-command" }
 tracing = "0.1"
 tracing-appender = "0.2"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
@@ -23,8 +24,8 @@ serde_json = "=1.0.157"
 serde = { version = "=1.0.230", features = ["derive"] }
 
 [workspace]
-members = ["crates/project-spec"]
-default-members = [".", "crates/project-spec"]
+members = ["crates/project-spec", "crates/host-command"]
+default-members = [".", "crates/project-spec", "crates/host-command"]
 
 [workspace.lints.rust]
 non_ascii_idents = "deny"
@@ -45,7 +46,7 @@ todo = "deny"
 unimplemented = "deny"
 panic = "deny"
 wildcard_imports = "deny"
-# Deliberately allowed; see ARCHITECTURE_RULES.md.
+# Allow explicit module-qualified names.
 module_name_repetitions = "allow"
 print_stdout = "warn"
 print_stderr = "warn"

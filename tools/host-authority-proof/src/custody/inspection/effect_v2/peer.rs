@@ -228,7 +228,10 @@ impl BrokerExecutable {
 }
 
 /// Cheap same-stream native UID filtering, not a role or session proof.
-pub(super) fn require_enrolled_uid(stream: &UnixStream, allowed: &[u32]) -> Result<()> {
+pub(in crate::custody::inspection) fn require_enrolled_uid(
+    stream: &UnixStream,
+    allowed: &[u32],
+) -> Result<()> {
     let cred = credentials(stream)?;
     if cred.pid <= 0 || cred.uid == 0 || allowed.binary_search(&cred.uid).is_err() {
         bail!("effect peer UID not enrolled");
@@ -237,7 +240,7 @@ pub(super) fn require_enrolled_uid(stream: &UnixStream, allowed: &[u32]) -> Resu
 }
 
 #[derive(Debug)]
-pub(super) struct NativePeer {
+pub(in crate::custody::inspection) struct NativePeer {
     pub stream: UnixStream,
     exe: Executable,
     installed: InstalledExecutable,
@@ -245,7 +248,10 @@ pub(super) struct NativePeer {
 }
 
 impl NativePeer {
-    pub(super) fn authenticate(stream: UnixStream, digest: [u8; 32]) -> Result<Self> {
+    pub(in crate::custody::inspection) fn authenticate(
+        stream: UnixStream,
+        digest: [u8; 32],
+    ) -> Result<Self> {
         let credentials = credentials(&stream)?;
         if credentials.uid == 0 || credentials.pid <= 0 {
             bail!("effect peer must be a native authenticated nonroot process");
@@ -270,11 +276,11 @@ impl NativePeer {
         Ok(peer)
     }
 
-    pub(super) const fn uid(&self) -> u32 {
+    pub(in crate::custody::inspection) const fn uid(&self) -> u32 {
         self.exe.uid
     }
 
-    pub(super) fn revalidate(&self) -> Result<()> {
+    pub(in crate::custody::inspection) fn revalidate(&self) -> Result<()> {
         self.exe.revalidate(&self.stream)?;
         if birth(self.exe.pid, self.exe.uid, self.exe.gid, true)? != self.birth {
             bail!("effect process birth/parent changed");
@@ -327,6 +333,7 @@ impl NativePeer {
 /// that socketpair; the future broker must independently retain the spawned
 /// child's pidfd and wait receipt.
 #[derive(Debug)]
+#[cfg(target_arch = "aarch64")]
 #[cfg(all(test, target_arch = "aarch64"))]
 pub(super) struct RootParent {
     stream: UnixStream,
@@ -335,6 +342,7 @@ pub(super) struct RootParent {
     birth: Birth,
 }
 
+#[cfg(target_arch = "aarch64")]
 #[cfg(all(test, target_arch = "aarch64"))]
 impl RootParent {
     pub(super) fn authenticate(stream: UnixStream, independently_pinned: [u8; 32]) -> Result<Self> {

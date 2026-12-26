@@ -154,6 +154,7 @@ fn ready_run() -> MachineRun {
         operation: Some("create".into()),
         phase: Phase::Ready,
         utm_import: None,
+        v3: None,
         checked_stop: None,
         launch_events: crate::metrics::LaunchEvents::default(),
     }

@@ -1,10 +1,56 @@
 //! Fresh immutable v3 generation identity and ordered lifecycle evidence.
 
 use crate::ledger::{Binding, Budget, Digest, Provider};
+use crate::{Decision, Refusal};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
-pub(super) const SCHEMA: &str = "veltile.dev/host-generation-lease/v3";
+pub(super) const SCHEMA: &str = "veltile.dev/host-generation-lease/v3-catalog";
+pub(super) const WORKSPACE_BYTES: u64 = 2 << 30;
+pub(super) const MAX_KERNEL_BYTES: u64 = 128 << 20;
+pub(super) const MAX_ROOTFS_BYTES: u64 = 4 << 30;
+pub(super) const MAX_FIRECRACKER_BYTES: u64 = 128 << 20;
+const DISK_HEADROOM_BYTES: u64 = 64 << 20;
+
+/// Logical upper-bound charge counts source catalog, full engine cache and
+/// logical jail copy even when the current provider uses hard links.
+pub(super) fn disk_charge(
+    workspace: u64,
+    kernel: u64,
+    rootfs: u64,
+    firecracker: u64,
+) -> Decision<u64> {
+    if workspace != WORKSPACE_BYTES
+        || kernel == 0
+        || kernel > MAX_KERNEL_BYTES
+        || rootfs == 0
+        || rootfs > MAX_ROOTFS_BYTES
+        || firecracker == 0
+        || firecracker > MAX_FIRECRACKER_BYTES
+    {
+        return Err(Refusal::Capacity);
+    }
+    kernel
+        .checked_add(rootfs)
+        .and_then(|bytes| bytes.checked_mul(3))
+        .and_then(|bytes| bytes.checked_add(workspace))
+        .and_then(|bytes| bytes.checked_add(firecracker))
+        .and_then(|bytes| bytes.checked_add(DISK_HEADROOM_BYTES))
+        .ok_or(Refusal::Capacity)
+}
+
+/// Charge the actual finite provider cgroup memory.max, not just guest RAM.
+pub(super) fn memory_charge(guest_mib: u64, maximum_bytes: u64) -> Decision<u64> {
+    let guest = guest_mib.checked_mul(1 << 20).ok_or(Refusal::Capacity)?;
+    if guest == 0 || maximum_bytes < guest {
+        return Err(Refusal::Capacity);
+    }
+    maximum_bytes
+        .checked_add((1 << 20) - 1)
+        .map(|bytes| bytes >> 20)
+        .ok_or(Refusal::Capacity)
+}
+
 pub(super) const ATTEMPT_LIMIT: usize = 32;
 pub(super) const LEASE_LIMIT: usize = 1024;
 
@@ -20,6 +66,7 @@ pub(super) struct Policy {
     pub coordinator_sha256: Digest,
     pub engine_sha256: Digest,
     pub broker_sha256: Digest,
+    pub catalog_sha256: Digest,
     pub provider: Provider,
     pub limit: Budget,
 }
@@ -44,6 +91,7 @@ impl Policy {
                 self.engine_sha256,
                 self.broker_sha256,
             ])
+            && valid_digest(self.catalog_sha256)
             && self.limit.valid()
             && self.limit.vcpu <= 4096
             && self.limit.memory_mib <= 16_777_216
@@ -113,6 +161,12 @@ pub(super) struct Target {
     pub attempt: String,
     pub spec_sha256: Digest,
     pub boot_id: String,
+    pub workspace_bytes: u64,
+    pub kernel_bytes: u64,
+    pub rootfs_bytes: u64,
+    pub firecracker_bytes: u64,
+    pub guest_memory_mib: u64,
+    pub provider_memory_max_bytes: u64,
 }
 
 impl Target {
@@ -144,6 +198,16 @@ impl Target {
             && valid_digest(binding.manifest_sha256)
             && valid_digest(binding.image_sha256)
             && binding.compute.valid()
+            && memory_charge(self.guest_memory_mib, self.provider_memory_max_bytes).ok()
+                == Some(binding.compute.memory_mib)
+            && disk_charge(
+                self.workspace_bytes,
+                self.kernel_bytes,
+                self.rootfs_bytes,
+                self.firecracker_bytes,
+            )
+            .ok()
+                == Some(binding.compute.disk_bytes)
     }
 
     pub(super) fn valid_create(&self, policy: &Policy) -> bool {
@@ -272,15 +336,19 @@ pub(super) struct PurgeProof {
     pub ledger_tip_sha256: Digest,
     pub completion_sha256: Digest,
     pub cid_release_sha256: Digest,
+    // Exact native cache/retained staging retirement witness required before
+    // closing a generation charge. Hash commitment alone is not OS proof.
+    pub cache_retirement_sha256: Digest,
 }
 
 impl PurgeProof {
-    pub(super) fn raw_hashes(&self) -> [Digest; 4] {
+    pub(super) fn raw_hashes(&self) -> [Digest; 5] {
         [
             self.plan_sha256,
             self.ledger_tip_sha256,
             self.completion_sha256,
             self.cid_release_sha256,
+            self.cache_retirement_sha256,
         ]
     }
 }
@@ -308,6 +376,7 @@ pub(super) enum Event {
     },
 }
 impl Event {
+    #[cfg(test)]
     pub(super) fn growth(&self) -> bool {
         matches!(
             self,

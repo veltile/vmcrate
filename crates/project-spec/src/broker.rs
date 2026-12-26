@@ -14,6 +14,8 @@ const DISK_GIB: u32 = 2;
 const DOMAIN: &[u8] =
     b"veltile-project-worker-spec/v1\0create\0linux\0arm64\0micro\0agent\0deny-all\0";
 
+const EXEC_DOMAIN: &[u8] = b"veltile-project-worker-spec/v1\0create\0linux\0arm64\0micro\0agent\0deny-network-transfer-tty\0exec-allow\0";
+
 /// Witnesses of the broker's independently held descriptors and request.
 ///
 /// Relative paths are home-relative; manifest image
@@ -46,6 +48,7 @@ pub struct CanonicalWorkerSpec {
     image_sha256: [u8; 32],
     cpu: u32,
     memory_mib: u64,
+    exec_allowed: bool,
     canonical_sha256: [u8; 32],
 }
 
@@ -91,6 +94,12 @@ impl CanonicalWorkerSpec {
     #[must_use]
     pub const fn disk_gb(&self) -> u32 {
         DISK_GIB
+    }
+
+    /// Exact enrolled Exec declaration, not operation authority.
+    #[must_use]
+    pub const fn exec_allowed(&self) -> bool {
+        self.exec_allowed
     }
 
     /// Domain-separated digest of this typed Create-only declaration,
@@ -229,7 +238,7 @@ fn denied(value: Option<&Option<String>>) -> bool {
     value.and_then(Option::as_deref) == Some("deny")
 }
 
-fn exact_policy(machine: &MachineSpec) -> Result<(), BrokerManifestError> {
+fn exact_policy(machine: &MachineSpec, exec_allowed: bool) -> Result<(), BrokerManifestError> {
     let target = machine
         .target
         .as_ref()
@@ -246,15 +255,21 @@ fn exact_policy(machine: &MachineSpec) -> Result<(), BrokerManifestError> {
     let all_denied = [
         machine.policy_network.as_ref(),
         machine.policy_transfer.as_ref(),
-        machine.policy_exec.as_ref(),
         machine.policy_tty.as_ref(),
     ]
     .into_iter()
     .all(denied);
+    let exact_exec = machine.policy_exec.as_ref().and_then(Option::as_deref)
+        == Some(if exec_allowed { "allow" } else { "deny" });
     let resources_supported = machine.disk_gb == Some(DISK_GIB)
         && machine.cpu.is_some_and(|n| (1..=8).contains(&n))
         && machine.memory_mib.is_some_and(|n| (1..=8192).contains(&n));
-    if !(target_supported && no_optional_features && all_denied && resources_supported) {
+    if !(target_supported
+        && no_optional_features
+        && all_denied
+        && exact_exec
+        && resources_supported)
+    {
         return Err(BrokerManifestError::UnsupportedPolicy);
     }
     if !broker_machine(&machine.name) {
@@ -263,9 +278,9 @@ fn exact_policy(machine: &MachineSpec) -> Result<(), BrokerManifestError> {
     Ok(())
 }
 
-fn canonical_digest(expected: &BrokerExpected<'_>) -> [u8; 32] {
+fn canonical_digest(expected: &BrokerExpected<'_>, exec_allowed: bool) -> [u8; 32] {
     let mut digest = Sha256::new();
-    digest.update(DOMAIN);
+    digest.update(if exec_allowed { EXEC_DOMAIN } else { DOMAIN });
     digest.update(expected.manifest_sha256);
     digest.update(expected.image_sha256);
     // Strings are already bounded and forbid NUL; length-delimiting is
@@ -283,6 +298,7 @@ fn canonical_digest(expected: &BrokerExpected<'_>) -> [u8; 32] {
 fn derive_worker(
     machine: &MachineSpec,
     expected: &BrokerExpected<'_>,
+    exec_allowed: bool,
 ) -> Result<CanonicalWorkerSpec, BrokerManifestError> {
     let image = machine
         .image
@@ -310,7 +326,8 @@ fn derive_worker(
         image_sha256: expected.image_sha256,
         cpu: expected.cpu,
         memory_mib: expected.memory_mib,
-        canonical_sha256: canonical_digest(expected),
+        exec_allowed,
+        canonical_sha256: canonical_digest(expected, exec_allowed),
     })
 }
 
@@ -339,6 +356,22 @@ pub fn validate_broker_manifest(
     bytes: &[u8],
     expected: &BrokerExpected<'_>,
 ) -> Result<CanonicalWorkerSpec, BrokerManifestError> {
+    validate_broker_manifest_with_exec(bytes, expected, false)
+}
+
+/// Validate a held declaration against an independently enrolled Exec entitlement.
+///
+/// The selected machine must explicitly match the administrator entitlement;
+/// all siblings must decline Exec. Network, transfer and TTY remain denied.
+/// An allowed declaration is not itself permission to execute an operation.
+///
+/// # Errors
+/// Returns a redacted category for mismatch or unsupported policy.
+pub fn validate_broker_manifest_with_exec(
+    bytes: &[u8],
+    expected: &BrokerExpected<'_>,
+    admin_exec_allowed: bool,
+) -> Result<CanonicalWorkerSpec, BrokerManifestError> {
     if bytes.is_empty() || bytes.len() > MAX_MANIFEST {
         return Err(BrokerManifestError::Bounds);
     }
@@ -359,35 +392,43 @@ pub fn validate_broker_manifest(
     {
         return Err(BrokerManifestError::Mismatch);
     }
-    let document = load_document(bytes, expected)?;
+    let document = load_document(bytes, expected, admin_exec_allowed)?;
     let machine = document
         .machines
         .iter()
         .find(|m| m.name == expected.machine)
         .ok_or(BrokerManifestError::Target)?;
-    derive_worker(machine, expected)
+    derive_worker(machine, expected, admin_exec_allowed)
 }
 
 fn load_document(
     bytes: &[u8],
     expected: &BrokerExpected<'_>,
+    admin_exec_allowed: bool,
 ) -> Result<ProjectDocument, BrokerManifestError> {
     let text = std::str::from_utf8(bytes).map_err(|_| BrokerManifestError::Malformed)?;
     bounded_yaml(text)?;
     let document = ProjectDocument::load_broker_str(text, MAX_MACHINES)?;
-    validate_machine_set(&document, expected.manifest_rel)?;
+    validate_machine_set(
+        &document,
+        expected.manifest_rel,
+        expected.machine,
+        admin_exec_allowed,
+    )?;
     Ok(document)
 }
 
 fn validate_machine_set(
     document: &ProjectDocument,
     manifest_rel: &str,
+    selected: &str,
+    admin_exec_allowed: bool,
 ) -> Result<(), BrokerManifestError> {
     if !document.routes.is_empty() {
         return Err(BrokerManifestError::UnsupportedPolicy);
     }
     for machine in &document.machines {
-        exact_policy(machine)?;
+        exact_policy(machine, admin_exec_allowed && machine.name == selected)?;
         let image = machine
             .image
             .as_deref()

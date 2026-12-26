@@ -1,6 +1,7 @@
 //! Strict P2 shared grammar. No authentication or permit from wire bytes alone.
 #![allow(dead_code, reason = "Private P2 client not wired")]
 mod native;
+pub(super) use native::{CommandFailure, V3RootStream};
 
 use anyhow::{Context as _, Result, bail};
 use serde::{Deserialize, Serialize};

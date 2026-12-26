@@ -7,6 +7,7 @@ mod project;
 
 pub use broker::{
     BrokerExpected, BrokerManifestError, CanonicalWorkerSpec, validate_broker_manifest,
+    validate_broker_manifest_with_exec,
 };
 pub use project::{
     API_VERSION, DriverName, LoadError, MachineSpec, PolicyLayer, ProjectDocument, RouteSpec,

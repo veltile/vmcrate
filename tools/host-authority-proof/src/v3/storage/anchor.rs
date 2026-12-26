@@ -1,14 +1,21 @@
 //! Separate v3 durable tip history. Neither file may catch up the other
 //! after a crash. Paired rollback is outside the local model.
+#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+mod dispatcher;
 use super::{MAX_EVENTS, sync};
 use crate::ledger::Digest;
 use crate::{Decision, Refusal};
+pub(crate) use dispatcher::{
+    AuthenticatedCreate, CreateSession, NativeCreateOutcome, NativeDispatchState,
+    NativeOperationCustody, NativeOwnedOperationOutcome, NativeWorkerCustody, RootJournal,
+    initialize_root,
+};
 use sha2::{Digest as _, Sha256};
 use std::fs::{File, TryLockError};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::MetadataExt;
 
-const MAGIC: &[u8; 8] = b"VHTIP003";
+const MAGIC: &[u8; 8] = b"VHTIPC03";
 const HEADER: usize = 24;
 const ROW: usize = 108;
 const MAX_BYTES: usize = HEADER + ROW * (MAX_EVENTS as usize + 1);

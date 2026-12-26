@@ -17,7 +17,7 @@ mod ledger;
 mod storage;
 #[cfg(all(test, target_arch = "aarch64"))]
 mod tests;
-#[cfg(all(test, target_arch = "aarch64"))]
+#[cfg(target_arch = "aarch64")]
 mod v3;
 
 use ledger::{Binding, Budget, LeaseKey, Policy, Provider, Scope, Target};
@@ -92,4 +92,20 @@ impl Safety {
 /// Refuses invalid enrollment, unsupported custody, or a changed listener.
 pub fn serve_effect_v2() -> anyhow::Result<()> {
     custody::serve_effect_v2()
+}
+
+/// Explicit root administrator initializer, never invoked by normal Apply.
+/// # Errors
+/// Returns failure for missing, foreign, incomplete or incompatible enrollment.
+#[cfg(target_arch = "aarch64")]
+pub fn initialize_effect_v3() -> anyhow::Result<()> {
+    v3::initialize_root().map_err(Into::into)
+}
+
+/// Serve the independently enrolled Linux ARM64 V3 operation endpoint.
+/// # Errors
+/// Refuses missing native root custody or a listener that cannot be retained.
+#[cfg(target_arch = "aarch64")]
+pub fn serve_effect_v3() -> anyhow::Result<()> {
+    custody::serve_effect_v3()
 }

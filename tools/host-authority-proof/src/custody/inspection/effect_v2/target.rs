@@ -18,7 +18,7 @@ use std::{
     time::Instant,
 };
 
-fn passwd_home(uid: u32) -> Result<PathBuf> {
+pub(in crate::custody::inspection) fn passwd_home(uid: u32) -> Result<PathBuf> {
     let mut buffer = vec![0_u8; 64 * 1024];
     let mut pwd = std::mem::MaybeUninit::<libc::passwd>::uninit();
     let mut result = std::ptr::null_mut();
@@ -70,7 +70,7 @@ fn component(value: &str) -> Result<CString> {
     Ok(CString::new(value)?)
 }
 
-fn home_chain(home: &Path, uid: u32) -> Result<Chain> {
+pub(in crate::custody::inspection) fn home_chain(home: &Path, uid: u32) -> Result<Chain> {
     let mut chain = Chain::root()?;
     let components = home.components().skip(1).collect::<Vec<_>>();
     for (index, value) in components.iter().enumerate() {
@@ -307,14 +307,22 @@ fn scope_birth(scope: &File) -> Result<[u8; 32]> {
 }
 
 #[derive(Debug)]
-struct Manifest {
+pub(in crate::custody::inspection) struct Manifest {
     parent: Chain,
     name: CString,
     file: File,
     stamp: Stamp,
 }
 impl Manifest {
-    fn open(home: &Path, uid: u32, rel: &str, passed: &File) -> Result<Self> {
+    pub(in crate::custody::inspection) fn file(&self) -> &File {
+        &self.file
+    }
+    pub(in crate::custody::inspection) fn open(
+        home: &Path,
+        uid: u32,
+        rel: &str,
+        passed: &File,
+    ) -> Result<Self> {
         let (directory, name) = rel.rsplit_once('/').unwrap_or(("", rel));
         let parent = relative_dir(home, uid, directory, false)?;
         let name = component(name)?;
@@ -328,7 +336,7 @@ impl Manifest {
             stamp,
         })
     }
-    fn verify(&self, uid: u32, passed: &File) -> Result<()> {
+    pub(in crate::custody::inspection) fn verify(&self, uid: u32, passed: &File) -> Result<()> {
         self.parent.revalidate()?;
         let current = open_user_file(self.parent.last(), &self.name, uid, InputKind::Manifest)?;
         matches_fd(&self.file, &current)?;

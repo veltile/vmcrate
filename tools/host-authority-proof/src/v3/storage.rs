@@ -2,12 +2,19 @@
 //! or repair of a torn/ambiguous journal; its entire authority stays HOLD.
 mod anchor;
 use anchor::{Anchor, Tip};
+pub(crate) use anchor::{
+    AuthenticatedCreate, CreateSession, NativeCreateOutcome, NativeDispatchState,
+    NativeOperationCustody, NativeOwnedOperationOutcome, NativeWorkerCustody, RootJournal,
+    initialize_root,
+};
 
 use super::ledger::{Ledger, Outcome};
 use super::schema::{Event, Policy};
 use crate::ledger::{Digest, Summary};
-use crate::storage::{Recorded, sync};
-use crate::{Decision, Refusal, Safety};
+use crate::storage::sync;
+use crate::{Decision, Refusal};
+#[cfg(test)]
+use crate::{Safety, storage::Recorded};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 use std::fs::{File, TryLockError};
@@ -132,6 +139,7 @@ impl Journal {
         }
         Ok(())
     }
+    #[cfg(test)]
     pub(super) fn record(&mut self, event: Event, safety: Option<Safety>) -> Decision<Recorded> {
         self.record_checked(event, || {
             safety
@@ -144,6 +152,7 @@ impl Journal {
 
     // Test-only deterministic check injection to prove post-append stale
     // outcomes retain the anchored charge. No real sampler is available.
+    #[cfg(test)]
     pub(super) fn record_checked(
         &mut self,
         event: Event,
@@ -280,7 +289,7 @@ fn initialize_locked(file: &mut File, anchor: &mut File, policy: &Policy) -> Dec
 
 fn checksum(frame: &Frame) -> Decision<Digest> {
     let mut hash = Sha256::new();
-    hash.update(b"veltile-host-generation-frame-v3\0");
+    hash.update(b"veltile-host-generation-frame-v3-catalog\0");
     hash.update(serde_json::to_vec(frame).map_err(|_| Refusal::Corrupt)?);
     Ok(hash.finalize().into())
 }

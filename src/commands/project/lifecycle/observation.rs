@@ -246,6 +246,8 @@ mod tests {
             operation: Some("create".into()),
             phase,
             utm_import: None,
+            #[cfg(target_os = "linux")]
+            v3: None,
             #[cfg(all(test, target_os = "linux"))]
             checked_stop: None,
             launch_events: crate::metrics::LaunchEvents::default(),

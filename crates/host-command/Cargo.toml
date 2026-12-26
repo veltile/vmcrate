@@ -1,0 +1,18 @@
+[package]
+name = "veltile-host-command"
+version = "0.1.6"
+edition = "2024"
+description = "Canonical typed Linux ARM64 host command protocol"
+repository = "https://github.com/veltile/vmcrate"
+license = "MIT OR Apache-2.0"
+
+[lib]
+name = "host_command"
+
+[lints]
+workspace = true
+
+[dependencies]
+serde = { version = "=1.0.230", features = ["derive"] }
+serde_json = "=1.0.157"
+sha2 = "=0.10.9"

@@ -357,6 +357,9 @@ fn same_peer(a: &OwnedFd, b: &OwnedFd) -> io::Result<bool> {
     Ok(a.ino() != 0 && (a.dev(), a.ino()) == (b.dev(), b.ino()))
 }
 fn connect() -> io::Result<UnixStream> {
+    connect_path(SOCKET)
+}
+fn connect_path(socket: &str) -> io::Result<UnixStream> {
     // SAFETY: fresh nonblocking CLOEXEC socket.
     let raw = unsafe {
         libc::socket(
@@ -373,7 +376,10 @@ fn connect() -> io::Result<UnixStream> {
     // SAFETY: initialize full Unix sockaddr.
     let mut addr: libc::sockaddr_un = unsafe { std::mem::zeroed() };
     addr.sun_family = libc::sa_family_t::try_from(libc::AF_UNIX).map_err(io::Error::other)?;
-    let path = CString::new(SOCKET).map_err(io::Error::other)?;
+    let path = CString::new(socket).map_err(io::Error::other)?;
+    if path.as_bytes_with_nul().len() > addr.sun_path.len() {
+        return Err(hold());
+    }
     for (dst, src) in addr.sun_path.iter_mut().zip(path.as_bytes_with_nul()) {
         *dst = libc::c_char::try_from(*src).map_err(io::Error::other)?;
     }
@@ -412,7 +418,7 @@ fn connect() -> io::Result<UnixStream> {
             return Err(hold());
         }
     }
-    if stream.peer_addr()?.as_pathname() != Some(std::path::Path::new(SOCKET)) {
+    if stream.peer_addr()?.as_pathname() != Some(std::path::Path::new(socket)) {
         return Err(hold());
     }
     stream.set_nonblocking(false)?;
@@ -625,10 +631,16 @@ fn asset_pins(files: [&File; 3]) -> io::Result<[Pin; 3]> {
     }
     Ok(pins)
 }
-fn send_rights_header(
+// Ancillary control lengths differ between Linux libc ABIs.
+fn ancillary_length<Source: TryInto<Target>, Target>(value: Source) -> io::Result<Target> {
+    value
+        .try_into()
+        .map_err(|_| io::Error::other("ancillary control length exceeds platform ABI"))
+}
+fn send_rights_header<const N: usize>(
     stream: &UnixStream,
     header: &[u8; 4],
-    files: [&File; 3],
+    files: [&File; N],
 ) -> io::Result<usize> {
     let rights = files.map(AsRawFd::as_raw_fd);
     let mut iov = libc::iovec {
@@ -647,8 +659,8 @@ fn send_rights_header(
         return Err(hold());
     }
     msg.msg_control = control.as_mut_ptr().cast();
-    msg.msg_controllen = space;
-    // SAFETY: aligned control memory sized for 3 rights.
+    msg.msg_controllen = ancillary_length(space)?;
+    // SAFETY: aligned control memory sized for the exact rights array.
     unsafe {
         let cmsg = libc::CMSG_FIRSTHDR(&raw const msg);
         if cmsg.is_null() {
@@ -656,9 +668,7 @@ fn send_rights_header(
         }
         (*cmsg).cmsg_level = libc::SOL_SOCKET;
         (*cmsg).cmsg_type = libc::SCM_RIGHTS;
-        (*cmsg).cmsg_len = libc::CMSG_LEN(length)
-            .try_into()
-            .map_err(io::Error::other)?;
+        (*cmsg).cmsg_len = ancillary_length(libc::CMSG_LEN(length))?;
         // Copy the exact native descriptor bytes without imposing typed
         // alignment on the ancillary payload returned by CMSG_DATA.
         std::ptr::copy_nonoverlapping(
@@ -759,3 +769,6 @@ fn exact_reply_eof_requires_bounded_terminal_frame() -> io::Result<()> {
     assert!(require_eof(&b, Instant::now()).is_err());
     Ok(())
 }
+
+mod v3;
+pub(in crate::application) use v3::{CommandFailure, V3RootStream};

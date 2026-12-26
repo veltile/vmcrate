@@ -219,6 +219,24 @@ impl Ledger {
         lease.exact(target)?;
         Ok(lease)
     }
+    pub(super) fn committed_proof(&self, target: &Target) -> Decision<&CommitProof> {
+        match &self.current(target)?.phase {
+            Phase::Committed(proof) => Ok(proof),
+            _ => Err(Refusal::Uncertain),
+        }
+    }
+    pub(super) fn stopped_proof(&self, target: &Target) -> Decision<&TerminalProof> {
+        match &self.current(target)?.phase {
+            Phase::Stopped(proof) => Ok(proof),
+            _ => Err(Refusal::Uncertain),
+        }
+    }
+    pub(super) fn purged_proof(&self, target: &Target) -> Decision<&PurgeProof> {
+        self.lease(target)?
+            .closed
+            .as_ref()
+            .ok_or(Refusal::Uncertain)
+    }
     fn lease_mut(&mut self, target: &Target) -> Decision<&mut Lease> {
         let lease = self
             .leases
@@ -307,6 +325,12 @@ impl Ledger {
         if exact != prior
             || !next.valid(&self.policy)
             || next.binding != previous.binding
+            || next.workspace_bytes != previous.workspace_bytes
+            || next.kernel_bytes != previous.kernel_bytes
+            || next.rootfs_bytes != previous.rootfs_bytes
+            || next.firecracker_bytes != previous.firecracker_bytes
+            || next.guest_memory_mib != previous.guest_memory_mib
+            || next.provider_memory_max_bytes != previous.provider_memory_max_bytes
             || next.boot_id != previous.boot_id
             || next.attempt == previous.attempt
             || next.spec_sha256 == previous.spec_sha256

@@ -21,7 +21,7 @@ fn budget(vcpu: u32, memory_mib: u64, disk_bytes: u64) -> Budget {
     Budget {
         vcpu,
         memory_mib,
-        disk_bytes,
+        disk_bytes: disk_bytes * (3 << 20),
     }
 }
 
@@ -36,6 +36,7 @@ fn policy() -> Policy {
         coordinator_sha256: [8; 32],
         engine_sha256: [9; 32],
         broker_sha256: [10; 32],
+        catalog_sha256: [11; 32],
         provider: Provider::LinuxFirecracker,
         limit: budget(2, 768, 4096),
     }
@@ -75,6 +76,17 @@ fn target(policy: &Policy, n: u8, uid: u32, compute: Budget) -> Target {
         attempt,
         spec_sha256: [n + 150; 32],
         boot_id: BOOT.into(),
+        workspace_bytes: super::schema::WORKSPACE_BYTES,
+        kernel_bytes: 64 << 20,
+        rootfs_bytes: (compute.disk_bytes
+            - super::schema::WORKSPACE_BYTES
+            - (64 << 20)
+            - (3 << 20))
+            / 3
+            - (64 << 20),
+        firecracker_bytes: 3 << 20,
+        guest_memory_mib: compute.memory_mib,
+        provider_memory_max_bytes: compute.memory_mib * (1 << 20),
     }
 }
 
@@ -151,6 +163,7 @@ fn purge(attempts: &[(&Target, &TerminalProof)]) -> PurgeProof {
         ledger_tip_sha256: [71; 32],
         completion_sha256: [72; 32],
         cid_release_sha256: [73; 32],
+        cache_retirement_sha256: [74; 32],
     }
 }
 
@@ -587,6 +600,7 @@ fn v3_purge_refuses_incomplete_reordered_foreign_cid_or_terminal_and_never_credi
         "last",
         "completion",
         "release",
+        "cache",
     ] {
         let mut bad = exact.clone();
         match case {
@@ -605,6 +619,7 @@ fn v3_purge_refuses_incomplete_reordered_foreign_cid_or_terminal_and_never_credi
             "last" => bad.last_terminal_v3_sha256 = [200; 32],
             "completion" => bad.completion_sha256 = [0; 32],
             "release" => bad.cid_release_sha256 = bad.completion_sha256,
+            "cache" => bad.cache_retirement_sha256 = [0; 32],
             _ => {}
         }
         assert!(
@@ -668,7 +683,7 @@ fn v3_global_uid_quota_and_aliases_fail_without_partial_charge() -> Decision<()>
     ] {
         let mut b = target(&p, 2, 1002, budget(1, 256, 1024));
         match case {
-            "capacity" => b.binding.compute = budget(2, 512, 2048),
+            "capacity" => b = target(&p, 2, 1002, budget(2, 512, 2048)),
             "uid" => b.binding.key.uid = 1003,
             "disk" => {
                 b.binding.disk_id = a.binding.disk_id.clone();

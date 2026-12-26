@@ -187,6 +187,8 @@ exit 2
                 operation: Some("create".into()),
                 phase: Phase::Stopped,
                 utm_import: None,
+                #[cfg(target_os = "linux")]
+                v3: None,
                 #[cfg(all(test, target_os = "linux"))]
                 checked_stop: None,
                 launch_events: crate::metrics::LaunchEvents::default(),
@@ -528,6 +530,8 @@ mod utm_identity {
                 }))
                 .unwrap(),
             ),
+            #[cfg(target_os = "linux")]
+            v3: None,
             #[cfg(all(test, target_os = "linux"))]
             checked_stop: None,
             launch_events: crate::metrics::LaunchEvents::default(),

@@ -21,3 +21,8 @@ pub(crate) mod project;
 // Linux-only, non-authorizing transport; no application command calls it.
 #[cfg(target_os = "linux")]
 mod host_session;
+
+// Exact typed V3 session; root independently authenticates every effect.
+#[cfg(target_os = "linux")]
+#[allow(clippy::redundant_pub_crate)]
+pub(crate) mod host_session_v3;

@@ -127,6 +127,13 @@ fn same_mount(left: &File, right: &File) -> Decision<()> {
 }
 
 fn read_text(parent: &File, leaf: &CStr, expected_fs: i128) -> Decision<String> {
+    let text = read_text_allow_empty(parent, leaf, expected_fs)?;
+    if text.is_empty() {
+        return Err(Refusal::UnknownHeadroom);
+    }
+    Ok(text)
+}
+fn read_text_allow_empty(parent: &File, leaf: &CStr, expected_fs: i128) -> Decision<String> {
     let file = open_held(parent, leaf, false)?;
     same_mount(parent, &file)?;
     if fs_type(&file)? != expected_fs {
@@ -138,7 +145,7 @@ fn read_text(parent: &File, leaf: &CStr, expected_fs: i128) -> Decision<String> 
     (&file)
         .take((MAX_TEXT + 1) as u64)
         .read_to_string(&mut text)?;
-    if text.is_empty() || text.len() > MAX_TEXT {
+    if text.len() > MAX_TEXT {
         return Err(Refusal::UnknownHeadroom);
     }
     let current = open_held(parent, leaf, false)?;
@@ -396,6 +403,18 @@ impl<'a> HostResources<'a> {
         Ok(hash.finalize().into())
     }
 
+    /// The administrator-enrolled resource scope is not a caller assertion.
+    /// Reopen the exact native root/cgroup/store chain and compare the full
+    /// previously held scope identity before an admission sample or dispatch.
+    pub(in crate::v3) fn require_scope(&self, expected: [u8; 32]) -> Decision<()> {
+        let opened = Opened::open(self.root)?;
+        if expected == [0; 32] || expected != self.scope || self.scope_digest(&opened)? != expected
+        {
+            return Err(Refusal::Identity);
+        }
+        Ok(())
+    }
+
     /// Require the actual allocation parent to be within the very filesystem
     /// sampled for headroom. Its complete held named custody is a separate
     /// broker responsibility and cannot be inferred from a mount match.
@@ -474,6 +493,111 @@ impl<'a> HostResources<'a> {
         fresh.require_capacity(observed, self.scope, charged, floor)?;
         Ok(fresh)
     }
+}
+
+/// Independently opened fixed allocation parent, not a caller-selected
+/// cgroup. Owns the originals across all short-lived HostResources borrows.
+pub(in crate::v3) struct OwnedAllocation {
+    root: File,
+    cgroup: File,
+    veltile: File,
+    provider: File,
+    store: File,
+}
+impl OwnedAllocation {
+    pub(in crate::v3) fn open(store: File, expected: [u64; 3]) -> Decision<Self> {
+        root_credentials()?;
+        let root = File::open("/")?;
+        let opened = Opened::open(&root)?;
+        let cgroup = opened.cgroup_root;
+        let veltile = open_held(&cgroup, c"veltile", true)?;
+        let provider = open_held(&veltile, c"provider", true)?;
+        let seal = identity(&provider)?;
+        if [seal.device, seal.inode, seal.mount] != expected {
+            return Err(Refusal::Identity);
+        }
+        let held = Self {
+            root,
+            cgroup,
+            veltile,
+            provider,
+            store,
+        };
+        held.with_resources(|_| Ok(()))?;
+        Ok(held)
+    }
+    pub(in crate::v3) fn scope_digest(&self) -> Decision<[u8; 32]> {
+        self.with_resources(|r| Ok(r.scope))
+    }
+    pub(in crate::v3) fn with_resources<T>(
+        &self,
+        run: impl FnOnce(&HostResources<'_>) -> Decision<T>,
+    ) -> Decision<T> {
+        let ancestors = [
+            CgroupAncestor {
+                leaf: c"veltile",
+                directory: &self.veltile,
+            },
+            CgroupAncestor {
+                leaf: c"provider",
+                directory: &self.provider,
+            },
+        ];
+        let resources = HostResources::new(&self.root, &self.cgroup, &ancestors, &self.store)?;
+        run(&resources)
+    }
+}
+
+/// Read-only exact native enrollment observation of the fixed provider leaf,
+/// allocation parent and distinct management leaf. No cgroup writes/moves.
+pub(in crate::v3) fn observe_catalog_cgroups(
+    expected: &[(&std::ffi::CStr, String)],
+) -> Decision<[[u64; 3]; 3]> {
+    root_credentials()?;
+    let root = File::open("/")?;
+    let opened = Opened::open(&root)?;
+    let veltile = open_held(&opened.cgroup_root, c"veltile", true)?;
+    let allocation = open_held(&veltile, c"provider", true)?;
+    let provider = open_held(&allocation, c"catalog", true)?;
+    let management = open_held(&veltile, c"management", true)?;
+    for file in [&veltile, &allocation, &provider, &management] {
+        shape(file, true)?;
+        same_mount(&opened.cgroup_root, file)?;
+        if fs_type(file)? != CGROUP2 {
+            return Err(Refusal::Identity);
+        }
+    }
+    if read_text(&provider, c"cgroup.type", CGROUP2)? != "domain\n"
+        || !read_text_allow_empty(&provider, c"cgroup.procs", CGROUP2)?.is_empty()
+        || !read_text_allow_empty(&provider, c"cgroup.threads", CGROUP2)?.is_empty()
+        || !read_text(&provider, c"cgroup.events", CGROUP2)?
+            .lines()
+            .any(|line| line == "populated 0")
+    {
+        return Err(Refusal::Identity);
+    }
+    for (leaf, value) in expected {
+        if read_text(&provider, leaf, CGROUP2)? != *value {
+            return Err(Refusal::Identity);
+        }
+    }
+    let entries = std::fs::read_dir(format!("/proc/self/fd/{}", provider.as_raw_fd()))?
+        .take(257)
+        .collect::<std::io::Result<Vec<_>>>()?;
+    if entries.len() > 256 {
+        return Err(Refusal::Identity);
+    }
+    for entry in entries {
+        if entry.file_type()?.is_dir() {
+            return Err(Refusal::Identity);
+        }
+    }
+    let mut result = [[0; 3]; 3];
+    for (slot, file) in result.iter_mut().zip([&allocation, &provider, &management]) {
+        let s = identity(file)?;
+        *slot = [s.device, s.inode, s.mount];
+    }
+    Ok(result)
 }
 
 #[cfg(test)]

@@ -113,12 +113,19 @@ impl LogsPanel {
         let details = match &self.result {
             None => vec!["Reading provider logs…"],
             Some(Err(error)) => vec!["Cannot read provider logs:", error],
-            Some(Ok(logs)) => vec![
-                "[provider]",
-                logs.provider.as_deref().unwrap_or("(no provider log yet)"),
-                "[boot] unavailable",
-                "[agent] unavailable",
-            ],
+            Some(Ok(logs)) => {
+                let mut details = vec![
+                    "[provider]",
+                    logs.provider.as_deref().unwrap_or("(no provider log yet)"),
+                    "[boot] unavailable",
+                ];
+                if let Some(agent) = logs.agent.as_deref() {
+                    details.extend(["[agent]", agent]);
+                } else {
+                    details.push("[agent] unavailable");
+                }
+                details
+            }
         };
         let details: Vec<_> = details
             .iter()
@@ -169,6 +176,7 @@ mod tests {
                 .contains("deadline")
         );
         send.try_send(Ok(ProjectLogs {
+            agent: None,
             provider: Some("late reply".into()),
         }))
         .unwrap();

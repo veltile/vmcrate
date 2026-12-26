@@ -5,9 +5,12 @@ edition = "2024"
 publish = false
 license = "MIT OR Apache-2.0"
 
-# Independent Linux broker compilation fixture; not a vmcrate workspace member.
-# No provider dispatch API, service installation or administrative initializer.
+# Separate Linux ARM64 host authority service and independent ledger tests.
 [workspace]
+
+[features]
+default = []
+legacy-v2-diagnostics = []
 
 [dependencies]
 anyhow = "1"
@@ -15,6 +18,9 @@ libc = "0.2"
 serde = { version = "=1.0.230", features = ["derive"] }
 serde_json = "=1.0.157"
 sha2 = "0.10"
+veltile-host-command = { path = "../../crates/host-command" }
+
+veltile-project-spec = { path = "../../crates/project-spec" }
 
 [lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

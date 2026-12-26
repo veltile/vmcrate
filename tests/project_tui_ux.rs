@@ -828,9 +828,14 @@ machines:
         terminal.send(b"\r");
         thread::sleep(Duration::from_millis(100));
         terminal.send(b"\r");
-        terminal.until("Guest exited with code 17");
-        terminal.until("guest-exec-stdout");
-        terminal.until("guest-exec-stderr");
+        if cfg!(target_os = "linux") {
+            terminal.until("Exec did not return a guest exit");
+            terminal.until("authenticated V3 host broker");
+        } else {
+            terminal.until("Guest exited with code 17");
+            terminal.until("guest-exec-stdout");
+            terminal.until("guest-exec-stderr");
+        }
         terminal.send(b"\x1b");
         thread::sleep(Duration::from_millis(150));
         let offset = terminal.output.len();
@@ -854,7 +859,7 @@ machines:
                 .lines()
                 .filter(|line| line.starts_with("exec "))
                 .count(),
-            1
+            usize::from(!cfg!(target_os = "linux"))
         );
         assert_eq!(fs::read_to_string(state).unwrap(), registry.to_string());
     }

@@ -4,8 +4,7 @@
 //! runtime to stop or purge. This documents today's behaviour — the refusal
 //! is correct (a receipt keyed by generation and attempt cannot exist for an
 //! attempt the runtime never saw); the messages name the state and the
-//! operator documentation gives the way out (docs/recovery.md,
-//! "Unrecorded start").
+//! README.md#unrecorded-start explains why state must be preserved.
 #![cfg(all(unix, target_os = "macos", target_arch = "aarch64"))]
 
 mod common;
@@ -112,7 +111,7 @@ fn an_unrecorded_start_refuses_every_command_and_changes_nothing() {
     let before = fs::read(&project).unwrap();
     let calls_before = env.micro_calls_log();
 
-    let apply_text = "'w': reconciliation_required: the runtime has no record of the interrupted start, so project stop cannot confirm it; see docs/recovery.md, \"Unrecorded start\"";
+    let apply_text = "'w': reconciliation_required: the runtime has no record of the interrupted start, so project stop cannot confirm it; see https://github.com/veltile/vmcrate#unrecorded-start";
     let apply_again = run(&["project", "apply", "-f", &file], &[]);
     assert_eq!(
         apply_again.status.code(),
@@ -127,7 +126,7 @@ fn an_unrecorded_start_refuses_every_command_and_changes_nothing() {
     );
 
     let stop_text = format!(
-        "w: the runtime has no record of start attempt {attempt}; no stop receipt can prove it ended, so stop cannot confirm it. Nothing was changed. See docs/recovery.md, \"Unrecorded start\"."
+        "w: the runtime has no record of start attempt {attempt}; no stop receipt can prove it ended, so stop cannot confirm it. Nothing was changed. See https://github.com/veltile/vmcrate#unrecorded-start."
     );
     for args in [
         vec!["project", "stop", "-f", file.as_str()],

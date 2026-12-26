@@ -2,8 +2,8 @@
 //! preparation exist; physical headroom and provider dispatch deliberately do not.
 mod enrollment;
 mod frame;
-mod peer;
-mod target;
+pub(super) mod peer;
+pub(super) mod target;
 mod wire;
 #[cfg(all(test, target_arch = "aarch64"))]
 mod worker;

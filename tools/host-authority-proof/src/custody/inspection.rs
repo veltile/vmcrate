@@ -1,5 +1,9 @@
 //! Same-stream native peer and fixed socket ancestry checks.
 mod effect_v2;
+#[cfg(target_arch = "aarch64")]
+mod effect_v3;
+#[cfg(target_arch = "aarch64")]
+pub(crate) use effect_v3::{V3Accepted, V3TransportIdentity, serve as serve_effect_v3};
 mod shutdown;
 pub(crate) use effect_v2::serve as serve_effect_v2;
 

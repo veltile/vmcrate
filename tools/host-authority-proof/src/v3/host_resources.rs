@@ -261,7 +261,7 @@ fn meminfo(text: &str) -> Decision<(u64, u64)> {
     Ok((total, available))
 }
 
-fn cpu_set(text: &str) -> Decision<BTreeSet<u32>> {
+pub(in crate::v3) fn cpu_set(text: &str) -> Decision<BTreeSet<u32>> {
     let mut result = BTreeSet::new();
     let mut last = None;
     for range in one_line(text)?.split(',') {
@@ -336,6 +336,8 @@ fn boot_id(text: &str) -> Decision<[u8; 16]> {
 #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
 mod native;
 #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
-pub(super) use native::{CgroupAncestor, HostResources};
+#[cfg(test)]
+pub(super) use native::CgroupAncestor;
+pub(super) use native::{HostResources, OwnedAllocation, observe_catalog_cgroups};
 #[cfg(test)]
 mod tests;

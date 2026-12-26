@@ -15,7 +15,8 @@
 # macos-aarch64, so the untagged minimum equals the macos-aarch64 count.
 lib:vmcrate 203                            # real 259 on macos-aarch64 (was 253: the UTM 150% polish added 6 — the dashboard destroy identity-ticket pins in lifecycle/destroy_preview_tests.rs and the stop --force semantics pins in lifecycle/utm_stop_tests.rs); derived: 252 on linux-x86_64 (the pure UTM plan mapping and its test are macOS-gated with their consumer; no other target_os/target_arch-gated unit tests under src/)
 lib:vmcrate 224 macos-aarch64              # macOS gate includes scoped Apply/Stop/Destroy and diagnostic rendering
-lib:project_spec 18                        # 10 moved parser tests and 8 strict pure broker admission tests
+lib:host_command 7                         # canonical V3 typed command and receipt fixtures
+lib:project_spec 20                        # 10 moved parser tests and 10 strict pure broker admission tests
 bin:vmcrate 0 none                         # thin binary over the lib, no #[cfg(test)] code: 0 unit tests by design; tagged `none` so it is registered but never required
 test:cli 2                                 # real 2 on macos-aarch64; derived: same on linux-x86_64 (#![cfg(unix)] only)
 test:guest_transport 5                     # real 5 on macos-aarch64 (was 4: the end-of-options marker pin became the no-separator argv pin and the leading-dash limitation test was added); derived: same on linux-x86_64 (#![cfg(unix)] only)

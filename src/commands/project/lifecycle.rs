@@ -89,6 +89,9 @@ pub(in crate::commands) struct MachineRun {
     phase: Phase,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     utm_import: Option<crate::backends::utm::OwnedImport>,
+    #[cfg(target_os = "linux")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    v3: Option<linux_v3::RunCache>,
     #[cfg(all(test, target_os = "linux"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     checked_stop: Option<crate::backends::micro::checked_stop::durable::StoredStop>,
@@ -398,6 +401,10 @@ impl ProjectScope {
     }
 
     fn observe(&self, name: &str, run: &MachineRun) -> Result<Option<String>> {
+        #[cfg(target_os = "linux")]
+        if run.v3.is_some() {
+            return linux_v3::observe(self, name, run, Duration::from_secs(4));
+        }
         api::observe_project_run(
             &self.ctx.cfg,
             name,
@@ -434,6 +441,10 @@ impl ProjectScope {
         crate::application::project::Diagnostic,
     > {
         use crate::application::project::{Diagnostic, RuntimeObservation};
+        #[cfg(target_os = "linux")]
+        if run.v3.is_some() {
+            return self.observe_v3_until(key, run, budget);
+        }
         if run.is_utm() {
             budget.require_remaining()?;
             let observe = || -> Result<&'static str> {
@@ -477,6 +488,30 @@ impl ProjectScope {
                 state.map(|state| RuntimeObservation {
                     state: state.to_owned(),
                     attempt_id: (state == "running").then(|| run.attempt_id.clone()),
+                })
+            })
+            .map_err(|error| Diagnostic {
+                code: "runtime_observation_failed",
+                message: format!("{error:#}"),
+            })
+    }
+    #[cfg(target_os = "linux")]
+    fn observe_v3_until(
+        &self,
+        key: &crate::application::project::MachineKey,
+        run: &MachineRun,
+        budget: crate::application::project::ProbeBudget,
+    ) -> std::result::Result<
+        Option<crate::application::project::RuntimeObservation>,
+        crate::application::project::Diagnostic,
+    > {
+        use crate::application::project::{Diagnostic, RuntimeObservation};
+        budget.require_remaining()?;
+        linux_v3::observe(self, &key.machine, run, budget.remaining())
+            .map(|state| {
+                state.map(|state| RuntimeObservation {
+                    state,
+                    attempt_id: Some(run.attempt_id.clone()),
                 })
             })
             .map_err(|error| Diagnostic {
@@ -533,6 +568,18 @@ fn event_time_ms() -> Option<u64> {
 // Structural debt (r11-s4c inventory): long orchestration function; a behavior-preserving split needs its own reviewed brief.
 #[allow(clippy::too_many_lines)]
 fn decide_machine(root: &Path, spec: MachineSpec) -> Result<(String, DesiredMachine)> {
+    #[cfg(target_os = "linux")]
+    let v3_available = crate::backends::micro::host_command::available();
+    #[cfg(not(target_os = "linux"))]
+    let v3_available = false;
+    decide_machine_with_v3(root, spec, v3_available)
+}
+#[allow(clippy::too_many_lines)]
+fn decide_machine_with_v3(
+    root: &Path,
+    spec: MachineSpec,
+    v3_available: bool,
+) -> Result<(String, DesiredMachine)> {
     check_name(&spec.name)?;
     let profile = profile::resolve(
         spec.mode.as_deref(),
@@ -543,7 +590,12 @@ fn decide_machine(root: &Path, spec: MachineSpec) -> Result<(String, DesiredMach
     if profile == Profile::FirecrackerMicro {
         crate::backends::micro::validate_linux_project_name(&spec.name)?;
     }
-    if spec.profile.is_some() || spec.ttl.is_some() || spec.disk_gb.is_some() {
+    let use_root_catalog = v3_available && profile == Profile::FirecrackerMicro;
+    if use_root_catalog && spec.disk_gb != Some(2) {
+        bail!("{}: V3 Create requires explicit disk_gb: 2", spec.name);
+    }
+    if spec.profile.is_some() || spec.ttl.is_some() || (!use_root_catalog && spec.disk_gb.is_some())
+    {
         bail!(
             "{}: profile, ttl and disk_gb are not enforced by this release",
             spec.name
@@ -586,7 +638,16 @@ fn decide_machine(root: &Path, spec: MachineSpec) -> Result<(String, DesiredMach
     let exec = rule(spec.policy_exec, "exec", false)?;
     let requested = spec.image.context("image is required")?;
     let digest = spec.image_digest.context("imageDigest is required")?;
-    let (image, digest) = if profile == Profile::TartFull {
+    let (image, digest) = if use_root_catalog {
+        #[cfg(target_os = "linux")]
+        {
+            (linux_v3::declared_image(root, &requested)?, digest)
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            bail!("root catalog is Linux-only");
+        }
+    } else if profile == Profile::TartFull {
         (
             tart_backend::pinned_image_reference(&requested, &digest)?,
             digest,
@@ -779,6 +840,10 @@ fn unverified_tart_resume(name: &str) -> anyhow::Error {
 /// profile checks only what its own driver requires; a mixed project checks
 /// both, and neither is contacted when no machine uses it.
 fn verify_runtimes(scope: &ProjectScope, desired: &BTreeMap<String, DesiredMachine>) -> Result<()> {
+    #[cfg(target_os = "linux")]
+    if linux_v3::route(scope, &scope.read()?, desired)? {
+        return Ok(());
+    }
     if desired
         .values()
         .any(|machine| !matches!(machine.backend.as_str(), "tart" | "utm"))
@@ -822,6 +887,10 @@ fn preflight_purge_markers(
     scope: &ProjectScope,
     desired: &BTreeMap<String, DesiredMachine>,
 ) -> Result<()> {
+    #[cfg(target_os = "linux")]
+    if linux_v3::route(scope, &scope.read()?, desired)? {
+        return Ok(());
+    }
     for (name, machine) in desired {
         if !tart::is_tart_backend(machine) && machine.backend != "utm" {
             api::require_project_purge_marker_absent(&scope.ctx.cfg, name)?;
@@ -838,6 +907,10 @@ fn plan(
     desired: &BTreeMap<String, DesiredMachine>,
     order: &[String],
 ) -> Result<Vec<(String, Action)>> {
+    #[cfg(target_os = "linux")]
+    if linux_v3::route(scope, current, desired)? {
+        return linux_v3::plan(scope, current, desired, order);
+    }
     // Re-observe after earlier checks (and, on apply, under the project
     // lock). This check never replaces the runtime provider lock.
     preflight_purge_markers(scope, desired)?;
@@ -967,7 +1040,7 @@ fn plan(
                         // refuses the same way; name the state and the way
                         // out instead of a receipt that cannot exist.
                         bail!(
-                            "'{name}': reconciliation_required: the runtime has no record of the interrupted start, so project stop cannot confirm it; see docs/recovery.md, \"Unrecorded start\""
+                            "'{name}': reconciliation_required: the runtime has no record of the interrupted start, so project stop cannot confirm it; see https://github.com/veltile/vmcrate#unrecorded-start"
                         );
                     }
                     #[cfg(target_os = "linux")]
@@ -1014,6 +1087,12 @@ fn plan(
 }
 
 fn verify_images(desired: &BTreeMap<String, DesiredMachine>) -> Result<()> {
+    #[cfg(target_os = "linux")]
+    if crate::backends::micro::host_command::available()
+        && desired.values().all(|spec| spec.backend == "micro")
+    {
+        return Ok(());
+    }
     let mut hashes = BTreeMap::new();
     for (name, spec) in desired
         .iter()
@@ -1291,6 +1370,8 @@ fn prepare_utm_with(
             operation: Some(reservation.clone()),
             phase: Phase::CreatePending,
             utm_import: None,
+            #[cfg(target_os = "linux")]
+            v3: None,
             #[cfg(all(test, target_os = "linux"))]
             checked_stop: None,
             launch_events: crate::metrics::LaunchEvents::default(),
@@ -1434,6 +1515,16 @@ fn fence_apply_actions(
     let mut tart_proofs = BTreeMap::new();
     for (name, action) in actions {
         let existing = current.machines.get(name);
+        #[cfg(target_os = "linux")]
+        if existing.is_some_and(|run| run.v3.is_some())
+            && matches!(action, Action::Keep | Action::Recover)
+        {
+            rows.push(ProjectApplyRow {
+                machine: name.clone(),
+                action: action.label(),
+            });
+            continue;
+        }
         let label = match (action, existing) {
             (Action::Create, None) => "create",
             (Action::Start | Action::Keep, Some(run)) if run.is_utm() => {
@@ -1790,6 +1881,8 @@ mod fenced_apply_tests {
             operation: Some("start".into()),
             phase,
             utm_import: None,
+            #[cfg(target_os = "linux")]
+            v3: None,
             #[cfg(all(test, target_os = "linux"))]
             checked_stop: None,
             launch_events: crate::metrics::LaunchEvents::default(),
@@ -2077,6 +2170,8 @@ fn apply_tart_one(
             operation: Some("create".into()),
             phase: Phase::CreatePending,
             utm_import: None,
+            #[cfg(target_os = "linux")]
+            v3: None,
             #[cfg(all(test, target_os = "linux"))]
             checked_stop: None,
             launch_events: crate::metrics::LaunchEvents::default(),
@@ -2259,6 +2354,18 @@ fn apply_micro_one(
     action: Action,
     spec: &DesiredMachine,
 ) -> Result<&'static str> {
+    #[cfg(target_os = "linux")]
+    {
+        if crate::backends::micro::host_command::available()
+            || current
+                .machines
+                .get(name)
+                .is_some_and(|run| run.v3.is_some())
+        {
+            return linux_v3::apply(scope, current, name, action, spec);
+        }
+        linux_v3::require_unavailable_hold()?;
+    }
     let name = name.to_owned();
     if matches!(action, Action::Keep | Action::UpdatePolicy) {
         return maintain_micro_ready(scope, current, &name, action, spec);
@@ -2370,6 +2477,8 @@ fn apply_micro_one(
                 operation: Some("create".into()),
                 phase: Phase::CreatePending,
                 utm_import: None,
+                #[cfg(target_os = "linux")]
+                v3: None,
                 #[cfg(all(test, target_os = "linux"))]
                 checked_stop: None,
                 launch_events: crate::metrics::LaunchEvents::default(),
@@ -2693,7 +2802,7 @@ fn linux_stop_admission(current: &ProjectState, force: bool) -> Result<()> {
     if current
         .machines
         .values()
-        .any(|run| !run.is_utm() && !tart::is_tart(run))
+        .any(|run| !run.is_utm() && !tart::is_tart(run) && (force || run.v3.is_none()))
     {
         return exit::fail(
             if force {
@@ -2739,6 +2848,27 @@ fn stop_targets(
     // confirmed stops the whole command with nothing changed.
     let mut targets = Vec::new();
     for (name, run) in &current.machines {
+        #[cfg(target_os = "linux")]
+        if run.v3.is_some() {
+            let observed = scope.observe_run(name, run)?;
+            let stop_runtime = run.phase != Phase::Stopped;
+            if !matches!(
+                (run.phase, observed.as_deref()),
+                (Phase::Ready, Some("running"))
+                    | (Phase::Stopped | Phase::Stopping, Some("stopped"))
+            ) {
+                return Err(invalid(format!(
+                    "{name}: Stop requires exact V3 state; no resend"
+                )));
+            }
+            targets.push(StopTarget {
+                name: name.clone(),
+                observed,
+                tart_identity: None,
+                stop_runtime,
+            });
+            continue;
+        }
         let (observed, tart_identity) = if !verified_only {
             (scope.observe_run(name, run)?, None)
         } else if run.is_utm() {
@@ -2804,7 +2934,7 @@ fn stop_targets(
                 (Phase::Starting, None) => {
                     let attempt = &run.attempt_id;
                     bail!(
-                        "{name}: the runtime has no record of start attempt {attempt}; no stop receipt can prove it ended, so stop cannot confirm it. Nothing was changed. See docs/recovery.md, \"Unrecorded start\"."
+                        "{name}: the runtime has no record of start attempt {attempt}; no stop receipt can prove it ended, so stop cannot confirm it. Nothing was changed. See https://github.com/veltile/vmcrate#unrecorded-start."
                     )
                 }
                 // No runtime record and no live phase can require a stop:
@@ -2905,7 +3035,12 @@ fn stop_one(
     tart_identity: Option<tart_backend::ProcessIdentity>,
 ) -> Result<()> {
     #[cfg(target_os = "linux")]
-    linux_stop_admission(current, force)?;
+    {
+        linux_stop_admission(current, force)?;
+        if current.machines[name].v3.is_some() {
+            return linux_v3::stop(scope, current, name, force);
+        }
+    }
     if stop_runtime {
         // A UTM `--force` refusal is a policy refusal before any effect:
         // refuse before the `Stopping` phase is recorded so a refused
@@ -2956,6 +3091,10 @@ fn tart_destroy_unsupported(name: &str) -> anyhow::Error {
 }
 
 fn confirmed_stopped(scope: &ProjectScope, name: &str, run: &MachineRun) -> Result<bool> {
+    #[cfg(target_os = "linux")]
+    if run.v3.is_some() {
+        return linux_v3::confirmed_stopped(scope, name, run);
+    }
     if run.is_utm() {
         return utm::confirm_stopped(scope, name, run);
     }
@@ -2966,6 +3105,10 @@ fn confirmed_stopped(scope: &ProjectScope, name: &str, run: &MachineRun) -> Resu
 }
 
 fn require_linux_retirement_admission(name: &str, run: &MachineRun) -> Result<()> {
+    #[cfg(target_os = "linux")]
+    if run.v3.is_some() {
+        return Ok(());
+    }
     if cfg!(target_os = "linux") && run.desired.backend == "micro" {
         return exit::fail(
             Failure::Unsupported,
@@ -3070,6 +3213,11 @@ struct DestroyProof {
 /// package before the ticket may confirm.
 #[derive(Debug, PartialEq, Eq)]
 enum DestroyRevision {
+    #[cfg(target_os = "linux")]
+    V3 {
+        run: Vec<u8>,
+        terminal_v3_sha256: String,
+    },
     Micro {
         run: Vec<u8>,
         disk_id: String,
@@ -3163,6 +3311,10 @@ fn destroy_file(
 }
 
 fn destroy_revision(scope: &ProjectScope, name: &str, run: &MachineRun) -> Result<DestroyRevision> {
+    #[cfg(target_os = "linux")]
+    if run.v3.is_some() {
+        return linux_v3::destroy_revision(scope, name, run);
+    }
     require_linux_retirement_admission(name, run)?;
     if tart::is_tart(run) {
         return Err(tart_destroy_unsupported(name));
@@ -3350,6 +3502,13 @@ fn require_disk_ownership(
     run: &MachineRun,
     context: &str,
 ) -> Result<()> {
+    #[cfg(target_os = "linux")]
+    if run.v3.is_some() {
+        if linux_v3::confirmed_stopped(scope, name, run)? {
+            return Ok(());
+        }
+        bail!("V3 exact stopped receipt unavailable");
+    }
     if tart::is_tart(run) || run.is_utm() {
         return Ok(());
     }
@@ -3380,6 +3539,17 @@ fn destroy_one_with_disk(
     expected: Option<&DestroyRevision>,
 ) -> Result<()> {
     let run = &current.machines[name];
+    #[cfg(target_os = "linux")]
+    if run.v3.is_some() {
+        if let Some(revision) = expected
+            && destroy_revision(scope, name, run)? != *revision
+        {
+            return Err(invalid(
+                "destroy preview is stale; review a new preview".into(),
+            ));
+        }
+        return linux_v3::purge(scope, current, name);
+    }
     require_linux_retirement_admission(name, run)?;
     if run.is_utm() {
         // The dashboard ticket pinned and re-proved the exact registered
@@ -3410,6 +3580,12 @@ fn destroy_one_with_disk(
         // UTM revision reaches this arm; the CLI destroy carries no ticket
         // and resolves the identity from the record or the runtime's
         // disk.json for a start that never completed.
+        #[cfg(target_os = "linux")]
+        Some(DestroyRevision::V3 { .. }) => {
+            return Err(invalid(
+                "V3 retirement revision cannot enter legacy disk path".into(),
+            ));
+        }
         Some(DestroyRevision::Utm { .. }) | None => {
             if let Some(disk_id) = run.disk_id.clone() {
                 Some(disk_id)
@@ -3700,9 +3876,15 @@ fn exec_admitted(
             format!("exec denied by project policy for '{machine}'"),
         );
     }
+    #[cfg(target_os = "linux")]
+    if run.v3.is_some() {
+        return linux_v3::exec(scope, machine, run, command, timeout);
+    }
     if tart::is_tart(run) {
         return tart::exec(scope, machine, run, command, timeout);
     }
+    #[cfg(target_os = "linux")]
+    linux_v3::require_unavailable_hold()?;
     let observed = api::observe_project_run_detail(
         &scope.ctx.cfg,
         machine,
@@ -3840,6 +4022,10 @@ pub(in crate::commands) fn stats_sample(
     if run.is_utm() {
         return Err(utm::guest_refusal(machine));
     }
+    #[cfg(target_os = "linux")]
+    if run.v3.is_some() && run.phase == Phase::Ready {
+        return linux_v3::stats(scope, machine, run);
+    }
     let (guest, status) = if run.phase != Phase::Ready
         || scope.observe_run(machine, run)?.as_deref() != Some("running")
     {
@@ -3900,6 +4086,7 @@ fn stats(scope: &ProjectScope, machine: &str, output: Option<ProjectOutput>) -> 
 
 pub(in crate::commands) struct ProjectLogs {
     pub provider: Option<String>,
+    pub agent: Option<String>,
 }
 
 const PROJECT_LOGS_BUDGET: Duration = Duration::from_secs(4);
@@ -3963,6 +4150,23 @@ fn read_project_logs(
     if run.is_utm() {
         return Err(utm::guest_refusal(machine));
     }
+    #[cfg(target_os = "linux")]
+    if run.v3.is_some() {
+        let result = linux_v3::logs(scope, machine, run, budget.remaining())?;
+        let latest = scope.read()?;
+        if !latest.machines.get(machine).is_some_and(|latest| {
+            latest.generation == run.generation
+                && latest.attempt_id == run.attempt_id
+                && latest.phase == run.phase
+        }) {
+            return exit::fail(
+                Failure::Uncertain,
+                "selected V3 run changed while reading logs",
+            );
+        }
+        logs_deadline(budget)?;
+        return Ok(result);
+    }
     let (log, read_ok) = if tart::is_tart(run) {
         match tart::log_tail(scope, machine, run, budget) {
             Ok(tart::LogTail::Text(log)) => (log, true),
@@ -4006,6 +4210,7 @@ fn read_project_logs(
     }
     logs_deadline(budget)?;
     Ok(ProjectLogs {
+        agent: None,
         provider: read_ok.then(|| {
             crate::secrets::redact(&log)
                 .chars()
@@ -4024,7 +4229,13 @@ fn logs(scope: &ProjectScope, machine: &str) -> Result<i32> {
     }
     out::line("")?;
     out::line("[boot] unavailable")?;
-    out::line("[agent] unavailable")?;
+    match logs.agent {
+        Some(text) => {
+            out::line("[agent]")?;
+            out::text(text)?;
+        }
+        None => out::line("[agent] unavailable")?,
+    }
     Ok(0)
 }
 
@@ -4539,6 +4750,8 @@ mod readiness_deadline_tests {
             operation: Some("create".into()),
             phase: Phase::Starting,
             utm_import: None,
+            #[cfg(target_os = "linux")]
+            v3: None,
             #[cfg(all(test, target_os = "linux"))]
             checked_stop: None,
             launch_events: crate::metrics::LaunchEvents {
@@ -4800,8 +5013,7 @@ mod readiness_deadline_tests {
 mod scope_owner_tests {
     use super::*;
 
-    /// docs/recovery.md teaches the operator to compute the project's state
-    /// directory with `shasum`: `p` followed by the first 24 hex characters
+    /// Pin the project state-directory formula: `p` followed by the first 24 hex characters
     /// of the SHA-256 over the canonical manifest path, under
     /// `<VMCRATE_STATE_DIR>/p/`. Pin the formula against drift.
     #[test]
@@ -5068,4 +5280,39 @@ mod manifest_snapshot_tests {
             "{error}"
         );
     }
+}
+
+#[cfg(target_os = "linux")]
+mod linux_v3;
+
+#[cfg(all(test, target_os = "linux", target_arch = "aarch64"))]
+#[test]
+fn v3_explicit_disk_two_and_lexical_catalog_pass_before_any_provider_contact() {
+    let manifest = r"apiVersion: veltile.dev/v1alpha1
+kind: Project
+machines:
+  - name: alpha
+    mode: micro
+    driver: micro
+    target: {os: linux, arch: arm64}
+    image: images/base
+    imageDigest: sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+    resources: {cpu: 1, memory_mib: 256, disk_gb: 2}
+    readiness: agent
+    policy: {network: {mode: deny}, transfer: {mode: deny}, exec: {mode: deny}, tty: {mode: deny}}
+";
+    let doc = crate::project::load_str(manifest).unwrap();
+    let spec = doc.machines[0].clone();
+    let root = Path::new("/home/fixture/no-provider-needed");
+    let (_, desired) = decide_machine_with_v3(root, spec.clone(), true).unwrap();
+    assert_eq!(
+        desired.image,
+        "/home/fixture/no-provider-needed/images/base"
+    );
+    for disk in [None, Some(1), Some(3)] {
+        let mut bad = spec.clone();
+        bad.disk_gb = disk;
+        assert!(decide_machine_with_v3(root, bad, true).is_err());
+    }
+    assert!(decide_machine_with_v3(root, spec, false).is_err());
 }

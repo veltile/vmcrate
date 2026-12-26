@@ -1,4 +1,7 @@
-use super::{BrokerExpected, BrokerManifestError, validate_broker_manifest};
+use super::{
+    BrokerExpected, BrokerManifestError, validate_broker_manifest,
+    validate_broker_manifest_with_exec,
+};
 use sha2::{Digest as _, Sha256};
 use std::fmt::Write as _;
 
@@ -237,5 +240,62 @@ fn exact_selected_machine_and_all_sibling_declarations_are_checked() {
     reject(
         &MANIFEST.replace("builder", "locks"),
         BrokerManifestError::Malformed,
+    );
+}
+
+#[test]
+fn explicit_exec_requires_exact_independent_enrollment_and_distinct_digest() {
+    let allowed = MANIFEST.replace("exec: { mode: deny }", "exec: { mode: allow }");
+    let witness = expected(&allowed);
+    assert_eq!(
+        validate_broker_manifest(allowed.as_bytes(), &witness),
+        Err(BrokerManifestError::UnsupportedPolicy)
+    );
+    let worker = validate_broker_manifest_with_exec(allowed.as_bytes(), &witness, true).unwrap();
+    assert!(worker.exec_allowed());
+    assert_eq!(
+        worker.canonical_sha256(),
+        [
+            0x80, 0xf8, 0x9e, 0x02, 0x98, 0xf5, 0x71, 0x66, 0x7b, 0x41, 0x8f, 0xcd, 0x7e, 0x45,
+            0x83, 0xdf, 0x5e, 0x38, 0x9e, 0xde, 0xf9, 0x36, 0x29, 0xe6, 0x0d, 0x9b, 0x53, 0x38,
+            0x40, 0xb3, 0xcc, 0xcf
+        ]
+    );
+    assert!(
+        validate_broker_manifest_with_exec(MANIFEST.as_bytes(), &expected(MANIFEST), true).is_err()
+    );
+    let denied =
+        validate_broker_manifest_with_exec(MANIFEST.as_bytes(), &expected(MANIFEST), false)
+            .unwrap();
+    assert!(!denied.exec_allowed());
+}
+
+#[test]
+fn enrolled_exec_never_grants_routes_transfer_tty_or_siblings() {
+    let allowed = MANIFEST.replace("exec: { mode: deny }", "exec: { mode: allow }");
+    for rule in ["network", "transfer", "tty"] {
+        let changed = allowed.replace(
+            &format!("{rule}: {{ mode: deny }}"),
+            &format!("{rule}: {{ mode: allow }}"),
+        );
+        assert_eq!(
+            validate_broker_manifest_with_exec(changed.as_bytes(), &expected(&changed), true),
+            Err(BrokerManifestError::UnsupportedPolicy)
+        );
+    }
+    let sibling = MANIFEST
+        .split_once("  - name:")
+        .unwrap()
+        .1
+        .replace("builder", "sibling");
+    let good = format!("{allowed}  - name:{sibling}");
+    assert!(validate_broker_manifest_with_exec(good.as_bytes(), &expected(&good), true).is_ok());
+    let foreign = format!(
+        "{allowed}  - name:{}",
+        sibling.replace("exec: { mode: deny }", "exec: { mode: allow }")
+    );
+    assert_eq!(
+        validate_broker_manifest_with_exec(foreign.as_bytes(), &expected(&foreign), true),
+        Err(BrokerManifestError::UnsupportedPolicy)
     );
 }

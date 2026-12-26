@@ -8,8 +8,7 @@
 //! `FAKE_MICRO_*` failure modes). No live vmicro run is exercised by CI —
 //! live runs follow the vmicro project's own milestones.
 //!
-//! Contract (`docs/micro/contract.md` is a byte-identical copy of vmicro's
-//! `docs/contract.md` at vmicro `5b7caa4`, resynced by copying):
+//! Contract (see the vmicro project README):
 //! - `vmicro spawn` takes the JSON spawn spec on **stdin**
 //!   (image, cpu, `memory_mb`, vsock endpoint) — never argv, so
 //!   parameters do not appear in process listings;
@@ -152,13 +151,12 @@ const REGISTRY_ROOT: &str = "micro";
 const INSTANCE_FILE: &str = "instance.conf";
 /// The per-VM control socket vmcrate passes as the spawn spec's
 /// `vsock_socket`, so it lands inside the per-VM dir vmcrate already
-/// manages: `<root>/<vm>/rpc.sock` (docs/micro/contract.md, "Instance
-/// registry and socket layout"; `run_detached` builds the path).
+/// manages: `<root>/<vm>/rpc.sock` (`run_detached` builds the path).
 #[cfg(unix)]
 const SOCKET_NAME: &str = "rpc.sock";
 
-/// Reserved vmicro exit codes (docs/micro/contract.md) — must stay in sync
-/// with the contract table and the shims.
+/// Reserved vmicro exit codes must stay in sync with the runtime contract
+/// and the shims.
 const EXIT_PROTOCOL: i32 = 126;
 const EXIT_DIAL: i32 = 127;
 const EXIT_DEADLINE: i32 = 128;
@@ -814,7 +812,7 @@ fn micro_exit_error(operation: &str, status: &std::process::Output) -> String {
     match meaning {
         Some((code, meaning)) => format!(
             "{operation} failed ({code}: {meaning}): {detail} \
-             (vmicro contract exit code {code}, see docs/micro/contract.md)"
+             (vmicro contract exit code {code}, see https://github.com/veltile/vmicro#command-contract)"
         ),
         None => format!("{operation} failed ({}): {detail}", status.status),
     }
@@ -1997,6 +1995,8 @@ impl Backend for MicroBackend {
         if !registry_exists(cfg, name)? {
             bail!("VM '{name}' is not a micro instance (missing {INSTANCE_FILE}); clone it first");
         }
+        #[cfg(target_os = "linux")]
+        refuse_generic_linux_spawn()?;
         #[cfg(not(target_os = "linux"))]
         match self.state_checked(cfg, name)?.as_deref() {
             Some("stopped") => {}
@@ -2534,7 +2534,10 @@ mod tests {
         };
         let err = failure(EXIT_PROTOCOL);
         assert!(err.contains("protocol violation"), "{err}");
-        assert!(err.contains("docs/micro/contract.md"), "{err}");
+        assert!(
+            err.contains("https://github.com/veltile/vmicro#command-contract"),
+            "{err}"
+        );
         assert!(err.contains("bad-thing-happened"), "{err}");
         let err = failure(EXIT_DIAL);
         assert!(err.contains("dial/connect failure"), "{err}");
@@ -3640,4 +3643,13 @@ exit 0
             .to_string();
         assert!(err.contains("timed out"), "{err}");
     }
+}
+
+#[cfg(target_os = "linux")]
+#[allow(clippy::redundant_pub_crate)]
+pub(crate) mod host_command;
+
+#[cfg(target_os = "linux")]
+fn refuse_generic_linux_spawn() -> Result<()> {
+    bail!("Linux generic spawn is on HOLD; use the authenticated V3 project command")
 }

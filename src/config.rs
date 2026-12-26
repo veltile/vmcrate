@@ -38,7 +38,7 @@ pub struct Config {
     pub tart_bin: String,
     /// The micro backend binary (`MICRO_BIN`; only meaningful with
     /// BACKEND=micro): the pinned external `vmicro` binary the adapter
-    /// shells out to (ADR-0001 pattern; docs/micro/contract.md).
+    /// shells out to (ADR-0001 pattern; vmicro README).
     pub micro_bin: String,
     /// The Hyper-V PowerShell binary (`HYPERV_POWERSHELL`; only meaningful with
     /// BACKEND=hyperv).
