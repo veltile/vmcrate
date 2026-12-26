@@ -124,19 +124,52 @@ jobs:
           {
             printf '%s  %s\n' '774a8beaac92a001e855508dc52be5c1c5c415838baa50723c05f6ab43c05813' "$src/bootstrap.rs" 'baf8f2242eea998c41f37d9d1c37badae9fba0be75ff31410aa6510d8b306043' "$src/cases.rs" | sha256sum -c -
             rustfmt +1.100.1 --check --edition 2024 "$src/bootstrap.rs" "$src/cases.rs"
-            cargo +1.100.1 build --manifest-path tools/host-authority-proof/Cargo.toml --locked --offline --lib --target aarch64-unknown-linux-musl
-            target=tools/host-authority-proof/target/aarch64-unknown-linux-musl/debug
-            test -f "$target/libveltile_host_authority_proof.rlib"
-            deps="$target/deps"
-            externs=(--extern "veltile_host_authority_proof=$target/libveltile_host_authority_proof.rlib")
-            shopt -s nullglob
-            for dep in anyhow libc serde_json sha2; do
-              files=("$deps/lib$dep-"*.rlib)
-              test "${#files[@]}" = 1
-              test -f "${files[0]}"
-              externs+=(--extern "$dep=${files[0]}")
-            done
-            rustc +1.100.1 --edition 2024 --crate-name p1_guest_fixture_driver --target aarch64-unknown-linux-musl -C "linker=$linker" -C linker-flavor=ld.lld -D warnings -L "dependency=$deps" "${externs[@]}" "$src/bootstrap.rs" -o "$out/p1_guest_fixture_driver"
+            # Cargo owns the dependency/metadata artifact layout; never guess
+            # location of a hashed rlib. Create a disposable manifest only
+            # outside checkout, with the exact reviewed locked dependency set.
+            build="$RUNNER_TEMP/p1-driver-cargo"
+            test ! -e "$build"
+            test ! -L "$build"
+            mkdir -m 0700 "$build"
+            python3 - "$build" <<'PY'
+          import pathlib,sys,json
+          build=pathlib.Path(sys.argv[1])
+          proof=pathlib.Path('tools/host-authority-proof').resolve()
+          src=pathlib.Path('.github/fixtures/host-authority-p1-driver/bootstrap.rs').resolve()
+          manifest='''[package]
+          name = "p1-guest-fixture-driver"
+          version = "0.0.0"
+          edition = "2024"
+          publish = false
+          [workspace]
+          [dependencies]
+          anyhow = "=1.0.105"
+          libc = "=0.2.192"
+          serde_json = "=1.0.157"
+          sha2 = "=0.10.9"
+          veltile-host-authority-proof = { path = ''' + json.dumps(str(proof)) + '}\n[[bin]]\nname = "p1_guest_fixture_driver"\npath = ' + json.dumps(str(src)) + '\n'
+          # YAML indentation stripped; TOML ignores any remaining leading spaces.
+          (build/'Cargo.toml').write_text(manifest)
+          PY
+            cargo +1.100.1 generate-lockfile --manifest-path "$build/Cargo.toml" --offline
+            python3 - "$build" <<'PY'
+          import pathlib,tomllib,sys
+          root=pathlib.Path(sys.argv[1]); a=tomllib.loads(pathlib.Path('tools/host-authority-proof/Cargo.lock').read_text()); b=tomllib.loads((root/'Cargo.lock').read_text())
+          assert a['version']==b['version']
+          def packages(v):
+              q={(x['name'],x['version'],x.get('source')):x for x in v['package']}
+              assert len(q)==len(v['package']);return q
+          old=packages(a); new=packages(b)
+          driver=new.pop(('p1-guest-fixture-driver','0.0.0',None))
+          assert set(driver)=={'name','version','dependencies'} and set(driver['dependencies'])=={'anyhow','libc','serde_json','sha2','veltile-host-authority-proof'}
+          assert old==new,'offline fixture dependency lock differs from reviewed product proof'
+          print('Exact reviewed dependency packages/checksums reproduced plus fixture root only')
+          PY
+            export CARGO_TARGET_DIR="$build/target"
+            cargo +1.100.1 rustc --manifest-path "$build/Cargo.toml" --locked --offline --bin p1_guest_fixture_driver --target aarch64-unknown-linux-musl -- -D warnings
+            install -m 0755 "$build/target/aarch64-unknown-linux-musl/debug/p1_guest_fixture_driver" "$out/p1_guest_fixture_driver"
+            install -m 0600 "$build/Cargo.lock" "$out/fixture.Cargo.lock"
+            install -m 0600 "$build/Cargo.toml" "$out/fixture.Cargo.toml"
             test "$(git rev-parse HEAD)" = "$source_commit"
             test "$(git rev-parse HEAD^{tree})" = "$source_tree"
             test -z "$(git status --porcelain --untracked-files=all)"
@@ -161,7 +194,7 @@ jobs:
             } > "$out/BUILD-RECEIPT.txt"
             (
               cd "$out"
-              expected=(BUILD-RECEIPT.txt p1_guest_fixture_driver driver.elf-header.txt driver.elf-program.txt driver.elf-dynamic.txt)
+              expected=(BUILD-RECEIPT.txt p1_guest_fixture_driver driver.elf-header.txt driver.elf-program.txt driver.elf-dynamic.txt fixture.Cargo.lock fixture.Cargo.toml)
               for name in "${expected[@]}"; do
                 test -f "$name"
                 test ! -L "$name"
