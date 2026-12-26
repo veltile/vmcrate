@@ -49,6 +49,10 @@ struct Guard {
 
 impl Guard {
     fn open() -> Result<Self> {
+        Self::open_for(false)
+    }
+
+    fn open_for(exclusive: bool) -> Result<Self> {
         if native::uid()? != 0 {
             bail!("native root administrator or broker required");
         }
@@ -59,7 +63,11 @@ impl Guard {
         }
         let lock = chain::open(policy_dir.last(), LOCK, Shape::private_file(0))?
             .context("permanent root enrollment lock missing")?;
-        lock.try_lock_shared()?;
+        if exclusive {
+            lock.try_lock()?;
+        } else {
+            lock.try_lock_shared()?;
+        }
         let policy_file = chain::open(policy_dir.last(), POLICY, Shape::admin_file())?
             .context("explicit v2 policy missing")?;
         let raw = read_policy(&policy_file)?;
@@ -69,7 +77,7 @@ impl Guard {
         if enabled.schema != SCHEMA_V2
             || !enabled.valid()
             || enabled.provider != Provider::LinuxFirecracker
-            || !policy.enabled
+            || policy.enabled == exclusive
         {
             bail!("v2 policy not in the required explicit enrollment state");
         }
@@ -216,4 +224,58 @@ impl Enrollment {
         }
         bail!("native v2 provider permit and dispatch are not implemented")
     }
+}
+
+/// Explicit administrator-only fresh initialization, for a future isolated
+/// fixture. The permanent enrollment lock must already exist. No default
+/// daemon or vmcrate call invokes this operation.
+#[cfg(feature = "root-hold-qualification")]
+pub(crate) fn fixture_initialize() -> Result<()> {
+    use crate::storage::sync;
+    use std::io::Write as _;
+    use std::os::fd::AsRawFd as _;
+    let guard = Guard::open_for(true)?;
+    let _broker = peer::BrokerExecutable::open(
+        guard
+            .policy
+            .broker_sha256
+            .context("fixture broker pin missing")?,
+    )?;
+    require_absent(guard.store_parent.last(), STORE, Shape::private_dir(0))?;
+    require_absent(guard.store_parent.last(), PENDING, Shape::private_dir(0))?;
+    guard.revalidate()?;
+    chain::make_dir(guard.store_parent.last(), PENDING)?;
+    let pending = chain::open(guard.store_parent.last(), PENDING, Shape::private_dir(0))?
+        .context("fresh pending store missing")?;
+    native::same_mount(guard.store_parent.last(), &pending)?;
+    let mut file = chain::create_file(&pending, JOURNAL, 0)?;
+    let mut anchor = chain::create_file(&pending, TIP, 0)?;
+    native::same_mount(&pending, &file)?;
+    native::same_mount(&pending, &anchor)?;
+    let mut genesis = guard.policy.clone();
+    genesis.enabled = true;
+    serde_json::to_writer(&mut file, &genesis)?;
+    file.write_all(b"\n")?;
+    sync(&file)?;
+    Journal::initialize_anchor(&mut file, &mut anchor, &genesis)?;
+    pending.sync_all()?;
+    guard.revalidate()?;
+    let current = chain::open(guard.store_parent.last(), PENDING, Shape::private_dir(0))?
+        .context("pending store changed")?;
+    chain::same_inode(&pending, &current)?;
+    native::same_mount(&pending, &current)?;
+    native::publish_directory(guard.store_parent.last().as_raw_fd(), PENDING, STORE)?;
+    guard.store_parent.last().sync_all()?;
+    let installed = chain::open(guard.store_parent.last(), STORE, Shape::private_dir(0))?
+        .context("published v2 store missing")?;
+    chain::same_inode(&pending, &installed)?;
+    let journal = chain::open(&installed, JOURNAL, Shape::private_file(0))?
+        .context("published v2 journal missing")?;
+    let tip = chain::open(&installed, TIP, Shape::private_file(0))?
+        .context("published v2 anchor missing")?;
+    chain::same_inode(&file, &journal)?;
+    chain::same_inode(&anchor, &tip)?;
+    let mut verified = Journal::open(journal, tip, &genesis)?;
+    verified.require_fresh()?;
+    guard.revalidate()
 }
