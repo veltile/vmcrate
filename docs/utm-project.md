@@ -123,8 +123,11 @@ preview/confirm ticket pins the registered package's exact identity (path,
 device, inode, configuration digest) from the bound receipt, re-proves the
 live package against it at preview and again before each deletion, and only
 then hands the target to the deletion admission above. That dashboard path
-is pinned offline against the same refusal paths; it has not been exercised
-in a live run.
+is live-verified twice: the 0.1.5 UTM lane (`r28-lab-utm/`) exercised it
+first, and the 0.1.6 post-release bundle-byte lane (`r30-lab-utm6/`,
+2026-12-26) re-ran it on the TRUE 0.1.6 bundle binary — both PASS, with the
+real deletion effects proven and the registered fleet identical
+before/after; the refusal paths stay pinned offline.
 
 ## Guest channel
 
