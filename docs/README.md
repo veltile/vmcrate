@@ -34,7 +34,7 @@ Current documentation for the release — one product surface:
 
 ## History and decisions
 
-- [releases/](releases/0.1.4.md) — release notes; 0.1.4 is the current release,
+- [releases/](releases/0.1.5.md) — release notes; 0.1.5 is the current release,
   earlier files are history. Release history lives in Git.
 - [adr/](adr/) — architecture decision records. Some record decisions that later
   releases superseded; each file's status header is authoritative.
