@@ -23,8 +23,9 @@ impl Case {
         )?;
         let engine = properties(&File::open(&f.engine)?)?.identity;
         let backing = properties(&File::open(&workspace)?)?.identity;
-        let mut jail = engine;
-        jail.inode += 101;
+        let synthetic =
+            fixture_plan_identity_base(&f, engine, backing, &[&slot, &slot.join("disk.json")])?;
+        let jail = shifted(synthetic, 101);
         f.launch(backing, jail)?;
         f.initial_generation()?;
         let terminal_sha256 = hash(&fs::read(f.launch_leaf("qualified-terminal"))?);
@@ -309,6 +310,12 @@ fn durable_purge_replaced_byte_identical_destroy_ready_or_applied_receipts_hold(
 fn durable_purge_ready_rechecks_engine_ledger_cid_and_typed_absence() -> Result<()> {
     for case in ["ledger", "cid", "absent", "remaining-workspace"] {
         let c = Case::open()?;
+        // Reproduce the old synthetic jail/workspace inode collision without
+        // depending on the filesystem's concurrent allocation order.
+        let old_alias = shifted(c.engine, 101);
+        let base = fixture_plan_identity_base(&c.f, c.engine, old_alias, &[])?;
+        assert!(base.inode > c.engine.inode && base.inode > c.backing.inode);
+        assert_ne!(shifted(base, 101), old_alias);
         let destroy = c.prepare()?;
         let complete = c.completed()?;
         let ready = complete.ready(&c, &destroy)?;

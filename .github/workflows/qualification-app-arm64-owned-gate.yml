@@ -2,7 +2,7 @@ name: Application Linux ARM64 durable Stop checkpoint qualification
 
 on:
   push:
-    branches: [ci/qualification-app-arm64-owned-stop-checkpoint-r2]
+    branches: [ci/qualification-app-arm64-owned-stop-checkpoint-r3]
 
 permissions:
   contents: read
@@ -12,14 +12,14 @@ jobs:
     if: >-
       github.repository == 'veltile/vmcrate' &&
       github.event_name == 'push' &&
-      github.ref == 'refs/heads/ci/qualification-app-arm64-owned-stop-checkpoint-r2' &&
+      github.ref == 'refs/heads/ci/qualification-app-arm64-owned-stop-checkpoint-r3' &&
       github.event.created == true &&
       github.run_attempt == 1
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 40
     env:
-      BASE_SHA: 2365a0c50460dc74a52772087140431902e98282
-      PRODUCT_TREE: 3a9b1ea5a99f862b881c7ed57d7038a538123680
+      BASE_SHA: d2c14d908165f8d2488a51901fa1e13cc06340a0
+      PRODUCT_TREE: aca9ba839d4de06e03c77408b1ff524c7031c6fd
       TOOLCHAIN: 1.100.1-aarch64-unknown-linux-gnu
       RUST_COMMIT: 20ddd01716a87c0fcf06ae4752d85a4abc15bcdf
       LC_ALL: C
@@ -34,7 +34,7 @@ jobs:
         shell: bash
         run: |
           test "$GITHUB_REPOSITORY:$GITHUB_EVENT_NAME:$GITHUB_REF:$GITHUB_RUN_ATTEMPT" = \
-            "veltile/vmcrate:push:refs/heads/ci/qualification-app-arm64-owned-stop-checkpoint-r2:1"
+            "veltile/vmcrate:push:refs/heads/ci/qualification-app-arm64-owned-stop-checkpoint-r3:1"
           test "$(uname -s):$(uname -m)" = Linux:aarch64
           test "$(id -u)" -ne 0
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
@@ -76,6 +76,7 @@ jobs:
           printf 'Stop/Purge R1 exact native run51991483290 commit1996c6344674e5deec25bae9eec0484549504d18 projected productedc97627910698ee32038fe344e92180630f72b7 passed all365 tests (295 library plus70 other), exact19 targets, names, inventory, doc, SBOM and spelling. Strict lint alone failed six diagnostics. R2 fixes only these style issues without changing serialized Binding or test names. Actual R1 all-passing-test-names SHA256 d49d03a1220c7a6bcfefd32fc61b21ef56640dcec934246c73c9e2613e5eebbd; exact artifact SHA256 fdbc7939fb869fe197917e7b9b2ed8a24ffcfccfcb9231803055cd28c238760b. All 22 gates remain required.\n' >> "$logs/inventory-transition.txt"
           printf 'Stop/Purge R2 actual native run51992461757 commit437d461908a6c39dbc2c36741b4879c8a2485422 product8ee6a9c60b1f046325cae0dee5eaf1757a19a684 all22 gates passed, 365 exact native passing names (295 library plus70 other), SHA256 d49d03a1220c7a6bcfefd32fc61b21ef56640dcec934246c73c9e2613e5eebbd. Four additive checkpoint cursor synthetic fixture outcomes expected: 369 total/299 library/19 targets; prospective sorted union SHA256 44a4bcc58401858ac339a1c0f1ec74ca41b5f6a8224eb5a61ac657e2ac00b48d. No production cursor, provider, VM or native authority.\n' >> "$logs/inventory-transition.txt"
           printf 'Checkpoint R1 actual native run51993753199 commit2365a0c50460dc74a52772087140431902e98282 product885198ea55e7d3bc7604baf243f85e0cb877a581 passed all369 tests (299 library plus70 other), exact19 targets and 23 of24 gates; strict lint alone failed three diagnostics. R2 changes only the exact reference, redundant qualification and clone diagnostics. Actual full sorted369 passing names SHA256 44a4bcc58401858ac339a1c0f1ec74ca41b5f6a8224eb5a61ac657e2ac00b48d; artifact SHA256 dc7ce15b53a9dec7eee099b779fa39a6b6a167f09f58d5d12c36206fd9ac8808. All 24 gates, no production authority.\n' >> "$logs/inventory-transition.txt"
+          printf 'Checkpoint R2 actual native run51994809079 commitd2c14d908165f8d2488a51901fa1e13cc06340a0 product3a9b1ea5a99f862b881c7ed57d7038a538123680 passed 368 of369 tests (298 library plus70 other), all four new checkpoint outcomes and strict lint; one durable Purge fixture returned alias within one retained subtree, with dependent inventory failures. R3 reserves a checked synthetic inode interval above all measured fixture scope and backing identities, preserving the exact alias guard and all369 required names. Artifact SHA256 a1e65320b721a3f3083974b20220d36424313d918b14734774a3823b982e483b, actual368 sorted names SHA256 ab00e3288f026a8b8a0069ac5d03786b21f6a1a126860ecd45b4420f277a770b. All24 gates remain required.\n' >> "$logs/inventory-transition.txt"
           {
             uname -srm
             id -u
@@ -375,7 +376,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
-          name: application-quality-linux-arm64-owned-stop-checkpoint-r2
+          name: application-quality-linux-arm64-owned-stop-checkpoint-r3
           path: ${{ runner.temp }}/application-quality
           if-no-files-found: warn
           retention-days: 7

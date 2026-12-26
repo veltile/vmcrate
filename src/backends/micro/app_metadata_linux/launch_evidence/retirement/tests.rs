@@ -271,8 +271,54 @@ fn checked_stop_requires_exact_held_v3_status_and_child_exit() -> Result<()> {
     Ok(())
 }
 
+// Reserve a bounded synthetic inode interval above the real fixture
+// identities, with no dependence on filesystem allocation order. Real
+// backing, engine, directory and scope identities remain unchanged.
+fn fixture_plan_identity_base(
+    f: &Fixture,
+    engine: Identity,
+    backing: Identity,
+    additional: &[&Path],
+) -> Result<Identity> {
+    const RESERVED: u64 = 1024;
+    let base = Identity {
+        inode: u64::MAX
+            .checked_sub(RESERVED)
+            .context("fixture inode interval")?,
+        ..engine
+    };
+    require_fixture_lower_inode(base, engine)?;
+    require_fixture_lower_inode(base, backing)?;
+    let jail_parent = f.engine.join("firecracker");
+    let metadata = f.store.join("instance.conf");
+    for path in [
+        f.cfg.state_dir.as_path(),
+        f.engine.as_path(),
+        f.locks.as_path(),
+        jail_parent.as_path(),
+        f.store.as_path(),
+        metadata.as_path(),
+    ]
+    .into_iter()
+    .chain(additional.iter().copied())
+    {
+        require_fixture_lower_inode(base, properties(&File::open(path)?)?.identity)?;
+    }
+    Ok(base)
+}
+
+fn require_fixture_lower_inode(base: Identity, actual: Identity) -> Result<()> {
+    if actual.inode >= base.inode {
+        bail!("fixture identity intersects reserved synthetic inode interval");
+    }
+    Ok(())
+}
+
 const fn shifted(mut identity: Identity, offset: u64) -> Identity {
-    identity.inode += offset;
+    identity.inode = identity
+        .inode
+        .checked_add(offset)
+        .expect("bounded fixture inode offset");
     identity
 }
 
@@ -380,7 +426,7 @@ fn fixture_slot_tail(engine: Identity) -> [plan::Node; 3] {
 fn fixture_plan(
     f: &Fixture,
     backing: Identity,
-    engine: Identity,
+    synthetic: Identity,
     history: &History,
 ) -> GenerationPlan {
     use plan::{Links, Origin};
@@ -389,10 +435,10 @@ fn fixture_plan(
     for (ordinal, evidence) in history.attempts.iter().enumerate() {
         let offset = u64::try_from(ordinal).expect("fixture attempt index");
         let attempt = evidence.commit.binding.attempt.as_str();
-        slot.extend(fixture_attempt_nodes(engine, evidence, offset));
-        roots.push(fixture_jail(engine, backing, attempt, offset));
+        slot.extend(fixture_attempt_nodes(synthetic, evidence, offset));
+        roots.push(fixture_jail(synthetic, backing, attempt, offset));
     }
-    slot.extend(fixture_slot_tail(engine));
+    slot.extend(fixture_slot_tail(synthetic));
     roots.extend([
         Root {
             origin: Origin::Slot,
@@ -461,10 +507,8 @@ fn fixture_release(f: &Fixture, completed: &Completed) -> Result<Release> {
 
 fn fixture_completed(f: &Fixture) -> Result<(PathBuf, Completion, String)> {
     let engine = properties(&File::open(&f.engine)?)?.identity;
-    let mut backing = engine;
-    backing.inode += 103;
-    let mut jail = engine;
-    jail.inode += 101;
+    let backing = shifted(engine, 103);
+    let jail = shifted(fixture_plan_identity_base(f, engine, backing, &[])?, 101);
     f.launch(backing, jail)?;
     f.initial_generation()?;
     seal_completion(f, backing, engine)
@@ -492,7 +536,13 @@ fn seal_completion(
     for path in [&pending, &pending.join("escrow"), &pending.join("ledger")] {
         private_dir_at(path)?;
     }
-    let plan = fixture_plan(f, backing, engine, &history);
+    let synthetic = fixture_plan_identity_base(
+        f,
+        engine,
+        backing,
+        &[&pending, &pending.join("escrow"), &pending.join("ledger")],
+    )?;
+    let plan = fixture_plan(f, backing, synthetic, &history);
     let plan_sha = record_at(&pending.join("plan.json"), &serde_json::to_vec(&plan)?)?;
     let terminal_sha = hash(&fs::read(f.launch_leaf("qualified-terminal"))?);
     let completion = Completion {
@@ -770,10 +820,8 @@ fn long_managed_name_and_long_sibling_lock_are_not_cleanup_components() -> Resul
 
 fn resumed_fixture(f: &mut Fixture, predecessor: &str) -> Result<(Identity, Identity)> {
     let engine = properties(&File::open(&f.engine)?)?.identity;
-    let mut backing = engine;
-    backing.inode += 103;
-    let mut jail = engine;
-    jail.inode += 101;
+    let backing = shifted(engine, 103);
+    let mut jail = shifted(fixture_plan_identity_base(f, engine, backing, &[])?, 101);
     f.initial_generation()?;
     f.launch(backing, jail)?;
     let prior_sha = match predecessor {
@@ -789,7 +837,7 @@ fn resumed_fixture(f: &mut Fixture, predecessor: &str) -> Result<(Identity, Iden
     });
     f.key.attempt = "4".repeat(32);
     fs::write(f.store.join("instance.conf"), f.marker_text())?;
-    jail.inode += 10;
+    jail = shifted(jail, 10);
     f.launch_attempt(backing, jail, 1, &previous)?;
     Ok((backing, engine))
 }
