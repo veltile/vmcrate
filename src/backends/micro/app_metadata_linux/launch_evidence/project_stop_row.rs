@@ -38,26 +38,26 @@ impl Stage {
 pub(in crate::backends::micro) struct Row<'a> {
     cfg: &'a Config,
     root: File,
-    row: Record,
+    record: Record,
 }
 
 impl<'a> Row<'a> {
     pub(in crate::backends::micro) fn open(cfg: &'a Config) -> Result<Self> {
         let root = open_root(&cfg.state_dir)?.context("missing qualified project root")?;
-        let row = Record::open(&root, PROJECT, LIMIT)?;
-        let held = Self { cfg, root, row };
+        let record = Record::open(&root, PROJECT, LIMIT)?;
+        let held = Self { cfg, root, record };
         held.revalidate()?;
         // Reopened observed row may be the result of an earlier uncertain
         // directory sync. Qualify its currently held bytes and directory
         // before interpreting a durable disposition.
-        held.row.file.sync_all()?;
+        held.record.file.sync_all()?;
         held.root.sync_all()?;
         held.revalidate()?;
         Ok(held)
     }
 
     pub(in crate::backends::micro) fn bytes(&self) -> &[u8] {
-        &self.row.raw
+        &self.record.raw
     }
 
     pub(in crate::backends::micro) fn revalidate(&self) -> Result<()> {
@@ -65,7 +65,7 @@ impl<'a> Row<'a> {
             &self.root,
             &open_root(&self.cfg.state_dir)?.context("project root disappeared")?,
         )?;
-        self.row.revalidate(&self.root, PROJECT, LIMIT)
+        self.record.revalidate(&self.root, PROJECT, LIMIT)
     }
 
     /// A successful return means file and parent directory are synced,
@@ -111,8 +111,8 @@ impl<'a> Row<'a> {
         if hash(&after.raw) != hash(raw) || after.raw != raw {
             bail!("Stop exchanged row differs from intended bytes");
         }
-        self.row.revalidate(&self.root, &leaf, LIMIT)?;
-        self.row = after;
+        self.record.revalidate(&self.root, &leaf, LIMIT)?;
+        self.record = after;
         self.revalidate()
     }
 }

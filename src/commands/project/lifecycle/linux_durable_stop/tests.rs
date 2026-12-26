@@ -9,12 +9,18 @@ struct Fixture {
     adapter: Adapter,
 }
 
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum ReplyMode {
+    Complete,
+    Timeout,
+    WrongStdout,
+}
+
 struct Adapter {
     guest: SyntheticGuest,
     pin: String,
     calls: usize,
-    complete: bool,
-    fail_stdout: bool,
+    reply_mode: ReplyMode,
     stopped: bool,
     replace_row_on_active: bool,
 }
@@ -82,12 +88,12 @@ impl InjectedStop for Adapter {
         assert_eq!(displaced.machines[&key.name].phase, Phase::Ready);
         assert!(displaced.machines[&key.name].checked_stop.is_none());
         self.calls += 1;
-        if !self.complete {
+        if self.reply_mode == ReplyMode::Timeout {
             bail!("synthetic provider timeout");
         }
         let stdout = self.guest.publish_terminal()?;
         self.stopped = true;
-        if self.fail_stdout {
+        if self.reply_mode == ReplyMode::WrongStdout {
             return Ok(Reply {
                 code: 0,
                 stdout: b"wrong stdout".to_vec(),
@@ -102,6 +108,28 @@ impl InjectedStop for Adapter {
             bail!("synthetic guest has no qualified stopped status");
         }
         self.guest.stopped_status()
+    }
+}
+
+fn ready_run() -> MachineRun {
+    MachineRun {
+        desired: DesiredMachine {
+            image: "/fixture/image".into(),
+            digest: format!("sha256:{}", "a".repeat(64)),
+            cpu: 1,
+            memory: 512,
+            exec: false,
+            network: false,
+            backend: "micro".into(),
+        },
+        generation: "b".repeat(32),
+        attempt_id: "c".repeat(32),
+        disk_id: Some("c".repeat(32)),
+        operation: Some("create".into()),
+        phase: Phase::Ready,
+        utm_import: None,
+        checked_stop: None,
+        launch_events: crate::metrics::LaunchEvents::default(),
     }
 }
 
@@ -127,25 +155,7 @@ impl Fixture {
         };
         let scope = ProjectScope::open(&parent, manifest)?;
         let guard = scope.lock()?;
-        let run = MachineRun {
-            desired: DesiredMachine {
-                image: "/fixture/image".into(),
-                digest: format!("sha256:{}", "a".repeat(64)),
-                cpu: 1,
-                memory: 512,
-                exec: false,
-                network: false,
-                backend: "micro".into(),
-            },
-            generation: "b".repeat(32),
-            attempt_id: "c".repeat(32),
-            disk_id: Some("c".repeat(32)),
-            operation: Some("create".into()),
-            phase: Phase::Ready,
-            utm_import: None,
-            checked_stop: None,
-            launch_events: crate::metrics::LaunchEvents::default(),
-        };
+        let run = ready_run();
         let name = "worker";
         let key = linux_run_key(&scope, name, &run)?;
         scope.save(&ProjectState {
@@ -158,8 +168,7 @@ impl Fixture {
             guest,
             pin: "d".repeat(64),
             calls: 0,
-            complete: true,
-            fail_stdout: false,
+            reply_mode: ReplyMode::Complete,
             stopped: false,
             replace_row_on_active: false,
         };
@@ -260,7 +269,7 @@ fn durable_caller_interrupted_before_stopping_publication_never_resends() -> Res
 #[test]
 fn durable_caller_timeout_retains_stopping_seal_and_never_resends() -> Result<()> {
     let mut f = Fixture::create()?;
-    f.adapter.complete = false;
+    f.adapter.reply_mode = ReplyMode::Timeout;
     assert!(f.run(NO_FAULT).is_err());
     assert_eq!(f.phase()?, Phase::Stopping);
     let before = fs::read(f.scope.ctx.state.dir.join("project.json"))?;
@@ -277,7 +286,7 @@ fn durable_caller_timeout_retains_stopping_seal_and_never_resends() -> Result<()
 fn durable_caller_actual_qualified_terminal_after_uncertain_stdout_recovers_without_resend()
 -> Result<()> {
     let mut f = Fixture::create()?;
-    f.adapter.fail_stdout = true;
+    f.adapter.reply_mode = ReplyMode::WrongStdout;
     assert!(f.run(NO_FAULT).is_err());
     assert_eq!(f.phase()?, Phase::Stopping);
     assert_eq!(f.adapter.calls, 1);
@@ -363,7 +372,7 @@ fn durable_caller_same_bytes_replaced_held_project_row_blocks_dispatch() -> Resu
 fn durable_caller_old_boot_or_partial_persisted_seal_refuses_recovery() -> Result<()> {
     for case in ["boot", "partial-seal"] {
         let mut f = Fixture::create()?;
-        f.adapter.fail_stdout = true;
+        f.adapter.reply_mode = ReplyMode::WrongStdout;
         assert!(f.run(NO_FAULT).is_err());
         assert_eq!(f.phase()?, Phase::Stopping);
         let path = f.scope.ctx.state.dir.join("project.json");

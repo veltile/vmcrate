@@ -60,7 +60,7 @@ pub(in crate::backends::micro) struct Expected {
     pub(in crate::backends::micro) boot: String,
     pub(in crate::backends::micro) terminal_sha256: String,
     pub(in crate::backends::micro) stop: Seal,
-    pub(in crate::backends::micro) expected_plan_sha256: Option<String>,
+    pub(in crate::backends::micro) plan_sha256: Option<String>,
 }
 
 #[derive(Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -88,10 +88,7 @@ impl Expected {
             || !hex(&self.stop.raw_sha256, 64)
             || !hex(&self.terminal_sha256, 64)
             || self.boot != boot_id()?
-            || self
-                .expected_plan_sha256
-                .as_ref()
-                .is_some_and(|sha| !hex(sha, 64))
+            || self.plan_sha256.as_ref().is_some_and(|sha| !hex(sha, 64))
         {
             bail!("invalid or stale durable Purge binding");
         }
@@ -125,7 +122,7 @@ impl Expected {
             boot: self.boot.clone(),
             terminal_sha256: self.terminal_sha256.clone(),
             stop: self.stop.clone(),
-            expected_plan_sha256: self.expected_plan_sha256.clone(),
+            expected_plan_sha256: self.plan_sha256.clone(),
         })
     }
 
@@ -304,7 +301,9 @@ fn verify_stopped(
     }
     let proof = Terminal::open(&scope.root, &expected.key)?;
     let commit: super::Commit = serde_json::from_slice(&proof.records[1].1.raw)?;
-    if proof.sha != expected.terminal_sha256 || commit.boot != expected.boot {
+    let terminal_matches = proof.sha == expected.terminal_sha256;
+    let boot_matches = commit.boot == expected.boot;
+    if !terminal_matches || !boot_matches {
         bail!("durable Purge terminal differs from admitted Stop");
     }
     check_stopped_status(status.stdout, &expected.key, proof.pid)?;
@@ -405,7 +404,7 @@ fn checked_engine(
     let tx = Transaction::open(&scope.root, &expected.key)?;
     if tx.result.terminal_sha256 != expected.terminal_sha256
         || expected
-            .expected_plan_sha256
+            .plan_sha256
             .as_ref()
             .is_some_and(|sha| sha != &tx.result.plan_sha256)
     {

@@ -48,7 +48,7 @@ impl Case {
             boot: boot_id()?,
             terminal_sha256,
             stop,
-            expected_plan_sha256: None,
+            plan_sha256: None,
         };
         let stopped = framed_value(&json!({
             "schema_version":2,"name":k.name,"state":"stopped","generation":k.generation,
@@ -349,12 +349,12 @@ fn durable_purge_wrong_plan_stop_seal_or_operation_refused() -> Result<()> {
     assert!(c.prepare().is_err());
     assert!(!c.journal_leaf("destroy-intent").exists());
     c.expected.stop = stop;
-    c.expected.expected_plan_sha256 = Some("9".repeat(64));
+    c.expected.plan_sha256 = Some("9".repeat(64));
     let destroy = c.prepare()?;
     let complete = c.completed()?;
     assert!(complete.ready(&c, &destroy).is_err());
     assert!(!c.journal_leaf("retirement-ready").exists());
-    c.expected.expected_plan_sha256 = None;
+    c.expected.plan_sha256 = None;
     assert!(complete.ready(&c, &destroy).is_err());
     c.expected.operation_id = "8".repeat(32);
     assert!(complete.ready(&c, &destroy).is_err());

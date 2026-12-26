@@ -223,7 +223,7 @@ fn checked_terminal(
     Ok(after)
 }
 
-/// Crash recovery only reads an independently persisted StoredStop.
+/// Crash recovery only reads an independently persisted `StoredStop`.
 /// There is no active-path fallback and no resend.
 pub(crate) fn recover(
     cfg: &Config,

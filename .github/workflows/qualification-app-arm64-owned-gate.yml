@@ -2,7 +2,7 @@ name: Application Linux ARM64 durable Stop and Purge wiring qualification
 
 on:
   push:
-    branches: [ci/qualification-app-arm64-owned-stop-purge-r1]
+    branches: [ci/qualification-app-arm64-owned-stop-purge-r2]
 
 permissions:
   contents: read
@@ -12,14 +12,14 @@ jobs:
     if: >-
       github.repository == 'veltile/vmcrate' &&
       github.event_name == 'push' &&
-      github.ref == 'refs/heads/ci/qualification-app-arm64-owned-stop-purge-r1' &&
+      github.ref == 'refs/heads/ci/qualification-app-arm64-owned-stop-purge-r2' &&
       github.event.created == true &&
       github.run_attempt == 1
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 40
     env:
-      BASE_SHA: fbc1cedd62c2553bb0e119115f390e6492bf04a3
-      PRODUCT_TREE: edc97627910698ee32038fe344e92180630f72b7
+      BASE_SHA: 1996c6344674e5deec25bae9eec0484549504d18
+      PRODUCT_TREE: 8ee6a9c60b1f046325cae0dee5eaf1757a19a684
       TOOLCHAIN: 1.100.1-aarch64-unknown-linux-gnu
       RUST_COMMIT: 20ddd01716a87c0fcf06ae4752d85a4abc15bcdf
       LC_ALL: C
@@ -34,7 +34,7 @@ jobs:
         shell: bash
         run: |
           test "$GITHUB_REPOSITORY:$GITHUB_EVENT_NAME:$GITHUB_REF:$GITHUB_RUN_ATTEMPT" = \
-            "veltile/vmcrate:push:refs/heads/ci/qualification-app-arm64-owned-stop-purge-r1:1"
+            "veltile/vmcrate:push:refs/heads/ci/qualification-app-arm64-owned-stop-purge-r2:1"
           test "$(uname -s):$(uname -m)" = Linux:aarch64
           test "$(id -u)" -ne 0
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
@@ -73,6 +73,7 @@ jobs:
           printf 'Durable Stop R1 run51988816519 commit7924c27fc53971d1964de96aa613ddd590d80f3a product0111fc109edd2fe74c04999ca3005481fbe3bab1 all351 native tests, exact19 targets, inventory, doc, SBOM and spelling passed; strict lint alone failed three diagnostics. R2 separates held inode statx from the serializable value type and corrects fixture import and doc formatting without changing checks; sorted exact passing names SHA256 6cc6fcb0f5dbd67f6122b27bb0f49f70d091a6c68029ba582e7b687b17f5999f.\n' >> "$logs/inventory-transition.txt"
           printf 'Durable Stop R2 exact native run51989569257 commitcf29639fe77d42720c8ae2af3e08c5911b69ac58 productdffe1a8cf938d505dcef86c394f88185439498ad failed compilation before tests: stale child fixture Identity::read after extraction. R3 calls the exact existing read_identity helper in one fixture line only. Actual R2 artifact SHA256 477ee04ab3bd08f7d7b6ca352bbe0ed2988e5030320b76a73dc39385492e7da7; no R2 test count claim. Required exact 351 names and 19 targets unchanged.\n' >> "$logs/inventory-transition.txt"
           printf 'Durable Stop R3 exact native run51990310028 commitfbc1cedd62c2553bb0e119115f390e6492bf04a3 product19e1e0211619797dc2f2d95c4428e5d725c6278a all19 gates green, 351 actual passing names (281 library +70 other), SHA256 6cc6fcb0f5dbd67f6122b27bb0f49f70d091a6c68029ba582e7b687b17f5999f. Eight additive checked caller and six additive durable Purge fixtures expected 365 total/295 library/19 targets. Prospective sorted union SHA256 d49d03a1220c7a6bcfefd32fc61b21ef56640dcec934246c73c9e2613e5eebbd; not an actual new result. Injected test-only adapter, immutable file fixtures and synthetic directory moves only; no provider, real VM, runtime row mutation or production activation.\n' >> "$logs/inventory-transition.txt"
+          printf 'Stop/Purge R1 exact native run51991483290 commit1996c6344674e5deec25bae9eec0484549504d18 projected productedc97627910698ee32038fe344e92180630f72b7 passed all365 tests (295 library plus70 other), exact19 targets, names, inventory, doc, SBOM and spelling. Strict lint alone failed six diagnostics. R2 fixes only these style issues without changing serialized Binding or test names. Actual R1 all-passing-test-names SHA256 d49d03a1220c7a6bcfefd32fc61b21ef56640dcec934246c73c9e2613e5eebbd; exact artifact SHA256 fdbc7939fb869fe197917e7b9b2ed8a24ffcfccfcb9231803055cd28c238760b. All 22 gates remain required.\n' >> "$logs/inventory-transition.txt"
           {
             uname -srm
             id -u
@@ -348,7 +349,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
-          name: application-quality-linux-arm64-owned-stop-purge-r1
+          name: application-quality-linux-arm64-owned-stop-purge-r2
           path: ${{ runner.temp }}/application-quality
           if-no-files-found: warn
           retention-days: 7
