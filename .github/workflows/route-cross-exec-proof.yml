@@ -1,0 +1,356 @@
+name: Cross-executable route transport proof
+on:
+  push:
+    branches: [ci/route-cross-exec-proof]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  CARGO_BUILD_JOBS: '1'
+  CARGO_TERM_COLOR: never
+
+jobs:
+  native-quality:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - name: Verify exact source and toolchain
+        run: |
+          set -euo pipefail
+          umask 077
+          mkdir -m 700 proof
+          test "$(id -u)" -ne 0
+          test "$(uname -m)" = x86_64
+          git rev-parse HEAD HEAD^{tree} | tee proof/source.log
+          index=$(mktemp -d "$RUNNER_TEMP/route-cross-index.XXXXXX")/index
+          export GIT_INDEX_FILE="$index"
+          git read-tree HEAD
+          git update-index --force-remove .github/workflows/route-cross-exec-proof.yml
+          reviewed=$(git write-tree)
+          printf 'Reviewed product tree: %s\n' "$reviewed" | tee -a proof/source.log
+          test "$reviewed" = e0493bb767ddada4de4dcddc52c0eb7cbf796d39
+          unset GIT_INDEX_FILE
+          cargo --version | tee proof/toolchain.log
+          rustup show active-toolchain | tee -a proof/toolchain.log
+          test "$(cargo --version | cut -d' ' -f2)" = 1.100.1
+      - name: Prepare nonroot ext-family fixtures
+        run: |
+          set -euo pipefail
+          umask 077
+          for path in /etc/veltile-compute/host-v1.json "/etc/veltile-compute/$(id -u).json" /var/lib/veltile /run/veltile; do
+            if [[ -e "$path" || -L "$path" ]]; then
+              echo "HOLD: host authority namespace already exists" | tee proof/filesystem.log
+              exit 2
+            fi
+          done
+          unset TMPDIR
+          for base in /tmp /var/tmp; do
+            if [[ "$(stat -f -c %t "$base")" = ef53 ]]; then
+              TMPDIR=$(mktemp -d "$base/vtrx.XXXXXX")
+              break
+            fi
+          done
+          if [[ -z "${TMPDIR:-}" ]]; then
+            echo "NOT_RUN: short ext-family fixture unavailable" | tee proof/filesystem.log
+            exit 2
+          fi
+          test "$(stat -c %a "$TMPDIR")" = 700
+          test "$(stat -c %u "$TMPDIR")" = "$(id -u)"
+          printf 'TMPDIR=%s\n' "$TMPDIR" >> "$GITHUB_ENV"
+          stat -f -c %t "$TMPDIR" | tee proof/filesystem.log
+      - name: Fetch locked dependencies
+        run: |
+          set -euo pipefail
+          timeout --signal=TERM --kill-after=10s 8m cargo fetch --locked 2>&1 | tee proof/fetch.log
+          timeout --signal=TERM --kill-after=10s 8m cargo fetch --locked --manifest-path tools/host-authority-proof/Cargo.toml 2>&1 | tee proof/fetch-authority.log
+      - name: Native tests and strict quality
+        env:
+          CARGO_NET_OFFLINE: 'true'
+        run: |
+          set -euo pipefail
+          umask 077
+          status=0
+          run_check() {
+            local label="$1"; shift
+            if timeout --signal=TERM --kill-after=10s 12m "$@" 2>&1 | tee "proof/$label.log"; then
+              return 0
+            fi
+            status=1
+          }
+          single_test() {
+            local label="$1"; shift
+            run_check "$label" "$@"
+            if ! grep -Eq '^test result: ok\. 1 passed;' "proof/$label.log"; then
+              echo "HOLD: exact named test did not pass" | tee -a "proof/$label.log"
+              status=1
+            fi
+          }
+          run_check fmt ./scripts/check.sh --fmt
+          run_check lint ./scripts/check.sh --lint
+          run_check lint-audit ./scripts/check.sh --lint-audit
+          run_check workspace-tests ./scripts/check.sh --test
+          single_test frame-golden cargo test --offline --locked -p vmcrate --lib application::routes::custody::coordination::direct_child::tests::host_frame_v1_golden_corpus_matches_engine_spec -- --exact --test-threads=1
+          single_test receipt-denial cargo test --offline --locked -p vmcrate --lib application::routes::custody::coordination::direct_child::wire::tests::parent_rejects_unexpected_rights_and_wrong_receipt -- --exact --test-threads=1
+          run_check authority-tests cargo test --offline --locked --manifest-path tools/host-authority-proof/Cargo.toml --all-targets -- --test-threads=1
+          run_check authority-lint cargo clippy --offline --locked --manifest-path tools/host-authority-proof/Cargo.toml --all-targets -- -D warnings
+          exit "$status"
+      - name: Preserve evidence
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: route-cross-proof-${{ github.job }}
+          path: proof/
+          if-no-files-found: error
+          retention-days: 7
+  arm64-compile-only:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - name: Verify exact source and toolchain
+        run: |
+          set -euo pipefail
+          umask 077
+          mkdir -m 700 proof
+          test "$(id -u)" -ne 0
+          test "$(uname -m)" = x86_64
+          git rev-parse HEAD HEAD^{tree} | tee proof/source.log
+          index=$(mktemp -d "$RUNNER_TEMP/route-cross-index.XXXXXX")/index
+          export GIT_INDEX_FILE="$index"
+          git read-tree HEAD
+          git update-index --force-remove .github/workflows/route-cross-exec-proof.yml
+          reviewed=$(git write-tree)
+          printf 'Reviewed product tree: %s\n' "$reviewed" | tee -a proof/source.log
+          test "$reviewed" = e0493bb767ddada4de4dcddc52c0eb7cbf796d39
+          unset GIT_INDEX_FILE
+          cargo --version | tee proof/toolchain.log
+          rustup show active-toolchain | tee -a proof/toolchain.log
+          test "$(cargo --version | cut -d' ' -f2)" = 1.100.1
+      - name: Install pinned toolchain target only
+        run: |
+          set -euo pipefail
+          timeout --signal=TERM --kill-after=10s 5m rustup target add aarch64-unknown-linux-musl 2>&1 | tee proof/target.log
+      - name: Fetch locked dependencies
+        run: |
+          set -euo pipefail
+          timeout --signal=TERM --kill-after=10s 8m cargo fetch --locked 2>&1 | tee proof/fetch.log
+          timeout --signal=TERM --kill-after=10s 8m cargo fetch --locked --manifest-path tools/host-authority-proof/Cargo.toml 2>&1 | tee proof/fetch-authority.log
+      - name: ARM64 strict compile only
+        env:
+          CARGO_NET_OFFLINE: 'true'
+        run: |
+          set -euo pipefail
+          status=0
+          run_check() {
+            local label="$1"; shift
+            if timeout --signal=TERM --kill-after=10s 12m "$@" 2>&1 | tee "proof/$label.log"; then
+              return 0
+            fi
+            status=1
+          }
+          single_test() {
+            local label="$1"; shift
+            run_check "$label" "$@"
+            if ! grep -Eq '^test result: ok\. 1 passed;' "proof/$label.log"; then
+              echo "HOLD: exact named test did not pass" | tee -a "proof/$label.log"
+              status=1
+            fi
+          }
+          run_check arm64-lint ./scripts/check.sh --lint-audit --target aarch64-unknown-linux-musl
+          run_check authority-arm64 cargo check --offline --locked --manifest-path tools/host-authority-proof/Cargo.toml --all-targets --target aarch64-unknown-linux-musl
+          exit "$status"
+      - name: Preserve evidence
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: route-cross-proof-${{ github.job }}
+          path: proof/
+          if-no-files-found: error
+          retention-days: 7
+  actual-cross-executable:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      CARGO_PROFILE_TEST_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          repository: veltile/vmicro
+          ref: 9b4248ad0d8077c6a253a9ae510e8816697f53b7
+          path: engine-fixture
+          persist-credentials: false
+      - name: Verify both exact product trees
+        run: |
+          set -euo pipefail
+          umask 077
+          mkdir -m 700 proof
+          test "$(id -u)" -ne 0
+          test "$(uname -m)" = x86_64
+          test "$(git -C engine-fixture rev-parse HEAD)" = 9b4248ad0d8077c6a253a9ae510e8816697f53b7
+          test "$(git -C engine-fixture rev-parse HEAD^{tree})" = 225ea7ff7c571be8b20d0ca826b892ffbd089f13
+          check_tree() {
+            local path="$1" expected="$2" index actual
+            git -C "$path" rev-parse HEAD HEAD^{tree} | tee -a proof/source.log
+            index=$(mktemp -d "$RUNNER_TEMP/route-cross-index.XXXXXX")/index
+            GIT_INDEX_FILE="$index" git -C "$path" read-tree HEAD
+            GIT_INDEX_FILE="$index" git -C "$path" update-index --force-remove .github/workflows/route-cross-exec-proof.yml
+            actual=$(GIT_INDEX_FILE="$index" git -C "$path" write-tree)
+            printf 'Reviewed product tree: %s\n' "$actual" | tee -a proof/source.log
+            test "$actual" = "$expected"
+          }
+          check_tree . e0493bb767ddada4de4dcddc52c0eb7cbf796d39
+          check_tree engine-fixture be08681603dd8c1123160cd67a3d7b5d626b54a9
+          cmp src/application/routes/fixtures/host-frame-v1.json engine-fixture/crates/vmicro/src/firecracker_routes/fixtures/host-frame-v1.json
+          sha256sum src/application/routes/fixtures/host-frame-v1.json | tee proof/corpus.log
+          grep -q '^9039ee5319cc10ef449df0db8a7d3faef04ef25ccb7316471c0d23afd95a1977 ' proof/corpus.log
+          cargo --version | tee proof/toolchain.log
+          rustup show active-toolchain | tee -a proof/toolchain.log
+          test "$(cargo --version | cut -d' ' -f2)" = 1.100.1
+      - name: Prepare nonroot ext-family fixtures
+        run: |
+          set -euo pipefail
+          umask 077
+          for path in /etc/veltile-compute/host-v1.json "/etc/veltile-compute/$(id -u).json" /var/lib/veltile /run/veltile; do
+            if [[ -e "$path" || -L "$path" ]]; then
+              echo "HOLD: host authority namespace already exists" | tee proof/filesystem.log
+              exit 2
+            fi
+          done
+          unset TMPDIR
+          for base in /tmp /var/tmp; do
+            if [[ "$(stat -f -c %t "$base")" = ef53 ]]; then
+              TMPDIR=$(mktemp -d "$base/vtrx.XXXXXX")
+              break
+            fi
+          done
+          if [[ -z "${TMPDIR:-}" ]]; then
+            echo "NOT_RUN: short ext-family fixture unavailable" | tee proof/filesystem.log
+            exit 2
+          fi
+          test "$(stat -c %a "$TMPDIR")" = 700
+          test "$(stat -c %u "$TMPDIR")" = "$(id -u)"
+          printf 'TMPDIR=%s\n' "$TMPDIR" >> "$GITHUB_ENV"
+          stat -f -c %t "$TMPDIR" | tee proof/filesystem.log
+      - name: Verify real pathname listener and PIDFD preflight
+        run: |
+          set -euo pipefail
+          umask 077
+          timeout --signal=TERM --kill-after=10s 20s python3 - <<'PY' 2>&1 | tee proof/listener-preflight.log
+          import fcntl, os, socket, struct, tempfile
+          try:
+              with tempfile.TemporaryDirectory(prefix="peer.", dir=os.environ["TMPDIR"]) as root:
+                  name = os.path.join(root, "control.sock")
+                  with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
+                      listener.bind(name)
+                      listener.listen(1)
+                      with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+                          client.connect(name)
+                          stream, _ = listener.accept()
+                          with stream:
+                              fd = struct.unpack("i", stream.getsockopt(socket.SOL_SOCKET, 77, 4))[0]
+                              try:
+                                  expected = os.pidfd_open(os.getpid())
+                                  try:
+                                      a, b = os.fstat(fd), os.fstat(expected)
+                                      if (a.st_dev, a.st_ino) != (b.st_dev, b.st_ino):
+                                          raise RuntimeError("accepted stream PIDFD inode mismatch")
+                                      if not fcntl.fcntl(fd, fcntl.F_GETFD) & fcntl.FD_CLOEXEC:
+                                          raise RuntimeError("received PIDFD lacks CLOEXEC")
+                                  finally:
+                                      os.close(expected)
+                              finally:
+                                  os.close(fd)
+          except (OSError, AttributeError) as exc:
+              print("NOT_RUN: actual Linux listener preflight failed:", repr(exc))
+              raise SystemExit(1)
+          print("PASS: actual accepted-stream kernel capability only")
+          PY
+      - name: Fetch both locked dependency sets
+        run: |
+          set -euo pipefail
+          timeout --signal=TERM --kill-after=10s 8m cargo fetch --locked 2>&1 | tee proof/app-fetch.log
+          timeout --signal=TERM --kill-after=10s 8m cargo fetch --locked --manifest-path engine-fixture/Cargo.toml 2>&1 | tee proof/engine-fetch.log
+      - name: Compile and identify exact native test executables
+        env:
+          CARGO_NET_OFFLINE: 'true'
+        run: |
+          set -euo pipefail
+          umask 077
+          export CARGO_TARGET_DIR="$PWD/target-cross-app"
+          timeout --signal=TERM --kill-after=10s 12m cargo test --offline --locked -p vmcrate --lib --no-run --message-format=json 2> >(tee proof/app-build.stderr.log >&2) | tee proof/app-build.jsonl
+          export CARGO_TARGET_DIR="$PWD/target-cross-engine"
+          timeout --signal=TERM --kill-after=10s 12m cargo test --offline --locked --manifest-path engine-fixture/Cargo.toml -p vmicro --bin vmicro --no-run --message-format=json 2> >(tee proof/engine-build.stderr.log >&2) | tee proof/engine-build.jsonl
+          python3 - <<'PY'
+          import hashlib, json, pathlib, stat
+          for label, name, kind in [("app", "vmcrate", "lib"), ("engine", "vmicro", "bin")]:
+              root = pathlib.Path(f"target-cross-{label}").resolve(strict=True)
+              matches = []
+              with open(f"proof/{label}-build.jsonl", encoding="utf-8") as log:
+                  for line in log:
+                      message = json.loads(line)
+                      target = message.get("target", {})
+                      if (message.get("reason") == "compiler-artifact" and target.get("name") == name
+                              and target.get("kind") == [kind] and message.get("profile", {}).get("test") is True
+                              and message.get("executable")):
+                          matches.append(message["executable"])
+              if len(matches) != 1:
+                  raise RuntimeError(f"{label}: exact test executable inventory differs: {len(matches)}")
+              path = pathlib.Path(matches[0])
+              resolved = path.resolve(strict=True)
+              if not path.is_absolute() or path != resolved or not resolved.is_relative_to(root):
+                  raise RuntimeError(f"{label}: test executable is not canonical within exact target directory")
+              meta = resolved.stat()
+              if not stat.S_ISREG(meta.st_mode) or not meta.st_mode & 0o111 or meta.st_mode & 0o6022:
+                  raise RuntimeError(f"{label}: test executable mode unqualified")
+              if not 0 < meta.st_size <= 128 * 1024 * 1024:
+                  raise RuntimeError(f"{label}: test executable exceeds bounded image size")
+              with resolved.open("rb") as f:
+                  digest = hashlib.file_digest(f, "sha256").hexdigest()
+              receipt = {"path":str(resolved),"sha256":digest,"size":meta.st_size,"target":name,"kind":kind,"profile_test":True}
+              with open(f"proof/{label}-artifact.json", "x", encoding="utf-8") as out:
+                  json.dump(receipt, out, sort_keys=True)
+                  out.write("\n")
+              print(label, json.dumps(receipt, sort_keys=True))
+          PY
+      - name: Actual cross-executable fixture (separate from inventory)
+        run: |
+          set -euo pipefail
+          umask 077
+          receipt_value() {
+            python3 -c 'import json,sys; v=json.load(open(sys.argv[1],encoding="utf-8")); print(v[sys.argv[2]])' "$1" "$2"
+          }
+          app_path=$(receipt_value proof/app-artifact.json path)
+          app_sha=$(receipt_value proof/app-artifact.json sha256)
+          engine_path=$(receipt_value proof/engine-artifact.json path)
+          engine_sha=$(receipt_value proof/engine-artifact.json sha256)
+          test "$(sha256sum "$app_path" | cut -d' ' -f1)" = "$app_sha"
+          test "$(sha256sum "$engine_path" | cut -d' ' -f1)" = "$engine_sha"
+          export VELTILE_TEST_ENGINE_HARNESS="$engine_path"
+          export VELTILE_TEST_ENGINE_HARNESS_SHA256="$engine_sha"
+          timeout --signal=TERM --kill-after=10s 8m "$app_path" --exact application::routes::custody::coordination::direct_child::tests::actual_cross_executable_route_host_fixture --ignored --test-threads=1 --nocapture 2>&1 | tee proof/cross-executable.log
+          grep -F 'firecracker_routes::host_channel::tests::cross_app_fixture_connect_listener ... ok' proof/cross-executable.log
+          grep -F 'application::routes::custody::coordination::direct_child::tests::actual_cross_executable_route_host_fixture ...' proof/cross-executable.log
+          test "$(grep -c '^test result: ok\. 1 passed;' proof/cross-executable.log)" = 2
+          test "$(sha256sum "$app_path" | cut -d' ' -f1)" = "$app_sha"
+          test "$(sha256sum "$engine_path" | cut -d' ' -f1)" = "$engine_sha"
+      - name: Preserve evidence
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: route-cross-proof-${{ github.job }}
+          path: proof/
+          if-no-files-found: error
+          retention-days: 7

@@ -1,5 +1,6 @@
 //! Actual app guard/custody seam for a future private engine transaction.
 //! No production factory, child launch, route admission or provider effect.
+mod direct_child;
 use super::storage::{self, Inode};
 use crate::commands::project::HeldRouteProjectTicket;
 use anyhow::{Result, anyhow, bail};
