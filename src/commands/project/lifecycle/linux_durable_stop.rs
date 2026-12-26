@@ -84,7 +84,7 @@ fn persist(
     external: &mut dyn CursorStore,
 ) -> Result<()> {
     row.commit(
-        RowWrite {
+        &RowWrite {
             operation: op,
             phase: stage.0,
             raw: &serde_json::to_vec_pretty(current)?,

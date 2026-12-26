@@ -341,7 +341,7 @@ impl<'a> ProjectRow<'a> {
 
     pub(crate) fn commit(
         &mut self,
-        write: RowWrite<'_>,
+        write: &RowWrite<'_>,
         external: &mut dyn CursorStore,
     ) -> Result<()> {
         self.revalidate(external)?;

@@ -21,7 +21,7 @@ impl CursorStore for FileCursor {
     fn load(&self) -> Result<Option<CursorReceipt>> {
         match fs::read(&self.path) {
             Ok(raw) => Ok(Some(serde_json::from_slice(&raw)?)),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
             Err(error) => Err(error.into()),
         }
     }
@@ -596,7 +596,7 @@ fn durable_checkpoint_mixed_replay_and_fresh_sibling_admitted_before_dispatch() 
     let mut multi = Multi {
         guests: BTreeMap::from([
             (key.name.clone(), adapter),
-            (second_key.name.clone(), second_adapter),
+            (second_key.name, second_adapter),
         ]),
         events: Vec::new(),
     };
