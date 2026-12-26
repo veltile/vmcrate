@@ -1,4 +1,4 @@
-# Support matrix — 0.1.5
+# Support matrix — 0.1.6
 
 One matrix for the release. Evidence labels are used precisely; nothing is
 "supported" beyond what the evidence column states. The implemented tuples come from
@@ -10,6 +10,10 @@ checked stop and deletion admission are live-verified on the rc-tip bytes on a
 real UTM 5.0.9 installation, with the 0.1.5 release adding the three new UTM
 surfaces live-verified on the released 0.1.5 bytes (see the row), alongside the
 earlier preview-scope evidence (stopped import, custody, status, refusal pins).
+0.1.6 is the current release — a robustness-and-hygiene release that changes no
+implemented profile and no surface; the evidence below stays on its recorded
+lanes (0.1.5 and earlier bytes) and the labs on the 0.1.6 bytes are pending
+(see the [0.1.6 notes](releases/0.1.6.md)).
 
 ## Implemented profiles
 
@@ -177,4 +181,4 @@ machine:
 
 A profile moves from "NOT verified" to a live-run label only through recorded PASS
 verdicts on the same vmcrate/vmicro artefact pair; release history lives in Git and in
-[docs/releases/](releases/0.1.5.md).
+[docs/releases/](releases/0.1.6.md).
