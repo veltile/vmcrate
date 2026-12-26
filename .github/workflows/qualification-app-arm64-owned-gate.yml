@@ -2,7 +2,7 @@ name: Application ARM64 V3 native qualification and static build
 
 on:
   push:
-    branches: [ci/qualification-app-arm64-v3-integrated-r2]
+    branches: [ci/qualification-app-arm64-v3-final-r1]
 
 permissions:
   contents: read
@@ -12,14 +12,14 @@ jobs:
     if: >-
       github.repository == 'veltile/vmcrate' &&
       github.event_name == 'push' &&
-      github.ref == 'refs/heads/ci/qualification-app-arm64-v3-integrated-r2' &&
+      github.ref == 'refs/heads/ci/qualification-app-arm64-v3-final-r1' &&
       github.event.created == true &&
       github.run_attempt == 1
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 55
     env:
-      BASE_SHA: 18aa477d46aa2e128565e6437b8f1d6ce2e42056
-      PRODUCT_TREE: 9efe4aa0fc188b2335d61984a563fbc14f24e1e6
+      BASE_SHA: b4164b5efcfde2fa2221c64409f6769271b64c62
+      PRODUCT_TREE: 32f26063a0de0cb48fd5959c78149c841516c490
       BROKER_TREE: 2e1c9d8b5ab4c291309492ba2ff350192994c291
       TOOLCHAIN: 1.100.1-aarch64-unknown-linux-gnu
       RUST_COMMIT: 20ddd01716a87c0fcf06ae4752d85a4abc15bcdf
@@ -41,7 +41,7 @@ jobs:
           set -euo pipefail
           logs="$RUNNER_TEMP/v3-application-receipts"
           mkdir -m 700 "$logs"
-          test "$GITHUB_REPOSITORY:$GITHUB_EVENT_NAME:$GITHUB_REF:$GITHUB_RUN_ATTEMPT" = "veltile/vmcrate:push:refs/heads/ci/qualification-app-arm64-v3-integrated-r2:1"
+          test "$GITHUB_REPOSITORY:$GITHUB_EVENT_NAME:$GITHUB_REF:$GITHUB_RUN_ATTEMPT" = "veltile/vmcrate:push:refs/heads/ci/qualification-app-arm64-v3-final-r1:1"
           test "$(uname -s):$(uname -m)" = Linux:aarch64
           test "$(id -u)" -ne 0
           grep -Eq '^CapEff:[[:space:]]+0+$' /proc/self/status
@@ -68,8 +68,9 @@ jobs:
           test "$(git rev-parse HEAD:tools/host-authority-proof)" = "$BROKER_TREE"
           printf 'commit %s\nparent %s\nproduct-tree %s\nbroker-subtree %s\nrunner %s\nrun %s\nattempt %s\n' "$GITHUB_SHA" "$BASE_SHA" "$PRODUCT_TREE" "$BROKER_TREE" "$(uname -s -m)" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" > "$logs/source.txt"
           cp tests/inventory.txt "$logs/inventory-spec.txt"
-          printf '%s\n' 'Prior actual integrated app run51997931481 commit7cad22704284f6ad0f5c66d4e17295d450fc270b: 383 tests, 20 targets, all33 gates. Prior actual A2 broker run51997766990 commit4ec2840d480b4689cdfd03b832aef50b7f134e1e: 65 library tests and empty binary, all31 gates. New exact expected 405 app/21 targets and 110 broker/2 targets; expectation is not a result.' > "$logs/prior.txt"
+          printf '%s\n' 'Prior actual integrated app run51997931481 commit7cad22704284f6ad0f5c66d4e17295d450fc270b: 383 tests, 20 targets, all33 gates. Prior actual A2 broker run51997766990 commit4ec2840d480b4689cdfd03b832aef50b7f134e1e: 65 library tests and empty binary, all31 gates. Historical expectation was 405 app/21 targets and 110 broker/2 targets.' > "$logs/prior.txt"
           printf '%s\n' 'Actual R1 run52019175685 commit18aa477d46aa2e128565e6437b8f1d6ce2e42056: all405 app tests/21 targets (qualified roster c78c4c3d0b49f52df8b3cd1ff2ecce2f48ed52aa4b40ae3c348c125bef7be27b), app inventory/docs/strict/SBOM and broker check/list/strict/spelling passed; 109 of110 broker tests, sole native manifest fixture inherited host ACL, actual 109 roster3bd57511378f0ee1622c2e96d8624fe69d4203ae6a50529a7b2fec1bd0772761. Raw receipt artifact17939574241 ZIP6e0abb2bdf31ac4e576a4655c4e212be8c4f7da9268805aeabfcf732985bd0e6. R2 fixes exact private native test fixture; no relaxation of root/home/ACL/FS checks, no test removed; static skipped in R1.' >> "$logs/prior.txt"
+          printf '%s\n' 'Actual R2 run52020324407 commitb4164b5efcfde2fa2221c64409f6769271b64c62: all405 app/21 targets and all110 broker/2 targets, 19/19 gates, both static binaries independently verified. Raw receipts17940382744 ZIP e2f6a9b597767b48d80f08e79defdb79a5e5e76ae6bc5dc29849472858b2855a; static17940626874 ZIP 6873e52ab17035c8f4722d008f97ded744e0b2c26cdf1d31cad16d8c3616d396. Current candidate adds three pure journal parser tests on Linux; 408 app/21 and110 broker/2 are expectations only. Rebuild the exact current static pair, do not relabel old artifacts.' >> "$logs/prior.txt"
           {
             uname -srm
             id -u
@@ -131,8 +132,9 @@ jobs:
           import hashlib, json, pathlib, re, runpy, sys
           logs = pathlib.Path(sys.argv[1])
           inventory = runpy.run_path("scripts/check-test-inventory.py")
-          expected = {'bin:vmcrate': 0, 'lib:project_spec': 20, 'lib:vmcrate': 308, 'test:cli': 2, 'test:guest_transport': 5, 'test:legacy_removed': 5, 'test:micro_integrity': 0, 'test:operation_locks': 3, 'test:project_admission_fence': 0, 'test:project_agent_unreachable': 0, 'test:project_beta': 3, 'test:project_cli_ux': 8, 'test:project_observation_ux': 4, 'test:project_recovery': 0, 'test:project_tart': 0, 'test:project_tart_unlisted': 0, 'test:project_tui_ux': 15, 'test:project_unrecorded_start': 0, 'test:tui_background': 25, 'test:utm_project_preview': 0, 'lib:host_command': 7}
+          expected = {'bin:vmcrate': 0, 'lib:project_spec': 20, 'lib:vmcrate': 311, 'test:cli': 2, 'test:guest_transport': 5, 'test:legacy_removed': 5, 'test:micro_integrity': 0, 'test:operation_locks': 3, 'test:project_admission_fence': 0, 'test:project_agent_unreachable': 0, 'test:project_beta': 3, 'test:project_cli_ux': 8, 'test:project_observation_ux': 4, 'test:project_recovery': 0, 'test:project_tart': 0, 'test:project_tart_unlisted': 0, 'test:project_tui_ux': 15, 'test:project_unrecorded_start': 0, 'test:tui_background': 25, 'test:utm_project_preview': 0, 'lib:host_command': 7}
           new_app = ['lib:host_command\ttest wire::tests::actual_typed_outcome_requires_same_request_and_operation ... ok', 'lib:host_command\ttest wire::tests::canonical_open_and_command_exact_roundtrip ... ok', 'lib:host_command\ttest wire::tests::challenge_binds_exact_install_boot_target_and_deadline ... ok', 'lib:host_command\ttest wire::tests::exec_preserves_binary_exit_and_bounds ... ok', 'lib:host_command\ttest wire::tests::noncanonical_duplicate_unknown_and_invalid_keys_refused ... ok', 'lib:host_command\ttest wire::tests::stats_and_logs_validate_counters_and_monotonic_cursor_shape ... ok', 'lib:host_command\ttest wire::tests::stopped_and_purged_require_exact_normal_wait_and_prior_reference ... ok', 'lib:project_spec\ttest broker::tests::enrolled_exec_never_grants_routes_transfer_tty_or_siblings ... ok', 'lib:project_spec\ttest broker::tests::explicit_exec_requires_exact_independent_enrollment_and_distinct_digest ... ok', 'lib:vmcrate\ttest application::host_session::native::v3::tests::v3_open_challenge_frame_keeps_stream_open_without_extra_bytes ... ok', 'lib:vmcrate\ttest application::host_session::native::v3::tests::v3_public_enrollment_exact_policy_and_log_cap ... ok', 'lib:vmcrate\ttest commands::project::lifecycle::linux_v3::tests::v3_cache_phase_requires_exact_ready_and_terminal_receipts ... ok', 'lib:vmcrate\ttest commands::project::lifecycle::linux_v3::tests::v3_cached_uncertain_dispatch_cannot_be_replaced_by_different_ready ... ok', 'lib:vmcrate\ttest commands::project::lifecycle::linux_v3::tests::v3_create_uncertainty_one_read_only_status_matches_original_dispatch ... ok', 'lib:vmcrate\ttest commands::project::lifecycle::linux_v3::tests::v3_empty_metrics_are_unavailable_not_fabricated_zero ... ok', 'lib:vmcrate\ttest commands::project::lifecycle::linux_v3::tests::v3_image_declaration_is_relative_without_host_file_probe ... ok', 'lib:vmcrate\ttest commands::project::lifecycle::linux_v3::tests::v3_present_or_uncertain_namespace_never_uses_legacy_route ... ok', 'lib:vmcrate\ttest commands::project::lifecycle::linux_v3::tests::v3_route_leaves_non_micro_projects_alone_and_refuses_mixed_or_legacy ... ok', 'lib:vmcrate\ttest commands::project::lifecycle::linux_v3::tests::v3_typed_exec_preserves_binary_output_and_guest_exit_not_hold ... ok', 'lib:vmcrate\ttest commands::project::lifecycle::linux_v3::tests::v3_uncertain_purge_only_recovers_exact_completed_retirement ... ok', 'lib:vmcrate\ttest commands::project::lifecycle::linux_v3::tests::v3_uncertain_stop_never_resends_and_recovers_only_terminal ... ok', 'lib:vmcrate\ttest commands::project::lifecycle::v3_explicit_disk_two_and_lexical_catalog_pass_before_any_provider_contact ... ok']
+          journal_parser = ['lib:vmcrate\ttest commands::project::lifecycle::mac_guest_logs::tests::guest_journal_nonzero_cursor_and_empty_end_page_follow_protocol ... ok', 'lib:vmcrate\ttest commands::project::lifecycle::mac_guest_logs::tests::guest_journal_page_refuses_unknown_event_sequence_clock_and_excess_extent ... ok', 'lib:vmcrate\ttest commands::project::lifecycle::mac_guest_logs::tests::guest_journal_page_requires_exact_identity_and_explicit_gap ... ok']
           new_broker = ['test custody::inspection::effect_v3::frame::tests::v3_command_extra_bytes_after_exact_body_are_refused ... ok', 'test custody::inspection::effect_v3::frame::tests::v3_open_keeps_stream_then_command_requires_half_close ... ok', 'test custody::inspection::effect_v3::frame::tests::v3_open_refuses_rights_and_command_accepts_only_one ... ok', 'test custody::inspection::effect_v3::manifest::tests::v3_manifest_rejects_writable_or_special_descriptor ... ok', 'test custody::inspection::effect_v3::manifest::tests::v3_native_manifest_owner_bytes_and_inode_are_exact ... ok', 'test custody::inspection::effect_v3::service::tests::v3_service_ambiguous_exec_allows_only_checked_distinct_cleanup_after_reap ... ok', 'test custody::inspection::effect_v3::service::tests::v3_service_entry_compiles_without_native_activation ... ok', 'test custody::inspection::effect_v3::service::tests::v3_service_refusal_never_maps_uncertainty_to_hold ... ok', 'test custody::inspection::effect_v3::service::tests::v3_service_retains_exact_uncertain_generation_without_child ... ok', 'test custody::inspection::effect_v3::tests::v3_listener_native_api_is_compile_checked_without_bind ... ok', 'test custody::inspection::effect_v3::tests::v3_mutating_success_requires_native_marker_not_only_claim ... ok', 'test custody::inspection::effect_v3::tests::v3_transport_policy_projection_refuses_copied_uid_or_pin ... ok', 'test v3::storage::anchor::dispatcher::cache_retirement::assets::tests::cache_inventory_rejects_foreign_staging_and_symlink ... ok', 'test v3::storage::anchor::dispatcher::cache_retirement::assets::tests::cache_stream_binds_ordered_exact_lengths_and_individual_digests ... ok', 'test v3::storage::anchor::dispatcher::cache_retirement::tests::cache_retirement_refuses_any_existing_or_partial_intent_or_receipt ... ok', 'test v3::storage::anchor::dispatcher::native::handshake::tests::canonical_worker_challenge_and_hello_match_shared_goldens ... ok', 'test v3::storage::anchor::dispatcher::native::handshake::tests::worker_hello_refuses_rights_even_if_canonical_frame ... ok', 'test v3::storage::anchor::dispatcher::native::handshake::tests::worker_hello_requires_exact_half_close_and_no_trailing_bytes ... ok', 'test v3::storage::anchor::dispatcher::native::operation::tests::private_op_leaves_are_disjoint_and_exact ... ok', 'test v3::storage::anchor::dispatcher::native::operation::tests::private_op_response_rejects_extra_frame_on_pipe ... ok', 'test v3::storage::anchor::dispatcher::native::tests::native_reserved_sender_delivers_seven_rights_and_half_close ... ok', 'test v3::storage::anchor::dispatcher::native::tests::native_worker_boundary_is_compile_checked_without_launch ... ok', 'test v3::storage::anchor::dispatcher::native::tests::worker_wait_receipt_cannot_be_a_provider_terminal ... ok', 'test v3::storage::anchor::dispatcher::op_wire::tests::private_operation_distinct_deadlines_and_consumed_digest_are_exact ... ok', 'test v3::storage::anchor::dispatcher::op_wire::tests::private_operation_duplicate_descriptor_seal_or_wrong_challenge_refuses ... ok', 'test v3::storage::anchor::dispatcher::op_wire::tests::private_operation_goldens_bind_every_stage ... ok', 'test v3::storage::anchor::dispatcher::op_wire::tests::private_operation_historical_consume_checks_both_deadlines ... ok', 'test v3::storage::anchor::dispatcher::op_wire::tests::private_operation_same_mount_different_device_refuses ... ok', 'test v3::storage::anchor::dispatcher::op_wire::tests::private_operation_status_is_exact_admitted_phase_without_purge ... ok', 'test v3::storage::anchor::dispatcher::op_wire::tests::private_operation_wrong_identity_commit_or_entitlement_refuses ... ok', 'test v3::storage::anchor::dispatcher::receipt_proof::files::tests::stopped_snapshot_rejects_same_bytes_replaced_inode ... ok', 'test v3::storage::anchor::dispatcher::receipt_proof::outputs::tests::live_provider_output_requires_original_pair_and_empty_audit ... ok', 'test v3::storage::anchor::dispatcher::receipt_proof::outputs::tests::stderr_audit_requires_exact_drained_complete_bounded_output ... ok', 'test v3::storage::anchor::dispatcher::receipt_proof::stopped::tests::ack_is_bound_to_attempt_nonce_and_request_without_fake_success ... ok', 'test v3::storage::anchor::dispatcher::receipt_proof::tests::root_consumed_is_exact_independent_dispatch_projection ... ok', 'test v3::storage::anchor::dispatcher::receipt_proof::tests::root_ready_frame_is_exact_canonical_single_line ... ok', 'test v3::storage::anchor::dispatcher::tests::admission::canonical_root_enrollment_rejects_unknown_legacy_and_alias_pins ... ok', 'test v3::storage::anchor::dispatcher::tests::admission::derive_create_binds_uid_owner_scope_and_exact_held_assets ... ok', 'test v3::storage::anchor::dispatcher::tests::admission::enrollment_pins_must_match_actual_held_admission ... ok', 'test v3::storage::anchor::dispatcher::tests::admission::native_enrollment_adapter_is_compile_only_without_root_effects ... ok', 'test v3::storage::anchor::dispatcher::tests::admission::physical_asset_charge_does_not_equal_declared_workspace ... ok', 'test v3::storage::anchor::dispatcher::tests::admission::provider_max_is_charged_separately_from_guest_ram ... ok', 'test v3::storage::anchor::dispatcher::tests::admission::requested_machine_and_disk_are_bound_before_native_admission ... ok', 'test v3::storage::anchor::dispatcher::tests::admission::subject_path_and_uid_aliases_cannot_select_a_root_scope ... ok', 'test v3::storage::anchor::dispatcher::tests::admission::wrong_enrolled_resource_scope_never_charges_generation ... ok']
           def exact(rows):
               return ("\n".join(sorted(rows)) + "\n").encode()
@@ -170,8 +172,12 @@ jobs:
           app = set(parse(logs/"app-test.txt", expected))
           require(len(new_app) == len(set(new_app)) == 22 and set(new_app) <= app, "missing new app tests")
           require(sha(new_app) == "04b6b1ac9dc0571cfdb495e3523b9f7d2b0128aa1b5aad4a5836e4ff0d5609df", "app new roster")
-          require(sha(app) == "c78c4c3d0b49f52df8b3cd1ff2ecce2f48ed52aa4b40ae3c348c125bef7be27b", "app full roster")
-          require(sha(app-set(new_app)) == "1f8e7f2f30e74898f540851887db2a23b4089ab460c810292b20cfe9b974b53d", "app prior roster")
+          require(len(journal_parser) == len(set(journal_parser)) == 3 and set(journal_parser) <= app, "missing journal parser tests")
+          require(sha(journal_parser) == "98384d334949f0d16120616612b79297bd42e8de74aa6f37956984dacaab0c74", "journal parser roster")
+          require(sha(app) == "51c01d107b4b78c037d95b864381b8654f2bf189625767a0ae6362ebbd95d1f8", "app full roster")
+          prior_app = app-set(journal_parser)
+          require(sha(prior_app) == "c78c4c3d0b49f52df8b3cd1ff2ecce2f48ed52aa4b40ae3c348c125bef7be27b", "all 405 prior app tests")
+          require(sha(prior_app-set(new_app)) == "1f8e7f2f30e74898f540851887db2a23b4089ab460c810292b20cfe9b974b53d", "app prior roster")
           broker = {row.split("\t",1)[1] for row in parse(logs/"broker-test.txt", {"lib:veltile_host_authority_proof":110,"bin:veltile_host_effectd":0})}
           require(len(new_broker) == len(set(new_broker)) == 45 and set(new_broker) <= broker, "missing new broker tests")
           require(sha(new_broker) == "a2b4e03acd9fb0187ae907203d4c04c8352835f5104cae94e9cbf393f1ad44f6", "broker new roster")
@@ -179,10 +185,10 @@ jobs:
           require(sha(broker-set(new_broker)) == "4af194b6a04ed6557b0522c9d6f489f0ffdd8b9f95a832ce989d08ac1f1c577e", "broker prior roster")
           listed = ["test "+line[:-6]+" ... ok" for line in (logs/"broker-list.txt").read_text().splitlines() if line.endswith(": test")]
           require(len(listed) == len(set(listed)) == 110 and set(listed) == broker, "broker list/run differences")
-          for name, rows in (("app-qualified",app),("app-prior-qualified",app-set(new_app)),("app-new-qualified",new_app),("broker-passing-names",broker),("broker-prior-names",broker-set(new_broker)),("broker-new-names",new_broker),("broker-listed-names",listed)):
+          for name, rows in (("app-qualified",app),("app-prior-qualified",prior_app-set(new_app)),("app-new-qualified",new_app),("app-pre-journal-qualified",prior_app),("app-journal-qualified",journal_parser),("broker-passing-names",broker),("broker-prior-names",broker-set(new_broker)),("broker-new-names",new_broker),("broker-listed-names",listed)):
               (logs/f"{name}.txt").write_bytes(exact(rows))
           (logs/"target-counts.txt").write_text(json.dumps(expected, sort_keys=True, indent=2)+"\n")
-          print("405 exact app tests / 21 targets; 110 exact broker tests / 2 targets; all 383 and 65 prior passing names retained.")
+          print("408 exact app tests / 21 targets; 110 exact broker tests / 2 targets; all 405 previous app and 110 broker names retained.")
           PY
           capture exact-test-rosters 2m python3 -I "$RUNNER_TEMP/v3-inventory.py" "$logs"
           cat > "$RUNNER_TEMP/v3-locked.py" <<'PY'
@@ -202,7 +208,7 @@ jobs:
           standalone = "tools/host-authority-proof/Cargo.lock"
           assert len(current[standalone]) == len(previous[standalone]) == 33
           assert current[standalone] == previous[standalone]
-          print("All 33 prior actual R1 standalone registry records and 119 app registry records are unchanged.")
+          print("All 33 prior actual R2 standalone registry records and 119 app registry records are unchanged.")
           app = json.loads(subprocess.check_output(["cargo","metadata","--locked","--offline","--format-version","1"],text=True))
           broker = json.loads(subprocess.check_output(["cargo","metadata","--locked","--offline","--format-version","1","--manifest-path","tools/host-authority-proof/Cargo.toml"],text=True))
           members = lambda m:{p["name"] for p in m["packages"] if p["id"] in m["workspace_members"]}
@@ -343,7 +349,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
-          name: application-arm64-v3-integrated-r2-receipts
+          name: application-arm64-v3-final-r1-receipts
           path: ${{ runner.temp }}/v3-application-receipts
           if-no-files-found: error
           retention-days: 7
@@ -351,7 +357,7 @@ jobs:
         if: success()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
-          name: application-arm64-v3-integrated-r2-static
+          name: application-arm64-v3-final-r1-static
           path: ${{ runner.temp }}/v3-static-success
           if-no-files-found: error
           retention-days: 7

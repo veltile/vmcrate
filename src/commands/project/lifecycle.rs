@@ -4,6 +4,8 @@
 //! effect, journals each phase before its provider step, and reports every
 //! object — a partial application is shown, never masked.
 
+#[cfg(any(all(target_os = "macos", target_arch = "aarch64"), test))]
+mod mac_guest_logs;
 mod observation;
 mod tart;
 mod utm;
@@ -1498,6 +1500,38 @@ fn verify_linux_resume_admission(
     Ok(())
 }
 
+#[cfg(not(target_os = "linux"))]
+fn verify_retained_resume_disk(
+    scope: &ProjectScope,
+    name: &str,
+    run: &MachineRun,
+    desired: &DesiredMachine,
+) -> Result<()> {
+    let disk_id = run
+        .disk_id
+        .as_deref()
+        .filter(|id| !id.is_empty())
+        .with_context(|| format!("{name}: stopped run has no recorded disk identity"))?;
+    api::require_project_disk(
+        &scope.ctx.cfg,
+        name,
+        &scope.owner,
+        &desired.digest,
+        &run.generation,
+    )?;
+    let disk_path = scope
+        .ctx
+        .state
+        .dir
+        .join("micro")
+        .join(name)
+        .join("disk.json");
+    if read_created_disk_id(&disk_path, name)? != disk_id {
+        return Err(invalid(format!("{name}: retained disk identity changed")));
+    }
+    Ok(())
+}
+
 /// Reject interrupted starts and policy changes rather than implicitly
 /// confirming them through a create/resume dialog. Registration and runtime
 /// proofs are read-only here; the backend repeats its own checks at execution.
@@ -1549,32 +1583,7 @@ fn fence_apply_actions(
                 #[cfg(target_os = "linux")]
                 verify_linux_resume_admission(scope, name, run, desired)?;
                 #[cfg(not(target_os = "linux"))]
-                {
-                    let disk_id = run
-                        .disk_id
-                        .as_deref()
-                        .filter(|id| !id.is_empty())
-                        .with_context(|| {
-                            format!("{name}: stopped run has no recorded disk identity")
-                        })?;
-                    api::require_project_disk(
-                        &scope.ctx.cfg,
-                        name,
-                        &scope.owner,
-                        &desired.digest,
-                        &run.generation,
-                    )?;
-                    let disk_path = scope
-                        .ctx
-                        .state
-                        .dir
-                        .join("micro")
-                        .join(name)
-                        .join("disk.json");
-                    if read_created_disk_id(&disk_path, name)? != disk_id {
-                        return Err(invalid(format!("{name}: retained disk identity changed")));
-                    }
-                }
+                verify_retained_resume_disk(scope, name, run, desired)?;
                 "resume"
             }
             (Action::Keep, Some(run)) if run.phase == Phase::Ready && !tart::is_tart(run) => {
@@ -2635,19 +2644,7 @@ fn apply_micro_one(
                     Ok((!resuming).then_some(proven_disk))
                 }
                 #[cfg(not(target_os = "linux"))]
-                {
-                    if resuming {
-                        return Ok(None);
-                    }
-                    let disk_path = scope
-                        .ctx
-                        .state
-                        .dir
-                        .join("micro")
-                        .join(&name)
-                        .join("disk.json");
-                    read_created_disk_id(&disk_path, &name).map(Some)
-                }
+                created_disk_after_start(scope, &name, resuming)
             },
             event_time_ms,
         )?;
@@ -2656,6 +2653,25 @@ fn apply_micro_one(
     })();
     confirm_start.map_err(|error| exit::error(Failure::Uncertain, format!("{error:#}")))?;
     Ok("running")
+}
+
+#[cfg(not(target_os = "linux"))]
+fn created_disk_after_start(
+    scope: &ProjectScope,
+    name: &str,
+    resuming: bool,
+) -> Result<Option<String>> {
+    if resuming {
+        return Ok(None);
+    }
+    let disk_path = scope
+        .ctx
+        .state
+        .dir
+        .join("micro")
+        .join(name)
+        .join("disk.json");
+    read_created_disk_id(&disk_path, name).map(Some)
 }
 
 /// Whole-project confirmation created only by the lifecycle adapter.
@@ -4194,6 +4210,15 @@ fn read_project_logs(
             }
         }
     };
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    let agent = if !tart::is_tart(run) && run.phase == Phase::Ready && run.disk_id.is_some() {
+        mac_guest_logs::read(scope, machine, run, budget)
+            .kind_with(Failure::Uncertain, || "guest journal".to_owned())?
+    } else {
+        None
+    };
+    #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+    let agent = None;
     logs_deadline(budget)?;
     // Do not display a tail under a stale selection after this machine was
     // stopped/recreated or replaced while the file was being read.
@@ -4202,6 +4227,7 @@ fn read_project_logs(
         latest.generation == run.generation
             && latest.attempt_id == run.attempt_id
             && latest.desired.backend == run.desired.backend
+            && (agent.is_none() || latest.phase == run.phase)
     }) {
         return exit::fail(
             Failure::Uncertain,
@@ -4210,7 +4236,7 @@ fn read_project_logs(
     }
     logs_deadline(budget)?;
     Ok(ProjectLogs {
-        agent: None,
+        agent,
         provider: read_ok.then(|| {
             crate::secrets::redact(&log)
                 .chars()

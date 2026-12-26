@@ -631,3 +631,137 @@ fn logs_prints_a_normal_tail_unchanged() {
     );
     assert!(!stdout.contains("(no provider log yet)"), "{stdout}");
 }
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+struct MacJournalFixture {
+    env: Env,
+    file: String,
+    registry_path: std::path::PathBuf,
+    registry: Vec<u8>,
+    digest: String,
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+fn mac_journal_fixture() -> MacJournalFixture {
+    use sha2::{Digest as _, Sha256};
+    use std::os::unix::fs::PermissionsExt as _;
+    let (env, file, scope) = logs_fixture("ulgmac", "probe");
+    let registry_path = scope.join("project.json");
+    let mut state: serde_json::Value =
+        serde_json::from_slice(&fs::read(&registry_path).unwrap()).unwrap();
+    let owner = state["owner"].as_str().unwrap().to_owned();
+    let generation = state["machines"]["probe"]["generation"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let attempt = state["machines"]["probe"]["attempt_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    state["machines"]["probe"]["disk_id"] = "bound-disk".into();
+    let registry = serde_json::to_vec(&state).unwrap();
+    fs::write(&registry_path, &registry).unwrap();
+    fs::write(
+        scope.join("probe.conf"),
+        "BACKEND=micro
+",
+    )
+    .unwrap();
+    fs::create_dir_all(scope.join("logs")).unwrap();
+    fs::write(
+        scope.join("logs/probe.log"),
+        "provider boot line
+",
+    )
+    .unwrap();
+    let script = mac_journal_fixture_shim(&owner, &generation, &attempt);
+    fs::write(&env.micro_shim, &script).unwrap();
+    fs::set_permissions(&env.micro_shim, fs::Permissions::from_mode(0o700)).unwrap();
+    let digest = format!("sha256:{:x}", Sha256::digest(script.as_bytes()));
+    MacJournalFixture {
+        env,
+        file,
+        registry_path,
+        registry,
+        digest,
+    }
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+fn mac_journal_fixture_shim(owner: &str, generation: &str, attempt: &str) -> String {
+    let status = serde_json::json!({"schema_version":2,"name":"probe","state":"running","pid":4242,"image":null,"generation":generation,"attempt_id":attempt,"owner_run_id":owner,"agent":{"peer":"v2","exec2":true,"flush":true}});
+    let page = serde_json::json!({"schema_version":1,"name":"probe","owner_run_id":owner,"generation":generation,"attempt_id":attempt,"source":"live_agent","oldest":0,"next":2,"events":[{"sequence":0,"millis":1,"kind":"agent_initialized"},{"sequence":1,"millis":2,"kind":"exec_replied"}]});
+    let mut foreign = page.clone();
+    foreign["owner_run_id"] = "foreign".into();
+    format!(
+        r#"#!/bin/sh
+printf '%s
+' "$*" >> "$VMCRATE_FAKE_DIR/guest-journal.calls"
+case "$1" in
+ status) [ "$*" = 'status --name probe --read-only' ] || exit 2
+ printf '%s
+' '{status}' ;;
+ guest-logs) [ "$*" = 'guest-logs --name probe --owner {owner} --generation {generation} --attempt {attempt} --cursor 0' ] || exit 2
+ case "$JOURNAL_CASE" in
+ unsupported) exit 131 ;;
+ foreign) printf '%s
+' '{foreign}' ;;
+ *) printf '%s
+' '{page}' ;;
+ esac ;;
+ *) exit 2 ;;
+esac
+"#
+    )
+}
+
+/// The native VZ route uses the pinned engine and exact full scope/attempt.
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
+fn logs_mac_bound_guest_journal_is_scoped_and_refuses_foreign_reply() {
+    let MacJournalFixture {
+        env,
+        file,
+        registry_path,
+        registry,
+        digest,
+    } = mac_journal_fixture();
+    let invoke = |case| {
+        env.run(
+            &["project", "logs", "-f", &file, "probe"],
+            &[
+                ("VMCRATE_MICRO_BIN", env.micro_shim.to_str().unwrap()),
+                ("VMCRATE_MICRO_SHA256", &digest),
+                ("JOURNAL_CASE", case),
+            ],
+        )
+    };
+    let positive = invoke("good");
+    assert_success(&positive, "exact Mac journal");
+    let rendered = out_str(&positive);
+    assert!(rendered.contains("provider boot line"));
+    assert!(rendered.contains("[agent]"));
+    assert!(rendered.contains("1 +2ms exec_replied"));
+    let unsupported = invoke("unsupported");
+    assert_success(&unsupported, "explicit old agent unsupported");
+    let rendered = out_str(&unsupported);
+    assert!(rendered.contains("provider boot line"));
+    assert!(rendered.contains("[agent] unavailable"));
+    let denied = invoke("foreign");
+    assert_eq!(denied.status.code(), Some(6), "{}", out_str(&denied));
+    assert_eq!(denied.stdout, [] as [u8; 0]);
+    assert_eq!(fs::read(&registry_path).unwrap(), registry);
+    let calls = fs::read_to_string(env.tmp.join("fake/guest-journal.calls")).unwrap();
+    assert_eq!(
+        calls
+            .lines()
+            .filter(|line| line.starts_with("guest-logs "))
+            .count(),
+        3
+    );
+    assert!(
+        calls.lines().all(
+            |line| line.starts_with("guest-logs ") || line == "status --name probe --read-only"
+        )
+    );
+}
