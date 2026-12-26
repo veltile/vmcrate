@@ -5,6 +5,8 @@ mod frame;
 mod peer;
 mod target;
 mod wire;
+#[cfg(all(test, target_arch = "aarch64"))]
+mod worker;
 
 use super::{
     fixed_socket_dir, proc_identity,

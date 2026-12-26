@@ -122,12 +122,26 @@ fn read_exact(
 }
 
 pub(super) fn receive(stream: &UnixStream) -> Result<(Vec<u8>, Vec<File>)> {
+    receive_for(stream, None)
+}
+
+/// Private inherited worker channel; the public v2 frame count is unchanged.
+#[cfg(all(test, target_arch = "aarch64"))]
+pub(super) fn receive_worker(stream: &UnixStream) -> Result<(Vec<u8>, Vec<File>)> {
+    receive_for(stream, Some(super::worker::FILE_COUNT))
+}
+
+fn receive_for(stream: &UnixStream, exact: Option<usize>) -> Result<(Vec<u8>, Vec<File>)> {
     let deadline = Instant::now() + IO_LIMIT;
     let mut header = [0; 4];
     let mut fds = Vec::new();
     read_exact(stream, &mut header, deadline, Some(&mut fds))?;
-    if !matches!(fds.len(), 0 | 3) {
-        bail!("host effect requires zero or precisely three descriptors");
+    match exact {
+        Some(count) if fds.len() != count => bail!("wrong private worker descriptor count"),
+        None if !matches!(fds.len(), 0 | 3) => {
+            bail!("host effect requires zero or precisely three descriptors")
+        }
+        _ => {}
     }
     let len = u32::from_be_bytes(header) as usize;
     if !(1..=MAX_FRAME).contains(&len) {
@@ -245,5 +259,20 @@ mod tests {
         let (reader, writer) = UnixStream::pair().unwrap();
         send_header(&writer, &[writable.as_raw_fd(); 3]);
         assert!(receive(&reader).is_err());
+    }
+    #[cfg(target_arch = "aarch64")]
+    #[test]
+    fn worker_frame_exact_role_count_and_v2_peer_rule_are_separate() {
+        let file = File::open("/dev/null").unwrap();
+        let (reader, writer) = UnixStream::pair().unwrap();
+        send_header(&writer, &[file.as_raw_fd(); 7]);
+        let (_, received) = receive_worker(&reader).unwrap();
+        assert_eq!(received.len(), 7);
+        let (reader, writer) = UnixStream::pair().unwrap();
+        send_header(&writer, &[file.as_raw_fd(); 7]);
+        assert!(receive(&reader).is_err());
+        let (reader, writer) = UnixStream::pair().unwrap();
+        send_header(&writer, &[file.as_raw_fd(); 3]);
+        assert!(receive_worker(&reader).is_err());
     }
 }

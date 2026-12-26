@@ -34,7 +34,7 @@ struct Birth {
     ticks: u64,
 }
 
-fn birth(pid: i32, uid: u32, gid: u32) -> Result<Birth> {
+fn birth(pid: i32, uid: u32, gid: u32, unprivileged: bool) -> Result<Birth> {
     proc_identity()?;
     let text = read_proc(&format!("/proc/{pid}/stat"))?;
     let (prefix, rest) = text.rsplit_once(") ").context("malformed proc stat")?;
@@ -73,12 +73,14 @@ fn birth(pid: i32, uid: u32, gid: u32) -> Result<Birth> {
             bail!("native process credential change");
         }
     }
-    for key in ["CapEff:", "CapPrm:", "CapInh:", "CapAmb:"] {
-        let mut rows = status.lines().filter_map(|line| line.strip_prefix(key));
-        if u64::from_str_radix(rows.next().context("missing capability mask")?.trim(), 16)? != 0
-            || rows.next().is_some()
-        {
-            bail!("unqualified privileged effect peer");
+    if unprivileged {
+        for key in ["CapEff:", "CapPrm:", "CapInh:", "CapAmb:"] {
+            let mut rows = status.lines().filter_map(|line| line.strip_prefix(key));
+            if u64::from_str_radix(rows.next().context("missing capability mask")?.trim(), 16)? != 0
+                || rows.next().is_some()
+            {
+                bail!("unqualified privileged effect peer");
+            }
         }
     }
     Ok(Birth { parent, ticks })
@@ -257,7 +259,7 @@ impl NativePeer {
         let installed_path = fs::read_link(format!("/proc/{}/exe", exe.pid))?;
         let installed = InstalledExecutable::open(&installed_path, &exe.executable, digest)?;
         exe.revalidate(&stream)?;
-        let start = birth(exe.pid, exe.uid, exe.gid)?;
+        let start = birth(exe.pid, exe.uid, exe.gid, true)?;
         let peer = Self {
             stream,
             exe,
@@ -274,7 +276,7 @@ impl NativePeer {
 
     pub(super) fn revalidate(&self) -> Result<()> {
         self.exe.revalidate(&self.stream)?;
-        if birth(self.exe.pid, self.exe.uid, self.exe.gid)? != self.birth {
+        if birth(self.exe.pid, self.exe.uid, self.exe.gid, true)? != self.birth {
             bail!("effect process birth/parent changed");
         }
         self.installed.revalidate(&self.exe.executable)?;
@@ -319,6 +321,74 @@ impl NativePeer {
     }
 }
 
+/// Worker-side proof of its actual direct root broker parent. Socketpair
+/// peer credentials must originate in the broker before the child inherits
+/// the other endpoint. The reciprocal worker identity is NOT inferred from
+/// that socketpair; the future broker must independently retain the spawned
+/// child's pidfd and wait receipt.
+#[derive(Debug)]
+#[cfg(all(test, target_arch = "aarch64"))]
+pub(super) struct RootParent {
+    stream: UnixStream,
+    exe: Executable,
+    installed: InstalledExecutable,
+    birth: Birth,
+}
+
+#[cfg(all(test, target_arch = "aarch64"))]
+impl RootParent {
+    pub(super) fn authenticate(stream: UnixStream, independently_pinned: [u8; 32]) -> Result<Self> {
+        if !stream.local_addr()?.is_unnamed() || !stream.peer_addr()?.is_unnamed() {
+            bail!("worker must have an unnamed inherited socketpair");
+        }
+        let cred = credentials(&stream)?;
+        // SAFETY: credential and parent observation, no signal or effect.
+        if unsafe { libc::getuid() } != 0
+            || unsafe { libc::geteuid() } != 0
+            || cred.uid != 0
+            || cred.pid <= 0
+            || cred.pid != unsafe { libc::getppid() }
+            || independently_pinned == [0; 32]
+        {
+            bail!("worker requires actual independently enrolled root broker parent");
+        }
+        let exe = native_executable(&stream, 0)?;
+        let path = fs::read_link(format!("/proc/{}/exe", exe.pid))?;
+        let installed = InstalledExecutable::open(&path, &exe.executable, independently_pinned)?;
+        let born = birth(exe.pid, exe.uid, exe.gid, false)?;
+        let result = Self {
+            stream,
+            exe,
+            installed,
+            birth: born,
+        };
+        result.revalidate()?;
+        Ok(result)
+    }
+
+    pub(super) const fn stream(&self) -> &UnixStream {
+        &self.stream
+    }
+
+    pub(super) fn revalidate(&self) -> Result<()> {
+        // SAFETY: observe only parent and credentials. PID is a projection
+        // of a still-held exact same-stream PIDFS descriptor, not authority.
+        if unsafe { libc::getuid() } != 0
+            || unsafe { libc::geteuid() } != 0
+            || unsafe { libc::getppid() } != self.exe.pid
+            || self.exe.uid != 0
+        {
+            bail!("worker broker parent changed");
+        }
+        self.exe.revalidate(&self.stream)?;
+        if birth(self.exe.pid, self.exe.uid, self.exe.gid, false)? != self.birth {
+            bail!("worker broker birth changed");
+        }
+        self.installed.revalidate(&self.exe.executable)?;
+        self.exe.revalidate(&self.stream)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -354,5 +424,11 @@ mod tests {
     fn untrusted_dynamic_or_invalid_elf_cannot_be_the_enrolled_binary() {
         let ordinary = File::open("/dev/null").unwrap();
         assert!(static_elf(&ordinary).is_err());
+    }
+    #[cfg(target_arch = "aarch64")]
+    #[test]
+    fn ordinary_self_socketpair_is_not_direct_root_broker_parent() {
+        let (_sender, receiver) = UnixStream::pair().unwrap();
+        assert!(RootParent::authenticate(receiver, [1; 32]).is_err());
     }
 }
