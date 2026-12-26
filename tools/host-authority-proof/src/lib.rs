@@ -93,3 +93,11 @@ impl Safety {
 pub fn serve_effect_v2() -> anyhow::Result<()> {
     custody::serve_effect_v2()
 }
+
+/// Explicit fresh test-store initialization for isolated ARM64 qualification only.
+/// # Errors
+/// Refuses absent enrollment, nonroot/changed executable or existing store.
+#[cfg(feature = "root-hold-qualification")]
+pub fn fixture_initialize() -> anyhow::Result<()> {
+    custody::fixture_initialize()
+}

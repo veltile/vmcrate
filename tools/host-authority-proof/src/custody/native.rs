@@ -46,6 +46,47 @@ pub(super) fn verify_fs(file: &File) -> Result<()> {
     Ok(())
 }
 
+#[cfg(feature = "root-hold-qualification")]
+use std::ffi::CStr;
+
+#[cfg(feature = "root-hold-qualification")]
+pub(super) fn publish_directory(parent_fd: i32, pending: &CStr, final_name: &CStr) -> Result<()> {
+    #[cfg(target_os = "linux")]
+    // SAFETY: both live C strings are relative to the same held parent.
+    // The Linux syscall takes word-sized descriptors and flags; using it
+    // directly avoids requiring a libc renameat2 wrapper symbol on musl.
+    let status = unsafe {
+        libc::syscall(
+            libc::SYS_renameat2,
+            libc::c_long::from(parent_fd),
+            pending.as_ptr(),
+            libc::c_long::from(parent_fd),
+            final_name.as_ptr(),
+            libc::c_ulong::from(libc::RENAME_NOREPLACE),
+        )
+    };
+    #[cfg(target_os = "macos")]
+    // SAFETY: both static names are relative to the same held parent.
+    let status = unsafe {
+        libc::renameatx_np(
+            parent_fd,
+            pending.as_ptr(),
+            parent_fd,
+            final_name.as_ptr(),
+            libc::RENAME_EXCL,
+        )
+    };
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    let status = {
+        let _ = (parent_fd, pending, final_name);
+        -1
+    };
+    if status != 0 {
+        return Err(io::Error::last_os_error().into());
+    }
+    Ok(())
+}
+
 /// Mount identity must match on reopening, not just device number.
 pub(super) fn mount_id(file: &File) -> Result<u64> {
     let mut value = MaybeUninit::<libc::statx>::uninit();

@@ -36,3 +36,12 @@ pub mod ui;
 
 #[cfg(test)]
 pub(crate) mod testutil;
+
+/// Feature-only native root-HOLD proof coordinator, never a provider command.
+/// # Errors
+/// Rejects any malformed fixture or unverified broker response.
+#[cfg(all(target_os = "linux", feature = "root-hold-qualification"))]
+#[doc(hidden)]
+pub fn root_hold_qualification() -> anyhow::Result<()> {
+    application::qualification::run()
+}

@@ -163,6 +163,32 @@ pub(super) fn open(parent: &File, name: &CStr, shape: Shape) -> Result<Option<Fi
     }
 }
 
+#[cfg(feature = "root-hold-qualification")]
+pub(super) fn make_dir(parent: &File, name: &CStr) -> Result<()> {
+    if !valid_component(name) {
+        bail!("invalid account directory component");
+    }
+    // SAFETY: parent is held and the relative C string is valid.
+    if unsafe { libc::mkdirat(parent.as_raw_fd(), name.as_ptr(), 0o700) } != 0 {
+        return Err(io::Error::last_os_error().into());
+    }
+    parent.sync_all()?;
+    Ok(())
+}
+
+#[cfg(feature = "root-hold-qualification")]
+pub(super) fn create_file(parent: &File, name: &CStr, uid: u32) -> Result<File> {
+    let file = open_raw(
+        parent,
+        name,
+        libc::O_RDWR | libc::O_CREAT | libc::O_EXCL,
+        0o600,
+    )?;
+    Shape::private_file(uid).verify(&file)?;
+    native::verify_fs(&file)?;
+    Ok(file)
+}
+
 fn open_raw(parent: &File, name: &CStr, flags: i32, mode: libc::c_uint) -> io::Result<File> {
     if !valid_component(name) {
         return Err(io::Error::new(
