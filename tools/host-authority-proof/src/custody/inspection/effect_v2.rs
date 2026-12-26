@@ -5,6 +5,8 @@ mod frame;
 mod peer;
 mod target;
 mod wire;
+#[cfg(feature = "root-hold-qualification")]
+pub(crate) use enrollment::fixture_initialize;
 
 use super::{
     fixed_socket_dir, proc_identity,
@@ -197,6 +199,8 @@ impl Broker {
             let _ = self.sessions.consume(&key);
             return Err(error);
         }
+        #[cfg(feature = "root-hold-qualification")]
+        eprintln!("ROOT_HOLD_AUDIT opened");
         Ok(())
     }
 
@@ -259,6 +263,8 @@ impl Broker {
         session.live()?;
         frame::send(&engine.stream, &wire::hold(&session.identity)?)?;
         engine.stream.shutdown(std::net::Shutdown::Write)?;
+        #[cfg(feature = "root-hold-qualification")]
+        eprintln!("ROOT_HOLD_AUDIT prepared_hold");
         Ok(())
     }
 
@@ -338,7 +344,24 @@ pub(crate) fn serve() -> Result<()> {
         }
         // Failed or malformed requests receive no data and no grant. A
         // bounded, authenticated HOLD is the only prepare response.
-        let _ = broker.accept(stream);
+        let result = broker.accept(stream);
+        #[cfg(feature = "root-hold-qualification")]
+        if let Err(error) = &result {
+            let message = error.to_string();
+            let code = match message.as_str() {
+                "effect peer UID not enrolled" => "uid_refused",
+                "effect peer executable pin mismatch" => "pin_refused",
+                "engine is not the exact direct application child" => "parent_refused",
+                "missing or already consumed host effect session" => "session_refused",
+                "account authority inode changed; preserving records"
+                | "held descriptor metadata differs from independently named object" => {
+                    "alias_refused"
+                }
+                _ => "other_refused",
+            };
+            eprintln!("ROOT_HOLD_AUDIT {code}");
+        }
+        drop(result);
     }
 }
 

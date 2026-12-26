@@ -8,6 +8,8 @@ use std::fs::File;
 use std::io::Read as _;
 
 use chain::same_inode;
+#[cfg(feature = "root-hold-qualification")]
+pub(crate) use inspection::fixture_initialize;
 pub(crate) use inspection::serve_effect_v2;
 
 fn read_policy(file: &File) -> Result<Vec<u8>> {

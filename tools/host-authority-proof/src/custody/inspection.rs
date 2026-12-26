@@ -1,6 +1,8 @@
 //! Same-stream native peer and fixed socket ancestry checks.
 mod effect_v2;
 mod shutdown;
+#[cfg(feature = "root-hold-qualification")]
+pub(crate) use effect_v2::fixture_initialize;
 pub(crate) use effect_v2::serve as serve_effect_v2;
 
 use super::chain::{Chain, Shape};

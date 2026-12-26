@@ -21,3 +21,6 @@ pub(crate) mod project;
 // Linux-only, non-authorizing transport; no application command calls it.
 #[cfg(target_os = "linux")]
 mod host_session;
+
+#[cfg(all(target_os = "linux", feature = "root-hold-qualification"))]
+pub(crate) mod qualification;

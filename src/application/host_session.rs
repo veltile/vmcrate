@@ -482,6 +482,8 @@ pub(super) struct HeldOpen {
     root: native::RootStream,
     opened: OpenedSession,
     proposal: Proposal,
+    #[cfg(feature = "root-hold-qualification")]
+    original_reply: Vec<u8>,
 }
 impl HeldOpen {
     pub(super) fn open(proposal: Proposal) -> Result<Self> {
@@ -505,6 +507,8 @@ impl HeldOpen {
             root,
             opened,
             proposal,
+            #[cfg(feature = "root-hold-qualification")]
+            original_reply: raw,
         };
         value.verify()?;
         Ok(value)
@@ -520,6 +524,10 @@ impl HeldOpen {
             bail!("HOLD: app session binding or deadline changed");
         }
         Ok(())
+    }
+    #[cfg(feature = "root-hold-qualification")]
+    pub(super) fn original_reply(&self) -> &[u8] {
+        &self.original_reply
     }
     pub(super) const fn opened(&self) -> &OpenedSession {
         &self.opened

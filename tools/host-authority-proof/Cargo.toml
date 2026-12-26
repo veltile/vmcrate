@@ -7,6 +7,9 @@ license = "MIT OR Apache-2.0"
 
 # Independent Linux broker compilation fixture; not a vmcrate workspace member.
 # No provider dispatch API, service installation or administrative initializer.
+[features]
+root-hold-qualification = []
+
 [workspace]
 
 [dependencies]
