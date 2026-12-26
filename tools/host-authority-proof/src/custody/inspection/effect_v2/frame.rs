@@ -19,6 +19,24 @@ fn remaining(deadline: Instant) -> Result<Duration> {
         .context("host effect frame deadline exceeded")
 }
 
+fn adopt_rights(header: *mut libc::cmsghdr, count: usize, owned: &mut Vec<OwnedFd>) -> bool {
+    let mut valid = count.is_multiple_of(size_of::<i32>());
+    // SAFETY: kernel supplied this SCM_RIGHTS payload in the validated
+    // control-buffer header; each delivered fd belongs to this call.
+    let data = unsafe { libc::CMSG_DATA(header).cast::<i32>() };
+    for index in 0..count / size_of::<i32>() {
+        // SAFETY: bounded by the CMSG payload length; no alignment assumed.
+        let fd = unsafe { data.add(index).read_unaligned() };
+        if fd < 0 {
+            valid = false;
+            continue;
+        }
+        // SAFETY: a delivered SCM_RIGHTS fd is newly owned.
+        owned.push(unsafe { OwnedFd::from_raw_fd(fd) });
+    }
+    valid
+}
+
 fn ancillary(msg: &libc::msghdr) -> Result<Vec<OwnedFd>> {
     let mut owned = Vec::new();
     let mut invalid = false;
@@ -42,23 +60,9 @@ fn ancillary(msg: &libc::msghdr) -> Result<Vec<OwnedFd>> {
             bail!("malformed ancillary header");
         }
         if cmsg.cmsg_level == libc::SOL_SOCKET && cmsg.cmsg_type == libc::SCM_RIGHTS {
-            let count = cmsg.cmsg_len - prefix;
-            if !count.is_multiple_of(size_of::<i32>()) {
-                invalid = true;
-            }
-            // SAFETY: kernel supplied this SCM_RIGHTS payload in the control
-            // buffer. Each delivered descriptor belongs to this call.
-            let data = unsafe { libc::CMSG_DATA(header).cast::<i32>() };
-            for index in 0..count / size_of::<i32>() {
-                // SAFETY: bounded by the CMSG payload length; no alignment assumed.
-                let fd = unsafe { data.add(index).read_unaligned() };
-                if fd < 0 {
-                    invalid = true;
-                } else {
-                    // SAFETY: a delivered SCM_RIGHTS fd is newly owned.
-                    owned.push(unsafe { OwnedFd::from_raw_fd(fd) });
-                }
-            }
+            // Always adopt every complete delivered descriptor, even
+            // after an earlier header was found invalid.
+            invalid |= !adopt_rights(header, cmsg.cmsg_len - prefix, &mut owned);
         } else {
             invalid = true;
         }

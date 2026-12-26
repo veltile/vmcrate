@@ -477,7 +477,7 @@ fn identical_p2_wire_golden_and_strict_hold_only() -> Result<()> {
 
 /// Non-authorizing app stream custody. Root owns the session; the caller
 /// must retain this object before acquiring project operation locks. No
-/// permit, spawn, or route API can consume an OpenedSession as permission.
+/// permit, spawn, or route API can consume an `OpenedSession` as permission.
 pub(super) struct HeldOpen {
     root: native::RootStream,
     opened: OpenedSession,

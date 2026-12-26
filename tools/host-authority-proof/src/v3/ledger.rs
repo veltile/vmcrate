@@ -173,11 +173,12 @@ impl Ledger {
                 == scope.canonical_state_path_sha256
                 || (old.scope.state_device == scope.state_device
                     && old.scope.state_inode == scope.state_inode);
-            if prior.owner == key.owner {
-                if prior.uid != key.uid || prior.machine == key.machine || old.scope != *scope {
-                    return Ok(true);
-                }
-            } else if same_state {
+            let conflict = if prior.owner == key.owner {
+                prior.uid != key.uid || prior.machine == key.machine || old.scope != *scope
+            } else {
+                same_state
+            };
+            if conflict {
                 return Ok(true);
             }
         }

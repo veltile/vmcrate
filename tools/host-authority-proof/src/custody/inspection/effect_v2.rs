@@ -25,7 +25,7 @@ use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
-use target::HeldTarget;
+use target::{DeriveTarget, HeldTarget};
 use wire::{Identity, Proposal, Request};
 
 const SOCKET: &str = "/run/veltile/host-effect-v2.sock";
@@ -238,14 +238,14 @@ impl Broker {
         }
         session.live()?;
         engine.require_direct_child(&session.app)?;
-        let held = HeldTarget::derive(
-            engine.uid(),
-            &session.proposal,
-            &spawn_bytes,
-            fds,
-            session.enrolled.policy(),
-            session.expires,
-        )?;
+        let held = HeldTarget::derive(DeriveTarget {
+            uid: engine.uid(),
+            proposal: &session.proposal,
+            spawn: &spawn_bytes,
+            descriptors: fds,
+            policy: session.enrolled.policy(),
+            deadline: session.expires,
+        })?;
         session.live()?;
         engine.require_direct_child(&session.app)?;
         held.revalidate()?;

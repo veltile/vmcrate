@@ -186,10 +186,7 @@ fn wrong_uid_scope_alias_generation_disk_and_unknown_pressure_refuse() {
         j.record(Event::Reserve(vec![a.clone()]), None),
         Err(Refusal::UnknownHeadroom)
     );
-    let unsafe_sample = Safety {
-        captured: std::time::Instant::now(),
-        normal: false,
-    };
+    let unsafe_sample = Safety::unavailable();
     assert_eq!(
         j.record(Event::Reserve(vec![a.clone()]), Some(unsafe_sample)),
         Err(Refusal::Pressure)

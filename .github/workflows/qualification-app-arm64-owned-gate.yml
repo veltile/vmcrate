@@ -2,7 +2,7 @@ name: Application Linux ARM64 host session and ledger qualification
 
 on:
   push:
-    branches: [ci/qualification-app-arm64-host-session-r2]
+    branches: [ci/qualification-app-arm64-host-session-r3]
 
 permissions:
   contents: read
@@ -12,14 +12,14 @@ jobs:
     if: >-
       github.repository == 'veltile/vmcrate' &&
       github.event_name == 'push' &&
-      github.ref == 'refs/heads/ci/qualification-app-arm64-host-session-r2' &&
+      github.ref == 'refs/heads/ci/qualification-app-arm64-host-session-r3' &&
       github.event.created == true &&
       github.run_attempt == 1
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 40
     env:
-      BASE_SHA: fbc1cedd62c2553bb0e119115f390e6492bf04a3
-      PRODUCT_TREE: 01b1fa3bd1698a77da939419aecaf6faddaa6b7b
+      BASE_SHA: e6000ea116ab04b12ea509398da55124a27a5750
+      PRODUCT_TREE: e1c49984295a98a68f665d65f2ca767510d02f7b
       TOOLCHAIN: 1.100.1-aarch64-unknown-linux-gnu
       RUST_COMMIT: 20ddd01716a87c0fcf06ae4752d85a4abc15bcdf
       LC_ALL: C
@@ -34,7 +34,7 @@ jobs:
         shell: bash
         run: |
           test "$GITHUB_REPOSITORY:$GITHUB_EVENT_NAME:$GITHUB_REF:$GITHUB_RUN_ATTEMPT" = \
-            "veltile/vmcrate:push:refs/heads/ci/qualification-app-arm64-host-session-r2:1"
+            "veltile/vmcrate:push:refs/heads/ci/qualification-app-arm64-host-session-r3:1"
           test "$(uname -s):$(uname -m)" = Linux:aarch64
           test "$(id -u)" -ne 0
           test ! -e /run/veltile/host-effect-v2.sock
@@ -70,6 +70,7 @@ jobs:
           cp tests/inventory.txt "$logs/inventory-spec.txt"
           printf '%s\n' 'Shared transport strict diagnostics measured in engine R2 only; exact Linux CMSG byte copy, direct size assignment, checked pair chunks and explicit even extent. App and broker expected names unchanged.' > "$logs/shared-lint-transition.txt"
           printf '%s\n' 'The broker wire and ancillary frame parity checks use the same equivalent is_multiple_of operation; no wire/test changes.' > "$logs/broker-parity-transition.txt"
+          printf '%s\n' 'Actual R2 run51991638191 app357/357 native exact pass, all nested prior-name and target gates, docs and SBOM green. Broker compile failed because retained legacy Safety fixture still named removed fields; measured strict frame nesting, typed target argument count, redundant import, v3 conflict nesting and app documentation; spelling flags canonical native ABI identifiers only. R3 narrowly corrects those; standalone broker35 exact tests still unproved.' > "$logs/actual-r2-transition.txt"
           printf '%s\n' 'Prior durable Stop R3 native run 51990310028 complete, 351 exact tests; transport adds six and broker has 35 independent native library fixtures; no root session or provider.' > "$logs/transport-transition.txt"
           printf 'prior native readiness R2a run 51984321012 commit b9cd8fa6d28a618440161e7e63c16b7e015b52ff product b80ce7f37f6e7c1f423338165fee6dab9aa36e60; 320 passed (250 library +70 other), eight additive retirement read-only evidence tests; expected 328\n' > "$logs/inventory-transition.txt"
           printf 'Readiness R1 was red; R2a exact native full test, strict lint, inventory, SBOM and pinned spelling all succeeded. Sorted exact prior passing-test-line SHA256 36220216bd67375b990b342b29ae851ed7a5874ceed794cb5f903f9ffe5152be; all prior names and inventory floors retained. Test-only module registration; no provider operations or state mutations activated. Growth remains fenced and Stop/retirement remain on HOLD.\n' >> "$logs/inventory-transition.txt"
@@ -346,7 +347,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
-          name: application-quality-linux-arm64-host-session-r2
+          name: application-quality-linux-arm64-host-session-r3
           path: ${{ runner.temp }}/application-quality
           if-no-files-found: warn
           retention-days: 7

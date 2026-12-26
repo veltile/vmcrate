@@ -388,15 +388,25 @@ pub(super) struct HeldTarget {
     manifest: Manifest,
     assets: Vec<Asset>,
 }
+pub(super) struct DeriveTarget<'a> {
+    pub uid: u32,
+    pub proposal: &'a Proposal,
+    pub spawn: &'a str,
+    pub descriptors: Vec<File>,
+    pub policy: &'a Policy,
+    pub deadline: Instant,
+}
+
 impl HeldTarget {
-    pub(super) fn derive(
-        uid: u32,
-        proposal: &Proposal,
-        spawn: &str,
-        descriptors: Vec<File>,
-        policy: &Policy,
-        deadline: Instant,
-    ) -> Result<Self> {
+    pub(super) fn derive(request: DeriveTarget<'_>) -> Result<Self> {
+        let DeriveTarget {
+            uid,
+            proposal,
+            spawn,
+            descriptors,
+            policy,
+            deadline,
+        } = request;
         if descriptors.len() != 3 {
             bail!("exact held scope/manifest/image descriptor tuple required");
         }
@@ -507,7 +517,6 @@ impl HeldTarget {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Read as _;
     use std::os::unix::fs::{
         DirBuilderExt as _, OpenOptionsExt as _, PermissionsExt as _, symlink,
     };
