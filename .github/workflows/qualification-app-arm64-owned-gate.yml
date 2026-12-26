@@ -1,8 +1,8 @@
-name: Application Linux ARM64 durable Stop and Purge wiring qualification
+name: Application Linux ARM64 shared project specification qualification
 
 on:
   push:
-    branches: [ci/qualification-app-arm64-owned-stop-purge-r2]
+    branches: [ci/qualification-app-arm64-project-spec-r1]
 
 permissions:
   contents: read
@@ -12,14 +12,14 @@ jobs:
     if: >-
       github.repository == 'veltile/vmcrate' &&
       github.event_name == 'push' &&
-      github.ref == 'refs/heads/ci/qualification-app-arm64-owned-stop-purge-r2' &&
+      github.ref == 'refs/heads/ci/qualification-app-arm64-project-spec-r1' &&
       github.event.created == true &&
       github.run_attempt == 1
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 40
     env:
-      BASE_SHA: 1996c6344674e5deec25bae9eec0484549504d18
-      PRODUCT_TREE: 8ee6a9c60b1f046325cae0dee5eaf1757a19a684
+      BASE_SHA: 437d461908a6c39dbc2c36741b4879c8a2485422
+      PRODUCT_TREE: b2fea6a787753fb598bf4abd24404d74fe0d4bea
       TOOLCHAIN: 1.100.1-aarch64-unknown-linux-gnu
       RUST_COMMIT: 20ddd01716a87c0fcf06ae4752d85a4abc15bcdf
       LC_ALL: C
@@ -34,7 +34,7 @@ jobs:
         shell: bash
         run: |
           test "$GITHUB_REPOSITORY:$GITHUB_EVENT_NAME:$GITHUB_REF:$GITHUB_RUN_ATTEMPT" = \
-            "veltile/vmcrate:push:refs/heads/ci/qualification-app-arm64-owned-stop-purge-r2:1"
+            "veltile/vmcrate:push:refs/heads/ci/qualification-app-arm64-project-spec-r1:1"
           test "$(uname -s):$(uname -m)" = Linux:aarch64
           test "$(id -u)" -ne 0
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
@@ -64,6 +64,7 @@ jobs:
           printf 'commit %s\nparent %s\nproduct-tree %s\nrunner %s\nrun %s\nattempt %s\n' \
             "$GITHUB_SHA" "$BASE_SHA" "$PRODUCT_TREE" "$(uname -s -m)" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" > "$logs/source.txt"
           cp tests/inventory.txt "$logs/inventory-spec.txt"
+          printf '%s\n' 'Actual Stop/Purge R2 native exact commit437d461908a6c39dbc2c36741b4879c8a2485422 product8ee6a9c60b1f046325cae0dee5eaf1757a19a684 passed all22 gates, exact365 names/19 targets. The pure shared parser moves exactly ten names from app library to project_spec and adds eight strict tests, total expected373/20. No root authority or provider effects.' > "$logs/project-spec-transition.txt"
           printf 'prior native readiness R2a run 51984321012 commit b9cd8fa6d28a618440161e7e63c16b7e015b52ff product b80ce7f37f6e7c1f423338165fee6dab9aa36e60; 320 passed (250 library +70 other), eight additive retirement read-only evidence tests; expected 328\n' > "$logs/inventory-transition.txt"
           printf 'Readiness R1 was red; R2a exact native full test, strict lint, inventory, SBOM and pinned spelling all succeeded. Sorted exact prior passing-test-line SHA256 36220216bd67375b990b342b29ae851ed7a5874ceed794cb5f903f9ffe5152be; all prior names and inventory floors retained. Test-only module registration; no provider operations or state mutations activated. Growth remains fenced and Stop/retirement remain on HOLD.\n' >> "$logs/inventory-transition.txt"
           printf 'Retirement R1 run 51985456732 commit 4577820487791e41fec251accdbcc8640ab8d873 product 8ea1f405f1c407d5edc7ecca6fbd93f9fb59a597 passed all 328 tests, exact 19 targets, inventory, doc tests, SBOM and spelling; strict lint alone failed with eleven diagnostics. R2 fixes observed style errors without changing test names, evidence schemas or enabling provider calls. Exact R1 passing-test-line SHA256 f36c1c9469ba0a1c326482b8d476e1e7d0661306f02b3769854ecc304125f31f.\n' >> "$logs/inventory-transition.txt"
@@ -125,6 +126,120 @@ jobs:
           # Record a separate inventory outcome even when tests fail or stop.
           capture inventory 2m python3 -I scripts/check-test-inventory.py tests/inventory.txt < "$logs/test.txt"
           capture target-counts 2m python3 -I -c 'import json, pathlib, runpy, sys; p=runpy.run_path("scripts/check-test-inventory.py"); blocks, errors=p["parse_log"](pathlib.Path(sys.argv[1]).read_text(encoding="utf-8", errors="replace")); print(json.dumps({"counts":blocks,"parse_errors":errors},sort_keys=True,indent=2)); sys.exit(bool(errors))' "$logs/test.txt"
+          cat > "$RUNNER_TEMP/project-spec-qualified-gate.py" <<'PY'
+          """Exact native test target migration and independent prior projection."""
+          import hashlib
+          import json
+          import re
+          import runpy
+          import sys
+          from pathlib import Path
+
+          MOVED = ['test project::tests::dependency_cycles_are_refused ... ok', 'test project::tests::dependency_faults_name_the_field_and_code ... ok', 'test project::tests::document_level_violations_name_field_paths_and_codes ... ok', 'test project::tests::golden_document_parses_with_every_documented_field ... ok', 'test project::tests::narrowing_never_widens_the_upper_layer ... ok', 'test project::tests::ordered_diagnostics_cross_validation_boundaries ... ok', 'test project::tests::routes_are_directional_registered_and_unique ... ok', 'test project::tests::start_order_refuses_a_cycle_instead_of_looping ... ok', 'test project::tests::target_dependencies_services_and_routes_parse_and_roundtrip ... ok', 'test project::tests::unknown_fields_and_wrong_headers_are_refused ... ok']
+          ADDED = ['test broker::tests::all_four_explicit_denials_are_mandatory ... ok', 'test broker::tests::digest_and_resources_must_match_independent_witness ... ok', 'test broker::tests::exact_held_manifest_binds_canonical_worker_spec ... ok', 'test broker::tests::exact_selected_machine_and_all_sibling_declarations_are_checked ... ok', 'test broker::tests::image_relative_path_must_match_held_manifest_parent ... ok', 'test broker::tests::invalid_backend_architecture_and_implicit_target_are_refused ... ok', 'test broker::tests::unknown_and_duplicate_schema_keys_are_refused ... ok', 'test broker::tests::yaml_expansion_and_unbounded_input_never_enter_normal_decoder ... ok']
+          PRIOR_COUNTS = {'bin:vmcrate': 0, 'lib:vmcrate': 295, 'test:cli': 2, 'test:guest_transport': 5, 'test:legacy_removed': 5, 'test:micro_integrity': 0, 'test:operation_locks': 3, 'test:project_admission_fence': 0, 'test:project_agent_unreachable': 0, 'test:project_beta': 3, 'test:project_cli_ux': 8, 'test:project_observation_ux': 4, 'test:project_recovery': 0, 'test:project_tart': 0, 'test:project_tart_unlisted': 0, 'test:project_tui_ux': 15, 'test:project_unrecorded_start': 0, 'test:tui_background': 25, 'test:utm_project_preview': 0}
+          EXPECTED_COUNTS = {'bin:vmcrate': 0, 'lib:vmcrate': 285, 'test:cli': 2, 'test:guest_transport': 5, 'test:legacy_removed': 5, 'test:micro_integrity': 0, 'test:operation_locks': 3, 'test:project_admission_fence': 0, 'test:project_agent_unreachable': 0, 'test:project_beta': 3, 'test:project_cli_ux': 8, 'test:project_observation_ux': 4, 'test:project_recovery': 0, 'test:project_tart': 0, 'test:project_tart_unlisted': 0, 'test:project_tui_ux': 15, 'test:project_unrecorded_start': 0, 'test:tui_background': 25, 'test:utm_project_preview': 0, 'lib:project_spec': 18}
+          TEST_OK = re.compile(r"^test .* \.\.\. ok$")
+          SUMMARY = re.compile(r"^test result: ok\. (\d+) passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;")
+
+
+          def require(condition, diagnostic):
+              if not condition:
+                  raise ValueError(diagnostic)
+
+
+          def exact_bytes(lines):
+              return ("\n".join(sorted(lines)) + "\n").encode("utf-8")
+
+
+          def sha(data):
+              return hashlib.sha256(data).hexdigest()
+
+
+          def verify(text, inventory):
+              blocks, errors = inventory["parse_log"](text)
+              require(not errors, "raw log parse errors")
+              require(set(blocks) == set(EXPECTED_COUNTS), "unexpected target set")
+              require(all(not info["failed"] and info["results"] == 1 for info in blocks.values()), "failed or duplicated target")
+              require({name: info["passed"] for name, info in blocks.items()} == EXPECTED_COUNTS, "unexpected per-target counts")
+              target = None
+              current = []
+              seen = set()
+              rows = []
+              for line in text.splitlines():
+                  header = inventory["RUNNING_RE"].match(line)
+                  if header:
+                      require(target is None, "missing target result")
+                      kind = "unittests" if header[1] else "tests"
+                      target = inventory["target_name"](kind, header[2], header[3])
+                      require(target in EXPECTED_COUNTS and target not in seen, "unexpected or duplicate target")
+                      seen.add(target)
+                      current = []
+                  elif TEST_OK.fullmatch(line):
+                      require(target is not None, "test outside target")
+                      current.append(line)
+                  elif line.startswith("test result:"):
+                      summary = SUMMARY.match(line)
+                      require(target is not None and summary is not None, "missing or non-passing summary")
+                      require(int(summary[1]) == len(current) == EXPECTED_COUNTS[target], "test rows differ from target summary")
+                      rows.extend((target, item) for item in current)
+                      target = None
+              require(target is None and seen == set(EXPECTED_COUNTS), "incomplete target roster")
+              names = [name for _, name in rows]
+              require(len(rows) == len(set(rows)) == len(set(names)) == 373, "duplicate or missing test")
+              qualified = exact_bytes([f"{target}\t{name}" for target, name in rows])
+              require(sha(qualified) == "7755284a8a0dfc3b65c305cc92b47954dffd2f9c90e2ea5be52e4da57a08d2f9", "full target-qualified roster differs")
+              require(sha(exact_bytes(names)) == "0f9b9a9365346b8324e4ee54a1ed52dd9cdb96b449d047abd0c8b658038967f4", "full passing test roster differs")
+              shared = {name for target, name in rows if target == "lib:project_spec"}
+              require(shared == set(MOVED) | set(ADDED), "shared parser roster differs")
+              remaining = [("lib:vmcrate" if name in MOVED else target, name) for target, name in rows if name not in ADDED]
+              prior_qualified = exact_bytes([f"{target}\t{name}" for target, name in remaining])
+              require(sha(prior_qualified) == "76f211303d64e43a28d42fb97009c9c940bf177de62fba30a421c17a6af29f77", "prior target-qualified roster differs")
+              prior_names = exact_bytes([name for _, name in remaining])
+              require(sha(prior_names) == "d49d03a1220c7a6bcfefd32fc61b21ef56640dcec934246c73c9e2613e5eebbd", "prior exact passing roster differs")
+              projected_counts = {key: dict(info) for key, info in blocks.items() if key != "lib:project_spec"}
+              projected_counts["lib:vmcrate"]["passed"] += len(MOVED)
+              require({key: value["passed"] for key, value in projected_counts.items()} == PRIOR_COUNTS, "prior count projection differs")
+              return qualified, prior_names, prior_qualified, projected_counts
+
+
+          def main():
+              text = Path(sys.argv[1]).read_text(encoding="utf-8")
+              logs = Path(sys.argv[2])
+              inventory = runpy.run_path("scripts/check-test-inventory.py")
+              qualified, prior_names, prior_qualified, projected_counts = verify(text, inventory)
+              (logs / "project-spec-passing-target-qualified.txt").write_bytes(qualified)
+              (logs / "pre-project-spec-passing-test-names.txt").write_bytes(prior_names)
+              (logs / "pre-project-spec-target-qualified.txt").write_bytes(prior_qualified)
+              (logs / "pre-project-spec-target-counts.txt").write_text(json.dumps({"counts": projected_counts, "parse_errors": []}, sort_keys=True, indent=2) + "\n")
+              (logs / "project-spec-moved-test-names.txt").write_bytes(exact_bytes(MOVED))
+              (logs / "project-spec-new-test-names.txt").write_bytes(exact_bytes(ADDED))
+              print("373 exact native names across 20 targets; original 365 names preserve qualifications except ten parser tests moved to project_spec; eight additional parser tests")
+
+
+          if __name__ == "__main__":
+              main()
+          PY
+          capture project-spec-native-inventory 2m python3 -I "$RUNNER_TEMP/project-spec-qualified-gate.py" "$logs/test.txt" "$logs"
+          cat > "$RUNNER_TEMP/project-spec-locked-graph.py" <<'PY'
+          import json, pathlib, subprocess, sys, tomllib
+          base = tomllib.loads(subprocess.check_output(["git", "show", sys.argv[1]+":Cargo.lock"], text=True))
+          current = tomllib.loads(pathlib.Path("Cargo.lock").read_text())
+          registry = lambda lock: sorted((pkg for pkg in lock["package"] if pkg.get("source")), key=lambda pkg: (pkg["name"], pkg["version"], pkg["source"]))
+          assert registry(base) == registry(current)
+          metadata = json.loads(subprocess.check_output(["cargo", "metadata", "--offline", "--locked", "--format-version", "1"], text=True))
+          members = [pkg for pkg in metadata["packages"] if pkg["id"] in metadata["workspace_members"]]
+          assert {pkg["name"] for pkg in members} == {"vmcrate", "veltile-project-spec"}
+          pure = next(pkg for pkg in members if pkg["name"] == "veltile-project-spec")
+          app = next(pkg for pkg in members if pkg["name"] == "vmcrate")
+          assert {dep["name"] for dep in pure["dependencies"]} == {"sha2", "yaml-rust2"}
+          assert {target["name"] for target in pure["targets"]} == {"project_spec"}
+          assert "yaml-rust2" not in {dep["name"] for dep in app["dependencies"]}
+          assert "veltile-project-spec" in {dep["name"] for dep in app["dependencies"]}
+          assert set(metadata["workspace_default_members"]) == set(metadata["workspace_members"])
+          print("All prior registry package records exact; pure project_spec resolved in the locked workspace")
+          PY
+          capture project-spec-locked-graph 2m python3 -I "$RUNNER_TEMP/project-spec-locked-graph.py" "$BASE_SHA"
           capture owned-growth-regressions 2m bash -ec '
             for name in linux_cli_requires_pinned_engine_and_both_owned_growth_capabilities linux_cli_rechecks_owned_growth_after_acquiring_the_project_lock linux_dashboard_refuses_unpinned_preview_and_rechecks_hold_at_confirmation; do
               grep -Fx "test pty::$name ... ok" "$1"
@@ -263,14 +378,14 @@ jobs:
             done < "$2"
           ' _ "$logs/test.txt" "$logs/durable-purge-test-names.txt"
           capture owned-stop-purge-inventory 2m bash -ec '
-            grep -E "^test .* \.\.\. ok$" "$1" | LC_ALL=C sort > "$2/all-passing-test-names.txt"
+            cp "$2/pre-project-spec-passing-test-names.txt" "$2/all-passing-test-names.txt"
             test "$(wc -l < "$2/all-passing-test-names.txt")" -eq 365
             test "$(LC_ALL=C sort -u "$2/all-passing-test-names.txt" | wc -l)" -eq 365
             printf "%s  %s\n" "d49d03a1220c7a6bcfefd32fc61b21ef56640dcec934246c73c9e2613e5eebbd" "$2/all-passing-test-names.txt" | sha256sum -c -
             grep -Fvx -f "$2/stop-caller-test-names.txt" -f "$2/durable-purge-test-names.txt" "$2/all-passing-test-names.txt" > "$2/durable-stop-passing-test-names.txt"
             test "$(wc -l < "$2/durable-stop-passing-test-names.txt")" -eq 351
             printf "%s  %s\n" "6cc6fcb0f5dbd67f6122b27bb0f49f70d091a6c68029ba582e7b687b17f5999f" "$2/durable-stop-passing-test-names.txt" | sha256sum -c -
-            python3 -I -c "import json,sys; d=json.load(open(sys.argv[1])); c=d[\"counts\"]; expected=json.loads(sys.argv[2]); assert not d[\"parse_errors\"]; assert len(c)==19; assert {k:v[\"passed\"] for k,v in c.items()}==expected; assert not any(v[\"failed\"] or v[\"results\"]!=1 for v in c.values()); assert sum(expected.values())==365; print(\"19 exact targets, 295 library, 365 total; 351 exact prior names plus eight checked caller and six durable Purge\")" "$2/target-counts.txt" "$3"
+            python3 -I -c "import json,sys; d=json.load(open(sys.argv[1])); c=d[\"counts\"]; expected=json.loads(sys.argv[2]); assert not d[\"parse_errors\"]; assert len(c)==19; assert {k:v[\"passed\"] for k,v in c.items()}==expected; assert not any(v[\"failed\"] or v[\"results\"]!=1 for v in c.values()); assert sum(expected.values())==365; print(\"19 exact targets, 295 library, 365 total; 351 exact prior names plus eight checked caller and six durable Purge\")" "$2/pre-project-spec-target-counts.txt" "$3"
           ' _ "$logs/test.txt" "$logs" '{"bin:vmcrate":0,"lib:vmcrate":295,"test:cli":2,"test:guest_transport":5,"test:legacy_removed":5,"test:micro_integrity":0,"test:operation_locks":3,"test:project_admission_fence":0,"test:project_agent_unreachable":0,"test:project_beta":3,"test:project_cli_ux":8,"test:project_observation_ux":4,"test:project_recovery":0,"test:project_tart":0,"test:project_tart_unlisted":0,"test:project_tui_ux":15,"test:project_unrecorded_start":0,"test:tui_background":25,"test:utm_project_preview":0}'
           capture owned-durable-stop-inventory 2m bash -ec '
             test "$(wc -l < "$2/durable-stop-passing-test-names.txt")" -eq 351
@@ -279,7 +394,7 @@ jobs:
             grep -Fvx -f "$2/durable-stop-test-names.txt" "$2/durable-stop-passing-test-names.txt" > "$2/checked-stop-passing-test-names.txt"
             test "$(wc -l < "$2/checked-stop-passing-test-names.txt")" -eq 343
             printf "%s  %s\n" "ea191497526f0174f75cd38f5c88042d6756cc0d56cdadc78037387c45b52457" "$2/checked-stop-passing-test-names.txt" | sha256sum -c -
-            python3 -I -c "import json,sys; d=json.load(open(sys.argv[1])); c=d[\"counts\"]; expected=json.loads(sys.argv[2]); assert not d[\"parse_errors\"]; assert len(c)==19; actual={k:v[\"passed\"] for k,v in c.items()}; actual[\"lib:vmcrate\"]-=14; assert actual==expected; assert not any(v[\"failed\"] or v[\"results\"]!=1 for v in c.values()); assert sum(expected.values())==351; print(\"19 exact targets, 281 library, 351 total; 343 exact prior names plus eight durable Stop rehearsal\")" "$2/target-counts.txt" "$3"
+            python3 -I -c "import json,sys; d=json.load(open(sys.argv[1])); c=d[\"counts\"]; expected=json.loads(sys.argv[2]); assert not d[\"parse_errors\"]; assert len(c)==19; actual={k:v[\"passed\"] for k,v in c.items()}; actual[\"lib:vmcrate\"]-=14; assert actual==expected; assert not any(v[\"failed\"] or v[\"results\"]!=1 for v in c.values()); assert sum(expected.values())==351; print(\"19 exact targets, 281 library, 351 total; 343 exact prior names plus eight durable Stop rehearsal\")" "$2/pre-project-spec-target-counts.txt" "$3"
           ' _ "$logs/test.txt" "$logs" '{"bin:vmcrate":0,"lib:vmcrate":281,"test:cli":2,"test:guest_transport":5,"test:legacy_removed":5,"test:micro_integrity":0,"test:operation_locks":3,"test:project_admission_fence":0,"test:project_agent_unreachable":0,"test:project_beta":3,"test:project_cli_ux":8,"test:project_observation_ux":4,"test:project_recovery":0,"test:project_tart":0,"test:project_tart_unlisted":0,"test:project_tui_ux":15,"test:project_unrecorded_start":0,"test:tui_background":25,"test:utm_project_preview":0}'
           capture owned-checked-stop-inventory 2m bash -ec '
             test "$(wc -l < "$2/checked-stop-passing-test-names.txt")" -eq 343
@@ -288,7 +403,7 @@ jobs:
             grep -Fvx -f "$2/checked-stop-test-names.txt" "$2/checked-stop-passing-test-names.txt" > "$2/retirement-passing-test-names.txt"
             test "$(wc -l < "$2/retirement-passing-test-names.txt")" -eq 328
             printf "%s  %s\n" "f36c1c9469ba0a1c326482b8d476e1e7d0661306f02b3769854ecc304125f31f" "$2/retirement-passing-test-names.txt" | sha256sum -c -
-            python3 -I -c "import json,sys; d=json.load(open(sys.argv[1])); c=d[\"counts\"]; expected=json.loads(sys.argv[2]); assert not d[\"parse_errors\"]; assert len(c)==19; actual={k:v[\"passed\"] for k,v in c.items()}; actual[\"lib:vmcrate\"]-=22; assert actual==expected; assert not any(v[\"failed\"] or v[\"results\"]!=1 for v in c.values()); assert sum(expected.values())==343; print(\"19 exact targets, 273 library, 343 total; 328 exact prior names plus 15 checked Stop rehearsal\")" "$2/target-counts.txt" "$3"
+            python3 -I -c "import json,sys; d=json.load(open(sys.argv[1])); c=d[\"counts\"]; expected=json.loads(sys.argv[2]); assert not d[\"parse_errors\"]; assert len(c)==19; actual={k:v[\"passed\"] for k,v in c.items()}; actual[\"lib:vmcrate\"]-=22; assert actual==expected; assert not any(v[\"failed\"] or v[\"results\"]!=1 for v in c.values()); assert sum(expected.values())==343; print(\"19 exact targets, 273 library, 343 total; 328 exact prior names plus 15 checked Stop rehearsal\")" "$2/pre-project-spec-target-counts.txt" "$3"
           ' _ "$logs/test.txt" "$logs" '{"bin:vmcrate":0,"lib:vmcrate":273,"test:cli":2,"test:guest_transport":5,"test:legacy_removed":5,"test:micro_integrity":0,"test:operation_locks":3,"test:project_admission_fence":0,"test:project_agent_unreachable":0,"test:project_beta":3,"test:project_cli_ux":8,"test:project_observation_ux":4,"test:project_recovery":0,"test:project_tart":0,"test:project_tart_unlisted":0,"test:project_tui_ux":15,"test:project_unrecorded_start":0,"test:tui_background":25,"test:utm_project_preview":0}'
           capture owned-retirement-inventory 2m bash -ec '
             test "$(wc -l < "$2/retirement-passing-test-names.txt")" -eq 328
@@ -297,7 +412,7 @@ jobs:
             grep -Fvx -f "$2/retirement-test-names.txt" "$2/retirement-passing-test-names.txt" > "$2/readiness-passing-test-names.txt"
             test "$(wc -l < "$2/readiness-passing-test-names.txt")" -eq 320
             printf "%s  %s\n" "36220216bd67375b990b342b29ae851ed7a5874ceed794cb5f903f9ffe5152be" "$2/readiness-passing-test-names.txt" | sha256sum -c -
-            python3 -I -c "import json,sys; d=json.load(open(sys.argv[1])); c=d[\"counts\"]; expected=json.loads(sys.argv[2]); assert not d[\"parse_errors\"]; assert len(c)==19; actual={k:v[\"passed\"] for k,v in c.items()}; actual[\"lib:vmcrate\"]-=37; assert actual==expected; assert not any(v[\"failed\"] or v[\"results\"]!=1 for v in c.values()); assert sum(expected.values())==328; print(\"19 exact targets, 258 library, 328 total; 320 exact prior names plus eight retirement\")" "$2/target-counts.txt" "$3"
+            python3 -I -c "import json,sys; d=json.load(open(sys.argv[1])); c=d[\"counts\"]; expected=json.loads(sys.argv[2]); assert not d[\"parse_errors\"]; assert len(c)==19; actual={k:v[\"passed\"] for k,v in c.items()}; actual[\"lib:vmcrate\"]-=37; assert actual==expected; assert not any(v[\"failed\"] or v[\"results\"]!=1 for v in c.values()); assert sum(expected.values())==328; print(\"19 exact targets, 258 library, 328 total; 320 exact prior names plus eight retirement\")" "$2/pre-project-spec-target-counts.txt" "$3"
           ' _ "$logs/test.txt" "$logs" '{"bin:vmcrate":0,"lib:vmcrate":258,"test:cli":2,"test:guest_transport":5,"test:legacy_removed":5,"test:micro_integrity":0,"test:operation_locks":3,"test:project_admission_fence":0,"test:project_agent_unreachable":0,"test:project_beta":3,"test:project_cli_ux":8,"test:project_observation_ux":4,"test:project_recovery":0,"test:project_tart":0,"test:project_tart_unlisted":0,"test:project_tui_ux":15,"test:project_unrecorded_start":0,"test:tui_background":25,"test:utm_project_preview":0}'
           capture owned-readiness-inventory 2m bash -ec '
             test "$(wc -l < "$2/readiness-passing-test-names.txt")" -eq 320
@@ -349,7 +464,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
-          name: application-quality-linux-arm64-owned-stop-purge-r2
+          name: application-quality-linux-arm64-project-spec-r1
           path: ${{ runner.temp }}/application-quality
           if-no-files-found: warn
           retention-days: 7

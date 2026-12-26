@@ -58,19 +58,14 @@ impl BackendKind {
     /// later in `select` — the same pattern as the reserved `windows` guest OS.
     #[must_use]
     pub fn parse(value: &str) -> Option<Self> {
-        match value {
-            "tart" => Some(Self::Tart),
-            "avf" | "apple" => Some(Self::Avf),
-            "qemu" => Some(Self::Qemu),
-            // Both spellings parse; the canonical one is `hyperv`. Parsing
-            // succeeds and the adapter admission fails closed later, on the
-            // wrong host.
-            "hyperv" | "hyper-v" => Some(Self::HyperV),
-            // M1.3: the vmicro adapter landed. The removed microVM names
-            // (`microvm`, `micro-vm`, …) stay in the removal mapping below —
-            // they do NOT parse as `micro`.
-            "micro" => Some(Self::Micro),
-            _ => None,
+        use project_spec::DriverName;
+        match project_spec::classify_driver(value) {
+            DriverName::Tart => Some(Self::Tart),
+            DriverName::Avf => Some(Self::Avf),
+            DriverName::Qemu => Some(Self::Qemu),
+            DriverName::HyperV => Some(Self::HyperV),
+            DriverName::Micro => Some(Self::Micro),
+            DriverName::Utm | DriverName::Removed | DriverName::Unknown => None,
         }
     }
 
@@ -94,12 +89,13 @@ impl BackendKind {
     /// unknown-backend error.
     #[must_use]
     pub fn removed_backend_error(value: &str) -> Option<String> {
-        match value {
-            "openvmm" | "microvm" | "micro-vm" | "microsandbox" => Some(format!(
+        if project_spec::classify_driver(value) == project_spec::DriverName::Removed {
+            Some(format!(
                 "backend '{value}' was removed; the microVM runtime moved to the vmicro \
                  project (see docs/plan/micro-runner-backlog.md)"
-            )),
-            _ => None,
+            ))
+        } else {
+            None
         }
     }
 }

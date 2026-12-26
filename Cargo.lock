@@ -937,6 +937,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ba73ea9cf16a25df0c8caa16c51acb937d5712a8429db78a3ee29d5dcacd3a65"
 
 [[package]]
+name = "veltile-project-spec"
+version = "0.1.6"
+dependencies = [
+ "sha2",
+ "yaml-rust2",
+]
+
+[[package]]
 name = "version_check"
 version = "0.9.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -957,8 +965,8 @@ dependencies = [
  "tracing",
  "tracing-appender",
  "tracing-subscriber",
+ "veltile-project-spec",
  "walkdir",
- "yaml-rust2",
 ]
 
 [[package]]
