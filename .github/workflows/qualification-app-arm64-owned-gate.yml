@@ -2,7 +2,7 @@ name: Application Linux ARM64 owned checked Stop rehearsal qualification
 
 on:
   push:
-    branches: [ci/qualification-app-arm64-owned-checked-stop-r1]
+    branches: [ci/qualification-app-arm64-owned-checked-stop-r2]
 
 permissions:
   contents: read
@@ -12,14 +12,14 @@ jobs:
     if: >-
       github.repository == 'veltile/vmcrate' &&
       github.event_name == 'push' &&
-      github.ref == 'refs/heads/ci/qualification-app-arm64-owned-checked-stop-r1' &&
+      github.ref == 'refs/heads/ci/qualification-app-arm64-owned-checked-stop-r2' &&
       github.event.created == true &&
       github.run_attempt == 1
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 40
     env:
-      BASE_SHA: 1373c752ee8f2e167a9a06f96597efebfafdec02
-      PRODUCT_TREE: cc65060ab9df06f901d2ee9366a2b0310da7bc9d
+      BASE_SHA: 6a598b424ba4f676b65778b979f12e94f173d091
+      PRODUCT_TREE: 3bf125de3aa8aadfbb117de59968e53c239ec060
       TOOLCHAIN: 1.100.1-aarch64-unknown-linux-gnu
       RUST_COMMIT: 20ddd01716a87c0fcf06ae4752d85a4abc15bcdf
       LC_ALL: C
@@ -34,7 +34,7 @@ jobs:
         shell: bash
         run: |
           test "$GITHUB_REPOSITORY:$GITHUB_EVENT_NAME:$GITHUB_REF:$GITHUB_RUN_ATTEMPT" = \
-            "veltile/vmcrate:push:refs/heads/ci/qualification-app-arm64-owned-checked-stop-r1:1"
+            "veltile/vmcrate:push:refs/heads/ci/qualification-app-arm64-owned-checked-stop-r2:1"
           test "$(uname -s):$(uname -m)" = Linux:aarch64
           test "$(id -u)" -ne 0
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
@@ -68,6 +68,7 @@ jobs:
           printf 'Readiness R1 was red; R2a exact native full test, strict lint, inventory, SBOM and pinned spelling all succeeded. Sorted exact prior passing-test-line SHA256 36220216bd67375b990b342b29ae851ed7a5874ceed794cb5f903f9ffe5152be; all prior names and inventory floors retained. Test-only module registration; no provider operations or state mutations activated. Growth remains fenced and Stop/retirement remain on HOLD.\n' >> "$logs/inventory-transition.txt"
           printf 'Retirement R1 run 51985456732 commit 4577820487791e41fec251accdbcc8640ab8d873 product 8ea1f405f1c407d5edc7ecca6fbd93f9fb59a597 passed all 328 tests, exact 19 targets, inventory, doc tests, SBOM and spelling; strict lint alone failed with eleven diagnostics. R2 fixes observed style errors without changing test names, evidence schemas or enabling provider calls. Exact R1 passing-test-line SHA256 f36c1c9469ba0a1c326482b8d476e1e7d0661306f02b3769854ecc304125f31f.\n' >> "$logs/inventory-transition.txt"
           printf 'Retirement R2 exact native run51986207408 commit1373c752ee8f2e167a9a06f96597efebfafdec02 product846f4d104db6c0d39e9e0ba8a71eaa21c63185f9 all gates green, 328 passed (258 library +70 other), sorted exact passing-test-line SHA256 f36c1c9469ba0a1c326482b8d476e1e7d0661306f02b3769854ecc304125f31f. Fifteen additive checked Stop rehearsal tests expected: 343 total/273 library/19 targets. Test-only; production Stop/Purge and growth remain on HOLD.\n' >> "$logs/inventory-transition.txt"
+          printf 'Checked Stop R1 run51987303125 commit6a598b424ba4f676b65778b979f12e94f173d091 product cc65060ab9df06f901d2ee9366a2b0310da7bc9d passed all343 tests, exact19 targets, all nested names, inventory, doc, SBOM and spelling. Strict lint alone failed in a test fixture; one-line R2 explicit LaunchEvents default, same test names and coverage. Actual R1 complete passing-test-line SHA256 ea191497526f0174f75cd38f5c88042d6756cc0d56cdadc78037387c45b52457.\n' >> "$logs/inventory-transition.txt"
           {
             uname -srm
             id -u
@@ -205,6 +206,7 @@ jobs:
             grep -E "^test .* \.\.\. ok$" "$1" | LC_ALL=C sort > "$2/all-passing-test-names.txt"
             test "$(wc -l < "$2/all-passing-test-names.txt")" -eq 343
             test "$(LC_ALL=C sort -u "$2/all-passing-test-names.txt" | wc -l)" -eq 343
+            printf "%s  %s\n" "ea191497526f0174f75cd38f5c88042d6756cc0d56cdadc78037387c45b52457" "$2/all-passing-test-names.txt" | sha256sum -c -
             grep -Fvx -f "$2/checked-stop-test-names.txt" "$2/all-passing-test-names.txt" > "$2/retirement-passing-test-names.txt"
             test "$(wc -l < "$2/retirement-passing-test-names.txt")" -eq 328
             printf "%s  %s\n" "f36c1c9469ba0a1c326482b8d476e1e7d0661306f02b3769854ecc304125f31f" "$2/retirement-passing-test-names.txt" | sha256sum -c -
@@ -269,7 +271,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
-          name: application-quality-linux-arm64-owned-checked-stop-r1
+          name: application-quality-linux-arm64-owned-checked-stop-r2
           path: ${{ runner.temp }}/application-quality
           if-no-files-found: warn
           retention-days: 7

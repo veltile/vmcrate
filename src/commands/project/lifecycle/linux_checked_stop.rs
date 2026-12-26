@@ -264,7 +264,7 @@ mod tests {
             operation: Some("create".into()),
             phase,
             utm_import: None,
-            launch_events: Default::default(),
+            launch_events: crate::metrics::LaunchEvents::default(),
         }
     }
 
