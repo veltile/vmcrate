@@ -427,6 +427,21 @@ esac
     }
 
     #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+    fn linux_growth_capability_override(
+        field: &str,
+        value: Option<serde_json::Value>,
+    ) -> serde_json::Value {
+        let mut capability = linux_growth_capabilities();
+        let object = capability.as_object_mut().unwrap();
+        if let Some(value) = value {
+            object.insert(field.to_owned(), value);
+        } else {
+            object.remove(field);
+        }
+        capability
+    }
+
+    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
     #[test]
     fn linux_cli_requires_pinned_engine_and_both_owned_growth_capabilities() {
         let (fixture, checksum) = linux_growth_fixture();
@@ -450,13 +465,7 @@ esac
                 Some(serde_json::json!(false)),
                 Some(serde_json::json!("true")),
             ] {
-                let mut capability = linux_growth_capabilities();
-                let object = capability.as_object_mut().unwrap();
-                if let Some(value) = value {
-                    object.insert(field.to_owned(), value);
-                } else {
-                    object.remove(field);
-                }
+                let capability = linux_growth_capability_override(field, value);
                 fs::write(fixture.0.join("capabilities.json"), capability.to_string()).unwrap();
                 assert_linux_growth_refused(&fixture, Some(&checksum), field, true);
             }

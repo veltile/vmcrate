@@ -2,7 +2,7 @@ name: Application Linux ARM64 owned-growth qualification
 
 on:
   push:
-    branches: [ci/qualification-app-arm64-owned-gate-r1]
+    branches: [ci/qualification-app-arm64-owned-gate-r2]
 
 permissions:
   contents: read
@@ -12,14 +12,14 @@ jobs:
     if: >-
       github.repository == 'veltile/vmcrate' &&
       github.event_name == 'push' &&
-      github.ref == 'refs/heads/ci/qualification-app-arm64-owned-gate-r1' &&
+      github.ref == 'refs/heads/ci/qualification-app-arm64-owned-gate-r2' &&
       github.event.created == true &&
       github.run_attempt == 1
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 40
     env:
-      BASE_SHA: 47dd9e26fe538f728116ce7075715b5fdef75f4a
-      PRODUCT_TREE: 555510103199d40ab125bc67fa15290e443a6666
+      BASE_SHA: 164ab4ef57cebb5e82595693656c009eb847b481
+      PRODUCT_TREE: 2dba4c9d60b085bd302fc7f960a31e6b6bc0dec7
       TOOLCHAIN: 1.100.1-aarch64-unknown-linux-gnu
       RUST_COMMIT: 20ddd01716a87c0fcf06ae4752d85a4abc15bcdf
       LC_ALL: C
@@ -34,14 +34,14 @@ jobs:
         shell: bash
         run: |
           test "$GITHUB_REPOSITORY:$GITHUB_EVENT_NAME:$GITHUB_REF:$GITHUB_RUN_ATTEMPT" = \
-            "veltile/vmcrate:push:refs/heads/ci/qualification-app-arm64-owned-gate-r1:1"
+            "veltile/vmcrate:push:refs/heads/ci/qualification-app-arm64-owned-gate-r2:1"
           test "$(uname -s):$(uname -m)" = Linux:aarch64
           test "$(id -u)" -ne 0
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           test "$(git show -s --format=%P HEAD)" = "$BASE_SHA"
           test -z "$(git status --porcelain --untracked-files=all)"
           file=.github/workflows/qualification-app-arm64-owned-gate.yml
-          test "$(git diff --name-status HEAD^ HEAD -- "$file")" = "$(printf 'A\t%s' "$file")"
+          test "$(git diff --name-status HEAD^ HEAD -- "$file")" = "$(printf 'M\t%s' "$file")"
           idx=$(mktemp -d "$RUNNER_TEMP/app-product-index.XXXXXXXX")
           trap 'rm -f "$idx/index"; rmdir "$idx"' EXIT
           GIT_INDEX_FILE="$idx/index" git read-tree HEAD
@@ -162,7 +162,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
-          name: application-quality-linux-arm64-owned-growth-r1
+          name: application-quality-linux-arm64-owned-growth-r2
           path: ${{ runner.temp }}/application-quality
           if-no-files-found: warn
           retention-days: 7
