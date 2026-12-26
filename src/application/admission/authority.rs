@@ -20,6 +20,10 @@ use anyhow::bail;
 #[cfg(any(unix, test))]
 use serde::Deserialize;
 
+#[cfg(target_os = "linux")]
+mod host_client;
+#[cfg(unix)]
+mod host_profile;
 #[cfg(unix)]
 mod unix;
 
@@ -82,6 +86,48 @@ impl Policy {
     }
 }
 
+/// P1 host service never issues an effect permit. A configured or unknown
+/// global namespace cannot silently fall back to the per-UID preview.
+#[allow(clippy::redundant_pub_crate)]
+#[cfg_attr(not(unix), allow(clippy::unnecessary_wraps))]
+pub(crate) fn fence_host_mode() -> Result<()> {
+    #[cfg(unix)]
+    {
+        use host_profile::Presence;
+        let presence = host_profile::discover().kind_with(Failure::Denied, || {
+            "host authority custody unavailable".into()
+        })?;
+        if presence == Presence::Configured {
+            #[cfg(target_os = "linux")]
+            let _ = host_client::query(host_client::Operation::BeginApply);
+            return exit::fail(
+                Failure::Denied,
+                "host authority configured; checked effect permit unavailable",
+            );
+        }
+        host_profile::require_unconfigured().kind_with(Failure::Denied, || {
+            "host authority changed or custody unavailable".into()
+        })?;
+    }
+    Ok(())
+}
+
+/// Private P1 diagnostics; no default advertised support.
+pub(crate) fn host_status() -> Result<i32> {
+    #[cfg(target_os = "linux")]
+    {
+        let result = host_client::query(host_client::Operation::Inspect)
+            .kind_with(Failure::Denied, || "host inspection unavailable".into())?;
+        crate::application::out::line(serde_json::to_string(&result)?)?;
+        Ok(0)
+    }
+    #[cfg(not(target_os = "linux"))]
+    exit::fail(
+        Failure::Unsupported,
+        "host inspection unavailable on this platform",
+    )
+}
+
 #[derive(Clone, Debug)]
 #[allow(clippy::redundant_pub_crate)]
 pub(crate) struct PlannedStart {
@@ -123,6 +169,7 @@ impl AccountAuthority {
     /// installed but invalid/pending policy or store is a typed refusal.
     #[cfg(unix)]
     pub(crate) fn discover() -> Result<Option<Self>> {
+        fence_host_mode()?;
         unix::discover().map_err(|error| {
             if exit::exit_code(&error) == Failure::Invalid.code() {
                 exit::error(
@@ -213,6 +260,7 @@ pub(crate) fn initialize(confirm: bool) -> Result<i32> {
         )?;
         return Ok(0);
     }
+    fence_host_mode()?;
     unix::initialize().kind_with(Failure::Denied, || "account installation refused".into())?;
     crate::application::out::line(
         "account quota ledger installed; administrator must enable this exact installation before Apply",

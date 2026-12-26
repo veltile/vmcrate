@@ -89,7 +89,8 @@ const fn json_requested(action: &ProjectAction) -> bool {
         // is a `veltile.dev/error/v1` document unless the sample was asked
         // for as text.
         ProjectAction::Stats { output, .. } => !matches!(output, Some(ProjectOutput::Human)),
-        ProjectAction::AdmissionInit { .. }
+        ProjectAction::AdmissionStatus
+        | ProjectAction::AdmissionInit { .. }
         | ProjectAction::Prepare { .. }
         | ProjectAction::Apply { .. }
         | ProjectAction::Tui { .. }
@@ -165,6 +166,7 @@ pub fn dispatch(ctx: &Ctx, action: ProjectAction) -> Result<i32> {
     let exec = matches!(action, ProjectAction::Exec { .. });
     let result = match action {
         ProjectAction::Validate { file, output } => validate(ctx, &file, output),
+        ProjectAction::AdmissionStatus => crate::application::admission::authority::host_status(),
         ProjectAction::AdmissionInit { confirm } => {
             crate::application::admission::authority::initialize(confirm)
         }
@@ -177,5 +179,8 @@ pub fn dispatch(ctx: &Ctx, action: ProjectAction) -> Result<i32> {
 }
 
 pub(super) mod lifecycle;
+#[cfg(target_os = "linux")]
+#[allow(unused_imports, reason = "Private route coordinator not wired")]
+pub(crate) use lifecycle::HeldRouteProjectTicket;
 
 mod format;

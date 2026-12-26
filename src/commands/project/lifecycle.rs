@@ -5,6 +5,15 @@
 //! object — a partial application is shown, never masked.
 
 mod observation;
+#[cfg(target_os = "linux")]
+mod route_ticket;
+#[cfg(target_os = "linux")]
+#[allow(
+    unused_imports,
+    clippy::redundant_pub_crate,
+    reason = "Keep the dormant ticket crate-private through the project facade"
+)]
+pub(crate) use route_ticket::HeldRouteProjectTicket;
 mod tart;
 mod utm;
 
@@ -654,7 +663,12 @@ struct ManifestSnapshot {
 /// lossy conversion — an invalid-UTF-8 file is a refused project), and hash
 /// those same bytes. Read-only: this touches one file and nothing else.
 fn manifest_snapshot(scope: &ProjectScope) -> Result<ManifestSnapshot> {
-    let bytes = fs::read(&scope.manifest)?;
+    manifest_snapshot_bytes(fs::read(&scope.manifest)?)
+}
+
+/// Parse and hash one exact byte sequence. Route custody supplies bounded
+/// held nofollow regular-file bytes, without invoking ordinary path reads.
+fn manifest_snapshot_bytes(bytes: Vec<u8>) -> Result<ManifestSnapshot> {
     let fingerprint = format!("sha256:{:x}", Sha256::digest(&bytes));
     let text = String::from_utf8(bytes)
         .map_err(|error| invalid(format!("invalid project YAML: {error}")))?;
@@ -1153,6 +1167,7 @@ fn prepare_utm_with(
     confirm: bool,
     preflight: impl FnOnce() -> Result<crate::backends::utm::prepare::ImportAdmission>,
 ) -> Result<i32> {
+    crate::application::admission::authority::fence_host_mode()?;
     use crate::backends::utm;
     let snapshot = manifest_snapshot(scope)?;
     let document = &snapshot.document;
@@ -1222,6 +1237,7 @@ fn prepare_utm_with(
         "UTM platform or registered Documents custody is unavailable; no VM was imported or reserved".into()
     })?;
     let _guard = scope.lock()?;
+    crate::application::admission::authority::fence_host_mode()?;
     let mut current = read_reservation()?;
     deny_existing(&current)?;
     if manifest_snapshot(scope)?.fingerprint != snapshot.fingerprint {
@@ -1324,6 +1340,7 @@ fn prepare_utm_with(
 }
 
 fn apply(scope: &ProjectScope) -> Result<i32> {
+    crate::application::admission::authority::fence_host_mode()?;
     let snapshot = manifest_snapshot(scope)?;
     let root = scope.manifest.parent().context("manifest has no parent")?;
     let desired = desired_of(&snapshot.document, root)?;
@@ -1473,6 +1490,7 @@ pub(in crate::commands) fn project_apply_preview(
     parent: &Ctx,
     file: &Path,
 ) -> Result<ProjectApplyPreview> {
+    crate::application::admission::authority::fence_host_mode()?;
     let scope = ProjectScope::open(parent, file)?;
     let snapshot = manifest_snapshot(&scope)?;
     let root = scope.manifest.parent().context("manifest has no parent")?;
@@ -1532,6 +1550,12 @@ pub(in crate::commands) fn project_apply_confirm(
                 "stale apply confirmation: project scope changed".to_owned(),
             ));
         }
+        // Reject an already-stale approval read-only before asking any
+        // authority or creating a project lock. Repeat under the existing
+        // lock, so this first observation cannot grant a dispatch.
+        let observed_snapshot = manifest_snapshot(&scope)?;
+        let (_, observed_fingerprint) = apply_registry(&scope)?;
+        approval.accepts(&scope, &observed_snapshot, observed_fingerprint)?;
         let authority = AccountAuthority::discover()?;
         let _guard = scope.lock()?;
         let snapshot = manifest_snapshot(&scope)?;
@@ -2096,6 +2120,15 @@ fn apply_actions_report(
     mut authority: ApplyAuthority<'_>,
     mut report: impl FnMut(ApplyProgress<'_>) -> Result<()>,
 ) -> Result<i32> {
+    // An inconsistent plan is a pure input refusal, never an authority
+    // transaction or partial reservation. Validate the entire action set
+    // before entering either quota or provider dispatch.
+    if let Some((name, _)) = actions.iter().find(|(name, _)| !desired.contains_key(name)) {
+        return Err(invalid(format!(
+            "{name}: plan snapshot is inconsistent: the start order names a machine this snapshot does not define"
+        )));
+    }
+    crate::application::admission::authority::fence_host_mode()?;
     let starts = authority.reserve_batch(&scope.owner, desired, &actions)?;
     let total = actions.len();
     let mut completed = 0usize;
@@ -2110,16 +2143,18 @@ fn apply_actions_report(
                 "{name}: plan snapshot is inconsistent: the start order names a machine this snapshot does not define"
             ))
         })?;
-        let result = authority.apply_admitted(
-            scope,
-            current,
-            ApplyAction {
-                name: &name,
-                action,
-                spec,
-            },
-            starts.get(&name),
-        );
+        let result = crate::application::admission::authority::fence_host_mode().and_then(|()| {
+            authority.apply_admitted(
+                scope,
+                current,
+                ApplyAction {
+                    name: &name,
+                    action,
+                    spec,
+                },
+                starts.get(&name),
+            )
+        });
         match result {
             Ok(label) => {
                 report(ApplyProgress::Machine {
@@ -4440,6 +4475,7 @@ pub(super) fn run(parent: &Ctx, action: ProjectAction) -> Result<i32> {
         }
         ProjectAction::Plan { .. }
         | ProjectAction::Validate { .. }
+        | ProjectAction::AdmissionStatus
         | ProjectAction::AdmissionInit { .. } => {
             unreachable!("handled before opening the lifecycle scope")
         }
@@ -4465,6 +4501,7 @@ pub(super) fn run(parent: &Ctx, action: ProjectAction) -> Result<i32> {
         ProjectAction::Logs { machine, .. } => logs(&scope, &machine),
         ProjectAction::Tui { .. }
         | ProjectAction::Validate { .. }
+        | ProjectAction::AdmissionStatus
         | ProjectAction::AdmissionInit { .. } => {
             unreachable!("routed before opening the project")
         }

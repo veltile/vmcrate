@@ -1,0 +1,18 @@
+apiVersion: veltile.dev/v1alpha1
+kind: Project
+machines:
+  - name: api
+    mode: micro
+    driver: micro
+    target: { os: linux, arch: arm64 }
+    policy:
+      network: { mode: deny }
+  - name: db
+    mode: micro
+    driver: micro
+    target: { os: linux, arch: arm64 }
+    policy:
+      network: { mode: deny }
+    services: [{ name: http, port: 8080, protocol: tcp }]
+routes:
+  - { from: api, to: db, service: http }
