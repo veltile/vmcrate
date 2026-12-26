@@ -309,7 +309,7 @@ fn assert_linux_destroy_confirm_held(
             .result
             .is_err_and(|error| error.to_string().contains("retirement is on HOLD"))
     );
-    assert!(result.rows.is_empty());
+    assert_eq!(result.rows, [] as [std::string::String; 0]);
     assert!(!fixture.purges.exists());
     assert_eq!(
         fs::read(fixture.scope.ctx.state.dir.join("project.json"))?,

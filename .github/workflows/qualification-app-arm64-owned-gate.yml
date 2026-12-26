@@ -2,7 +2,7 @@ name: Application Linux ARM64 owned metadata qualification
 
 on:
   push:
-    branches: [ci/qualification-app-arm64-owned-metadata-r2]
+    branches: [ci/qualification-app-arm64-owned-metadata-r3]
 
 permissions:
   contents: read
@@ -12,14 +12,14 @@ jobs:
     if: >-
       github.repository == 'veltile/vmcrate' &&
       github.event_name == 'push' &&
-      github.ref == 'refs/heads/ci/qualification-app-arm64-owned-metadata-r2' &&
+      github.ref == 'refs/heads/ci/qualification-app-arm64-owned-metadata-r3' &&
       github.event.created == true &&
       github.run_attempt == 1
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 40
     env:
-      BASE_SHA: dd2fc49aba8cd63f007f6d4e0d0fed26a8cfa27d
-      PRODUCT_TREE: 08bbcf7a6ecfbbb7c82cce9c6b0f212226a0f111
+      BASE_SHA: ba2e99ddb754716892ddb42d27c9eaba83250523
+      PRODUCT_TREE: e16b6e21e40619007a5ad2f4b30a44c09fbd294f
       TOOLCHAIN: 1.100.1-aarch64-unknown-linux-gnu
       RUST_COMMIT: 20ddd01716a87c0fcf06ae4752d85a4abc15bcdf
       LC_ALL: C
@@ -34,7 +34,7 @@ jobs:
         shell: bash
         run: |
           test "$GITHUB_REPOSITORY:$GITHUB_EVENT_NAME:$GITHUB_REF:$GITHUB_RUN_ATTEMPT" = \
-            "veltile/vmcrate:push:refs/heads/ci/qualification-app-arm64-owned-metadata-r2:1"
+            "veltile/vmcrate:push:refs/heads/ci/qualification-app-arm64-owned-metadata-r3:1"
           test "$(uname -s):$(uname -m)" = Linux:aarch64
           test "$(id -u)" -ne 0
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
@@ -180,7 +180,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
-          name: application-quality-linux-arm64-owned-metadata-r2
+          name: application-quality-linux-arm64-owned-metadata-r3
           path: ${{ runner.temp }}/application-quality
           if-no-files-found: warn
           retention-days: 7
