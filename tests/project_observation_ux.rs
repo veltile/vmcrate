@@ -63,6 +63,24 @@ printf '{"schema_version":2,"name":"%s","pid":123,"image":"fixture","state":"%s"
         owner: String,
     }
 
+    fn write_machine_marker(scope: &Path, name: &str) {
+        let app_root = scope.join(if cfg!(target_os = "linux") {
+            "micro-meta"
+        } else {
+            "micro"
+        });
+        let slot = app_root.join(name);
+        fs::create_dir_all(&slot).unwrap();
+        let marker = slot.join("instance.conf");
+        fs::write(&marker, format!("ATTEMPT_ID={ATTEMPT}\n")).unwrap();
+        if cfg!(target_os = "linux") {
+            for dir in [&app_root, &slot] {
+                fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).unwrap();
+            }
+            fs::set_permissions(marker, fs::Permissions::from_mode(0o600)).unwrap();
+        }
+    }
+
     impl Fixture {
         fn new(rows: &[(&str, &str)]) -> Self {
             static NEXT: AtomicUsize = AtomicUsize::new(0);
@@ -97,21 +115,7 @@ printf '{"schema_version":2,"name":"%s","pid":123,"image":"fixture","state":"%s"
             fs::create_dir(scratch.join("temp")).unwrap();
             let mut machines = BTreeMap::new();
             for (name, phase) in rows {
-                let app_root = scope.join(if cfg!(target_os = "linux") {
-                    "micro-meta"
-                } else {
-                    "micro"
-                });
-                let slot = app_root.join(name);
-                fs::create_dir_all(&slot).unwrap();
-                let marker = slot.join("instance.conf");
-                fs::write(&marker, format!("ATTEMPT_ID={ATTEMPT}\n")).unwrap();
-                if cfg!(target_os = "linux") {
-                    for dir in [&app_root, &slot] {
-                        fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).unwrap();
-                    }
-                    fs::set_permissions(marker, fs::Permissions::from_mode(0o600)).unwrap();
-                }
+                write_machine_marker(&scope, name);
                 machines.insert(name, json!({
                     "phase": phase,
                     "generation": GENERATION,
