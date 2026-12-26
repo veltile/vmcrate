@@ -525,16 +525,16 @@ fn dispatch_a2_changed_named_asset_after_reserve_never_delivers() -> Decision<()
 #[test]
 fn dispatch_a2_native_capacity_api_has_exact_typed_methods_without_host_access() {
     let _: fn(File) -> PeerHold = PeerHold::Native;
-    let _: fn(&NativeCapacity<'_, '_>, &File, &File) -> Decision<()> =
-        <NativeCapacity<'_, '_> as CapacityGate>::require_store;
-    let _: fn(&NativeCapacity<'_, '_>, Budget, ResourceCapacity) -> Decision<HostSample> =
-        <NativeCapacity<'_, '_> as CapacityGate>::sample;
+    let _: fn(&NativeCapacity<'static, 'static>, &File, &File) -> Decision<()> =
+        <NativeCapacity<'static, 'static> as CapacityGate>::require_store;
+    let _: fn(&NativeCapacity<'static, 'static>, Budget, ResourceCapacity) -> Decision<HostSample> =
+        <NativeCapacity<'static, 'static> as CapacityGate>::sample;
     let _: fn(
-        &NativeCapacity<'_, '_>,
+        &NativeCapacity<'static, 'static>,
         &HostSample,
         Budget,
         ResourceCapacity,
-    ) -> Decision<HostSample> = <NativeCapacity<'_, '_> as CapacityGate>::revalidate;
+    ) -> Decision<HostSample> = <NativeCapacity<'static, 'static> as CapacityGate>::revalidate;
 }
 
 #[test]

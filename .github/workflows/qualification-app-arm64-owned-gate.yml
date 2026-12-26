@@ -2,7 +2,7 @@ name: Application Linux ARM64 A2 broker and shared project spec qualification
 
 on:
   push:
-    branches: [ci/qualification-app-arm64-host-session-a2-r1]
+    branches: [ci/qualification-app-arm64-host-session-a2-r2]
 
 permissions:
   contents: read
@@ -12,14 +12,15 @@ jobs:
     if: >-
       github.repository == 'veltile/vmcrate' &&
       github.event_name == 'push' &&
-      github.ref == 'refs/heads/ci/qualification-app-arm64-host-session-a2-r1' &&
+      github.ref == 'refs/heads/ci/qualification-app-arm64-host-session-a2-r2' &&
       github.event.created == true &&
       github.run_attempt == 1
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 40
     env:
-      BASE_SHA: 3174798b47b4d61dd004f314ef0c6c665af5b8e6
-      PRODUCT_TREE: ed9907d326bdc9c607cc2ceafd5bb3338be21c9d
+      BASE_SHA: f8b04ea9b4e1cb5096191835ebabff4e9b091b21
+      A2_BROKER_BASE: 3174798b47b4d61dd004f314ef0c6c665af5b8e6
+      PRODUCT_TREE: 20e279e9587f2eccef85e1e979e77d3fa9c797af
       TOOLCHAIN: 1.100.1-aarch64-unknown-linux-gnu
       RUST_COMMIT: 20ddd01716a87c0fcf06ae4752d85a4abc15bcdf
       LC_ALL: C
@@ -28,13 +29,13 @@ jobs:
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
           ref: ${{ github.sha }}
-          fetch-depth: 2
+          fetch-depth: 3
           persist-credentials: false
       - name: Verify entry, product tree and nonprovider environment
         shell: bash
         run: |
           test "$GITHUB_REPOSITORY:$GITHUB_EVENT_NAME:$GITHUB_REF:$GITHUB_RUN_ATTEMPT" = \
-            "veltile/vmcrate:push:refs/heads/ci/qualification-app-arm64-host-session-a2-r1:1"
+            "veltile/vmcrate:push:refs/heads/ci/qualification-app-arm64-host-session-a2-r2:1"
           test "$(uname -s):$(uname -m)" = Linux:aarch64
           test "$(id -u)" -ne 0
           test ! -e /run/veltile/host-effect-v2.sock
@@ -43,6 +44,8 @@ jobs:
           test ! -L /etc/veltile-compute
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           test "$(git show -s --format=%P HEAD)" = "$BASE_SHA"
+          test "$(git show -s --format=%P "$BASE_SHA")" = "$A2_BROKER_BASE"
+          git diff --exit-code "$BASE_SHA" HEAD -- Cargo.lock tools/host-authority-proof/Cargo.lock
           test -z "$(git status --porcelain --untracked-files=all)"
           file=.github/workflows/qualification-app-arm64-owned-gate.yml
           test "$(git diff --name-status HEAD^ HEAD -- "$file")" = "$(printf 'M\t%s' "$file")"
@@ -70,6 +73,7 @@ jobs:
           cp tests/inventory.txt "$logs/inventory-spec.txt"
           printf '%s\n' 'Exact native R3 run51992738221 commit8e00ddd0a45d7ffe04329a3c1b49c4375be46a42 producte1c49984295a98a68f665d65f2ca767510d02f7b passed all28 gates, app357/19 exact, broker35 exact library and empty binary. Prior artifact SHA256 92faa953603fe1345133fdfa70619eb67b9a4d668033cdab43930159bc9c13c4; new test-only broker worker7 plus resource11 expected, total53.' > "$logs/broker-supplement-transition.txt"
           printf '%s\n' 'Actual supplement native run51994076828 commit3174798b47b4d61dd004f314ef0c6c665af5b8e6 product98b4b306677011342e529e90dd50ce50b0d6778d: all28 gates, app357/19 and broker53+empty bin, artifact ZIP SHA7bb027e3e8318972e643ec1dee8d59aefa4df15e351c8d10758d917ec42d6667. A1 moves ten parser tests and adds eight; A2 adds twelve test-only broker fixtures. No privileged authority or provider activated.' > "$logs/a2-transition.txt"
+          printf '%s\n' 'Actual A2 R1 run51996421023 commitf8b04ea9b4e1cb5096191835ebabff4e9b091b21 producted9907d326bdc9c607cc2ceafd5bb3338be21c9d: app365/20 and all prior, graph, docs, strict, SBOM, spelling passed; broker blocked by three compile-only function pointer lifetime mismatches. ZIP SHA89fae66681272805689d22bc75e255a5f145b4373f02c5b3f6ce22fce4b87496. R2 retains all 65 expected broker tests and limits parser to dev dependency; no runtime activation.' > "$logs/a2-r1-actual-transition.txt"
           printf '%s\n' 'Shared transport strict diagnostics measured in engine R2 only; exact Linux CMSG byte copy, direct size assignment, checked pair chunks and explicit even extent. App and broker expected names unchanged.' > "$logs/shared-lint-transition.txt"
           printf '%s\n' 'The broker wire and ancillary frame parity checks use the same equivalent is_multiple_of operation; no wire/test changes.' > "$logs/broker-parity-transition.txt"
           printf '%s\n' 'Actual R2 run51991638191 app357/357 native exact pass, all nested prior-name and target gates, docs and SBOM green. Broker compile failed because retained legacy Safety fixture still named removed fields; measured strict frame nesting, typed target argument count, redundant import, v3 conflict nesting and app documentation; spelling flags canonical native ABI identifiers only. R3 narrowly corrects those; standalone broker35 exact tests were qualified subsequently by R3.' > "$logs/actual-r2-transition.txt"
@@ -269,12 +273,15 @@ jobs:
           assert all(actual[k] == root[k] for k in set(actual)-set(prior))
           metadata = json.loads(subprocess.check_output(["cargo", "metadata", "--offline", "--locked", "--format-version", "1", "--filter-platform", "aarch64-unknown-linux-gnu", "--manifest-path", str(manifest)], text=True))
           assert len(metadata["packages"]) == len(metadata["resolve"]["nodes"]) == 34
+          broker = next(pkg for pkg in metadata["packages"] if pkg["name"] == "veltile-host-authority-proof")
+          parser = next(dep for dep in broker["dependencies"] if dep["name"] == "veltile-project-spec")
+          assert parser["kind"] == "dev"
           assert set(actual) - {(pkg["name"],pkg["version"]) for pkg in metadata["packages"]} == {("core_detect", "1.0.0")}
           assert {p["name"] for p in metadata["packages"] if p["source"] is None} == {"veltile-host-authority-proof", "veltile-project-spec"}
           assert lockfile.read_bytes() == raw
           print("35 exact lock records, 34 ARM64 resolved nodes (core_detect is target-inapplicable); all 23 old package records preserved except new local path edge; all 12 new records are already pinned app lock records")
           PY
-          capture a2-broker-locked-graph 2m python3 -I "$RUNNER_TEMP/a2-broker-locked-graph.py" "$BASE_SHA"
+          capture a2-broker-locked-graph 2m python3 -I "$RUNNER_TEMP/a2-broker-locked-graph.py" "$A2_BROKER_BASE"
           printf '%s\n' 'test application::host_session::identical_p2_wire_golden_and_strict_hold_only ... ok' 'test application::host_session::native::exact_reply_eof_accepts_half_close_without_closing_the_held_stream ... ok' 'test application::host_session::native::exact_reply_eof_rejects_trailing_byte_and_unsolicited_rights ... ok' 'test application::host_session::native::exact_reply_eof_requires_bounded_terminal_frame ... ok' 'test application::host_session::native::unsolicited_rights_are_not_adopted_by_reply_reader ... ok' 'test application::host_session::tests::strict_hex_and_canonical_requests ... ok' > "$logs/transport-test-names.txt"
           capture transport-regressions 2m bash -ec '
             while IFS= read -r expected; do
@@ -518,7 +525,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
-          name: application-quality-linux-arm64-host-session-a2-r1
+          name: application-quality-linux-arm64-host-session-a2-r2
           path: ${{ runner.temp }}/application-quality
           if-no-files-found: warn
           retention-days: 7
