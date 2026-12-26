@@ -17,3 +17,7 @@ pub(crate) mod out;
 pub(crate) mod profile;
 #[allow(clippy::redundant_pub_crate)]
 pub(crate) mod project;
+
+// Linux-only, non-authorizing transport; no application command calls it.
+#[cfg(target_os = "linux")]
+mod host_session;
