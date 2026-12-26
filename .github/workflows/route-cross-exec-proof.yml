@@ -36,7 +36,7 @@ jobs:
           git update-index --force-remove .github/workflows/route-cross-exec-proof.yml
           reviewed=$(git write-tree)
           printf 'Reviewed product tree: %s\n' "$reviewed" | tee -a proof/source.log
-          test "$reviewed" = e0493bb767ddada4de4dcddc52c0eb7cbf796d39
+          test "$reviewed" = 1b5857e2bac60f8a2977b8deac33c8effed132c8
           unset GIT_INDEX_FILE
           cargo --version | tee proof/toolchain.log
           rustup show active-toolchain | tee -a proof/toolchain.log
@@ -131,7 +131,7 @@ jobs:
           git update-index --force-remove .github/workflows/route-cross-exec-proof.yml
           reviewed=$(git write-tree)
           printf 'Reviewed product tree: %s\n' "$reviewed" | tee -a proof/source.log
-          test "$reviewed" = e0493bb767ddada4de4dcddc52c0eb7cbf796d39
+          test "$reviewed" = 1b5857e2bac60f8a2977b8deac33c8effed132c8
           unset GIT_INDEX_FILE
           cargo --version | tee proof/toolchain.log
           rustup show active-toolchain | tee -a proof/toolchain.log
@@ -211,7 +211,7 @@ jobs:
             printf 'Reviewed product tree: %s\n' "$actual" | tee -a proof/source.log
             test "$actual" = "$expected"
           }
-          check_tree . e0493bb767ddada4de4dcddc52c0eb7cbf796d39
+          check_tree . 1b5857e2bac60f8a2977b8deac33c8effed132c8
           check_tree engine-fixture be08681603dd8c1123160cd67a3d7b5d626b54a9
           cmp src/application/routes/fixtures/host-frame-v1.json engine-fixture/crates/vmicro/src/firecracker_routes/fixtures/host-frame-v1.json
           sha256sum src/application/routes/fixtures/host-frame-v1.json | tee proof/corpus.log

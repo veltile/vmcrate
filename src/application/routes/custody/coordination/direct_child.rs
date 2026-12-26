@@ -207,7 +207,7 @@ impl PreparedDirectChild<'_> {
     // A production command requires independent P2 enrollment; only the
     // exact fixture constructs command arguments for now.
     #[cfg(test)]
-    fn fixture_command(&mut self) -> &mut Command {
+    const fn fixture_command(&mut self) -> &mut Command {
         &mut self.command
     }
 
