@@ -4,8 +4,9 @@
 /// constants, never as relaxed parsing.
 pub const API_VERSION: &str = "veltile.dev/v1alpha1";
 
-/// The policy layer that produced a violation (review §15 layering):
-/// immutable host denials → profile ceilings → narrowing project rules →
+/// The policy layer that produced a violation.
+///
+/// Layering (review §15): immutable host denials → profile ceilings → narrowing project rules →
 /// narrowing per-VM/launch overrides. A lower layer may only narrow.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[allow(dead_code)]
@@ -25,6 +26,7 @@ pub enum PolicyLayer {
 
 impl PolicyLayer {
     /// The stable machine-readable spelling used in JSON diagnostics.
+    #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Host => "host",

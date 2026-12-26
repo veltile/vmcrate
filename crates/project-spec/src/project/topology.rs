@@ -59,11 +59,14 @@ pub(super) fn has_dependency_cycle(machines: &[MachineRaw]) -> bool {
         .any(|(index, _)| marks[index] == Mark::Unvisited && visit(index, machines, &mut marks))
 }
 
-/// Start order honouring `dependsOn`: every machine follows all of its
-/// dependencies. Independent machines keep name order (the registry order),
+/// Start order honouring `dependsOn`.
+///
+/// Every machine follows all of its dependencies. Independent machines keep
+/// name order (the registry order),
 /// so the result is deterministic for every document. The document is
 /// already cycle-checked by the project validator; a cycle here is a bug, so this
 /// returns `None` rather than looping.
+#[must_use]
 pub fn start_order(machines: &[MachineSpec]) -> Option<Vec<usize>> {
     let mut by_name: Vec<usize> = (0..machines.len()).collect();
     by_name.sort_by(|left, right| machines[*left].name.cmp(&machines[*right].name));

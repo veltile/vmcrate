@@ -1,6 +1,5 @@
 //! Narrow, pure Create-only admission from exact held manifest bytes.
 //! Produces only declarative target facts, never provider authority.
-use crate::project::load_broker_str;
 use crate::{MachineSpec, ProjectDocument};
 use sha2::{Digest as _, Sha256};
 use std::fmt;
@@ -15,8 +14,9 @@ const DISK_GIB: u32 = 2;
 const DOMAIN: &[u8] =
     b"veltile-project-worker-spec/v1\0create\0linux\0arm64\0micro\0agent\0deny-all\0";
 
-/// Input witnesses supplied by the broker's independently held descriptors
-/// and admitted request. Relative paths are home-relative; manifest image
+/// Witnesses of the broker's independently held descriptors and request.
+///
+/// Relative paths are home-relative; manifest image
 /// names are interpreted only relative to that held manifest's parent.
 #[derive(Clone, Copy, Debug)]
 pub struct BrokerExpected<'a> {
@@ -325,8 +325,9 @@ impl fmt::LowerHex for HexDigest {
     }
 }
 
-/// Independently parse and validate exact held manifest bytes against the
-/// broker's admitted request. Every machine declaration must be inside
+/// Validate exact held manifest bytes against the broker's request.
+///
+/// Every machine declaration must be inside
 /// today's narrow supported subset. The returned target binds only the
 /// exact selected machine; it does not authorize any sibling or runtime.
 /// Broker still has to independently verify descriptors, executable pins,
@@ -373,7 +374,7 @@ fn load_document(
 ) -> Result<ProjectDocument, BrokerManifestError> {
     let text = std::str::from_utf8(bytes).map_err(|_| BrokerManifestError::Malformed)?;
     bounded_yaml(text)?;
-    let document = load_broker_str(text, MAX_MACHINES)?;
+    let document = ProjectDocument::load_broker_str(text, MAX_MACHINES)?;
     validate_machine_set(&document, expected.manifest_rel)?;
     Ok(document)
 }

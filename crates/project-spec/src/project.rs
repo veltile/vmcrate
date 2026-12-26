@@ -74,8 +74,9 @@ fn valid_machine_name(name: &str) -> bool {
     name.len() <= 128 && valid_name_token(name)
 }
 
-/// Parse, normalize, and validate the exact text of one project document
-/// without filesystem access. A command reads the manifest once and
+/// Parse and validate the exact project text without filesystem access.
+///
+/// A command reads the manifest once and
 /// derives every machine, the start order and the fingerprint from that
 /// one snapshot through this seam.
 ///
@@ -85,19 +86,21 @@ pub fn load_str(text: &str) -> Result<ProjectDocument, LoadError> {
     validate::validate(decode_str(text)?)
 }
 
-// Bound the machine inventory before recursive dependency validation at
-// the broker authority boundary; the public application parser retains
-// its original accepted schema and diagnostics.
-pub(super) fn load_broker_str(
-    text: &str,
-    max_machines: usize,
-) -> Result<ProjectDocument, crate::BrokerManifestError> {
-    use crate::BrokerManifestError;
-    let raw = decode_str(text).map_err(|_| BrokerManifestError::Malformed)?;
-    if raw.machines.len() > max_machines {
-        return Err(BrokerManifestError::Bounds);
+impl ProjectDocument {
+    // Bound machine inventory before recursive dependency validation for
+    // the broker. The public application parser retains its original
+    // accepted schema and diagnostics.
+    pub(crate) fn load_broker_str(
+        text: &str,
+        max_machines: usize,
+    ) -> Result<Self, crate::BrokerManifestError> {
+        use crate::BrokerManifestError;
+        let raw = decode_str(text).map_err(|_| BrokerManifestError::Malformed)?;
+        if raw.machines.len() > max_machines {
+            return Err(BrokerManifestError::Bounds);
+        }
+        validate::validate(raw).map_err(|_| BrokerManifestError::Malformed)
     }
-    validate::validate(raw).map_err(|_| BrokerManifestError::Malformed)
 }
 
 fn decode_str(text: &str) -> Result<schema::ProjectDocumentRaw, LoadError> {

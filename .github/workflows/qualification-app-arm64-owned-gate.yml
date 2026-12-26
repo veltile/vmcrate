@@ -2,7 +2,7 @@ name: Application Linux ARM64 shared project specification qualification
 
 on:
   push:
-    branches: [ci/qualification-app-arm64-project-spec-r1]
+    branches: [ci/qualification-app-arm64-project-spec-r2]
 
 permissions:
   contents: read
@@ -12,14 +12,14 @@ jobs:
     if: >-
       github.repository == 'veltile/vmcrate' &&
       github.event_name == 'push' &&
-      github.ref == 'refs/heads/ci/qualification-app-arm64-project-spec-r1' &&
+      github.ref == 'refs/heads/ci/qualification-app-arm64-project-spec-r2' &&
       github.event.created == true &&
       github.run_attempt == 1
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 40
     env:
-      BASE_SHA: 437d461908a6c39dbc2c36741b4879c8a2485422
-      PRODUCT_TREE: b2fea6a787753fb598bf4abd24404d74fe0d4bea
+      BASE_SHA: dd3b68050e60614842dd0d30a47fc1fadcd5de35
+      PRODUCT_TREE: da3b25d5964cedcb057622d0818c5dc0fb158b62
       TOOLCHAIN: 1.100.1-aarch64-unknown-linux-gnu
       RUST_COMMIT: 20ddd01716a87c0fcf06ae4752d85a4abc15bcdf
       LC_ALL: C
@@ -34,7 +34,7 @@ jobs:
         shell: bash
         run: |
           test "$GITHUB_REPOSITORY:$GITHUB_EVENT_NAME:$GITHUB_REF:$GITHUB_RUN_ATTEMPT" = \
-            "veltile/vmcrate:push:refs/heads/ci/qualification-app-arm64-project-spec-r1:1"
+            "veltile/vmcrate:push:refs/heads/ci/qualification-app-arm64-project-spec-r2:1"
           test "$(uname -s):$(uname -m)" = Linux:aarch64
           test "$(id -u)" -ne 0
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
@@ -64,6 +64,7 @@ jobs:
           printf 'commit %s\nparent %s\nproduct-tree %s\nrunner %s\nrun %s\nattempt %s\n' \
             "$GITHUB_SHA" "$BASE_SHA" "$PRODUCT_TREE" "$(uname -s -m)" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" > "$logs/source.txt"
           cp tests/inventory.txt "$logs/inventory-spec.txt"
+          printf '%s\n' 'Actual R1 run51994405558 commitdd3b68050e60614842dd0d30a47fc1fadcd5de35 productb2fea6a787753fb598bf4abd24404d74fe0d4bea passed all373 native tests, 20 exact targets, full qualified roster, original365 projection, locked graph, doc tests, SBOM and spelling. Strict lint alone failed eight public doc/must-use and private visibility diagnostics. R2 corrects those only; no provider, root, or VM effects. Prior actual artifact SHA256 f16b9f7b333abf28ba28e1f2d9bfb16b71e943b518b4d2c7bcff30cffa7abc81.' > "$logs/project-spec-r2-transition.txt"
           printf '%s\n' 'Actual Stop/Purge R2 native exact commit437d461908a6c39dbc2c36741b4879c8a2485422 product8ee6a9c60b1f046325cae0dee5eaf1757a19a684 passed all22 gates, exact365 names/19 targets. The pure shared parser moves exactly ten names from app library to project_spec and adds eight strict tests, total expected373/20. No root authority or provider effects.' > "$logs/project-spec-transition.txt"
           printf 'prior native readiness R2a run 51984321012 commit b9cd8fa6d28a618440161e7e63c16b7e015b52ff product b80ce7f37f6e7c1f423338165fee6dab9aa36e60; 320 passed (250 library +70 other), eight additive retirement read-only evidence tests; expected 328\n' > "$logs/inventory-transition.txt"
           printf 'Readiness R1 was red; R2a exact native full test, strict lint, inventory, SBOM and pinned spelling all succeeded. Sorted exact prior passing-test-line SHA256 36220216bd67375b990b342b29ae851ed7a5874ceed794cb5f903f9ffe5152be; all prior names and inventory floors retained. Test-only module registration; no provider operations or state mutations activated. Growth remains fenced and Stop/retirement remain on HOLD.\n' >> "$logs/inventory-transition.txt"
@@ -464,7 +465,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
-          name: application-quality-linux-arm64-project-spec-r1
+          name: application-quality-linux-arm64-project-spec-r2
           path: ${{ runner.temp }}/application-quality
           if-no-files-found: warn
           retention-days: 7
