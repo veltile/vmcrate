@@ -1,45 +1,50 @@
-name: Native ARM64 fixed root-HOLD diagnostic build
+name: Native ARM64 root-HOLD trust qualification
 
 on:
   push:
-    branches: [ci/qualification-app-arm64-root-hold-build-r3]
+    branches: [ci/qualification-app-arm64-root-hold-r1]
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   qualification:
     if: >-
       github.repository == 'veltile/vmcrate' &&
       github.event_name == 'push' &&
-      github.ref == 'refs/heads/ci/qualification-app-arm64-root-hold-build-r3' &&
+      github.ref == 'refs/heads/ci/qualification-app-arm64-root-hold-r1' &&
       github.event.created == true && github.run_attempt == 1
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 65
+    timeout-minutes: 15
     env:
-      APP_PARENT: 8e00ddd0a45d7ffe04329a3c1b49c4375be46a42
-      APP_PRODUCT: f028d305bfb59dca4a8c958559f885258a0dc904
-      ENGINE_COMMIT: bf4a1f737f67ade09e81c724f552701ecffc2285
-      ENGINE_BASE: 580b50361bf66ebc96647c0eb5f4c4c185b80cfd
-      ENGINE_DIAGNOSTIC: ed658da4aa415c94a485f9059a4f69322150f2cc
-      ENGINE_PATCH_SHA: 467d01d60a7668d1345b18ce0e21e701797e8a7cc093a4a73dd3a82eb45962e3
-      TOOLCHAIN: 1.100.1-aarch64-unknown-linux-gnu
-      RUST_COMMIT: 20ddd01716a87c0fcf06ae4752d85a4abc15bcdf
-      TARGET: aarch64-unknown-linux-musl
+      BUILD_COMMIT: 701158c4fbab47bf8c68bfddfb055b2fe0b18dd3
+      BUILD_TREE: e14efa28e75b59eee65236eb044c432adcf5a902
+      BUILD_PRODUCT: f028d305bfb59dca4a8c958559f885258a0dc904
+      RUNTIME_PRODUCT: 773cf416327fe84bf90d97577ed389ac8b1d2742
+      RUNNER_SHA: 5c00e920feffdf252456d0708009902a43c19d26c3b921269de9b8fa31aec8f7
+      BUILD_RUN: '51997172123'
+      RECEIPT_ID: '17931521684'
+      RECEIPT_SHA: 75cfb1bb7e3b77df3ee206109b8fa662fdbefc807b321ae741a01df41e20d10c
+      PAYLOAD_ID: '17931138581'
+      PAYLOAD_SHA: d44a0536e9c2885f8242e3426ae380bf205f65d0a9328dc8f3a35ecd0d597f60
+      APP_SHA: a54dc5d337619d38049b549ca4f61631e5d1e6d5ae0748166c04e2e4ae88ea17
+      ENGINE_SHA: 51e9e95b45b7cbdf783f421f21ab69b32030d10eaee4e425f23d46a701859c5e
+      BROKER_SHA: 744299d0b6f4ee2d50d242852ba2b86540dec77749e2fdb3d76ba5d3c7c5f561
       LC_ALL: C
     steps:
-      - name: Checkout exact app diagnostic source
+      - name: Checkout exact runtime proof source
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
           path: app
           ref: ${{ github.sha }}
           fetch-depth: 2
           persist-credentials: false
-      - name: Verify app tree and isolated nonroot runner
+      - name: Verify exact built parent, runtime source and isolated runner
         shell: bash
         run: |
           set -euo pipefail
-          test "$GITHUB_REPOSITORY:$GITHUB_REF:$GITHUB_RUN_ATTEMPT:$RUNNER_ENVIRONMENT" = "veltile/vmcrate:refs/heads/ci/qualification-app-arm64-root-hold-build-r3:1:github-hosted"
+          test "$GITHUB_REPOSITORY:$GITHUB_REF:$GITHUB_RUN_ATTEMPT:$RUNNER_ENVIRONMENT" = "veltile/vmcrate:refs/heads/ci/qualification-app-arm64-root-hold-r1:1:github-hosted"
           python3 -I -c 'import json,os; d=json.load(open(os.environ["GITHUB_EVENT_PATH"])); assert d["created"] is True and d["forced"] is False and d["deleted"] is False and d["before"]=="0"*40 and d["after"]==os.environ["GITHUB_SHA"]'
           test "$(uname -s):$(uname -m)" = Linux:aarch64
           test "$(id -u)" -ne 0
@@ -47,145 +52,152 @@ jobs:
           for executable in firecracker jailer tart utmctl; do
             if command -v "$executable" >/dev/null; then exit 1; fi
           done
-          for p in /etc/veltile-compute /var/lib/veltile /run/veltile /usr/libexec/veltile-root-hold-proof /home/veltile-hold-a /home/veltile-hold-b; do test ! -e "$p" && test ! -L "$p"; done
+          for p in /etc/veltile-compute /var/lib/veltile /run/veltile /run/veltile-root-hold-stage /usr/libexec/veltile-root-hold-proof /home/veltile-hold-a /home/veltile-hold-b; do test ! -e "$p" && test ! -L "$p"; done
           test "$(git -C app rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git -C app show -s --format=%P HEAD)" = "$APP_PARENT"
+          test "$(git -C app show -s --format=%P HEAD)" = "$BUILD_COMMIT"
+          test "$(git -C app rev-parse HEAD^^{tree})" = "$BUILD_TREE"
           test -z "$(git -C app status --porcelain --untracked-files=all)"
           proof=.github/workflows/qualification-app-arm64-owned-gate.yml
-          test "$(git -C app diff --name-status HEAD^ HEAD -- "$proof")" = "$(printf 'M\t%s' "$proof")"
-          idx=$(mktemp -d "$RUNNER_TEMP/root-hold-app-index.XXXXXXXX")
+          runner=tools/host-authority-proof/qualification/root_hold_runner.py
+          test "$(git -C app diff --name-status HEAD^ HEAD)" = "$(printf 'M\t%s\nM\t%s' "$proof" "$runner")"
+          idx=$(mktemp -d "$RUNNER_TEMP/root-hold-runtime-index.XXXXXXXX")
           trap 'rm -f "$idx/index"; rmdir "$idx"' EXIT
           GIT_INDEX_FILE="$idx/index" git -C app read-tree HEAD
           GIT_INDEX_FILE="$idx/index" git -C app update-index --force-remove -- "$proof"
-          test "$(GIT_INDEX_FILE="$idx/index" git -C app write-tree)" = "$APP_PRODUCT"
-          logs="$RUNNER_TEMP/root-hold-logs"
+          test "$(GIT_INDEX_FILE="$idx/index" git -C app write-tree)" = "$RUNTIME_PRODUCT"
+          blob=$(git -C app rev-parse "HEAD^:$runner")
+          GIT_INDEX_FILE="$idx/index" git -C app update-index --cacheinfo "100644,$blob,$runner"
+          test "$(GIT_INDEX_FILE="$idx/index" git -C app write-tree)" = "$BUILD_PRODUCT"
+          printf '%s  %s\n' "$RUNNER_SHA" "app/$runner" | sha256sum -c -
+          logs="$RUNNER_TEMP/root-hold-runtime-logs"
           mkdir -m 700 "$logs"
-          printf 'app commit %s\napp parent %s\napp product %s\nengine commit %s\nengine base %s\nengine diagnostic %s\n' "$GITHUB_SHA" "$APP_PARENT" "$APP_PRODUCT" "$ENGINE_COMMIT" "$ENGINE_BASE" "$ENGINE_DIAGNOSTIC" > "$logs/source.txt"
-      - name: Checkout exact verified public engine commit
-        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
-        with:
-          repository: veltile/vmicro
-          path: engine
-          ref: ${{ env.ENGINE_COMMIT }}
-          persist-credentials: false
-      - name: Apply and verify exact diagnostic engine delta
-        shell: bash
-        run: |
-          set -euo pipefail
-          test "$(git -C engine rev-parse HEAD)" = "$ENGINE_COMMIT"
-          test -z "$(git -C engine status --porcelain --untracked-files=all)"
-          git -C engine rm -- .github/workflows/qualification-linux-arm64-sibling-names.yml
-          test "$(git -C engine write-tree)" = "$ENGINE_BASE"
-          decoded="$RUNNER_TEMP/engine-diagnostic.patch"
-          base64 -d app/tools/host-authority-proof/qualification/engine-diagnostic.patch.b64 > "$decoded"
-          printf '%s  %s\n' "$ENGINE_PATCH_SHA" "$decoded" | sha256sum -c -
-          git -C engine apply --index --check "$decoded"
-          git -C engine apply --index "$decoded"
-          git -C engine diff --cached --check
-          git -C engine diff --quiet
-          test "$(git -C engine write-tree)" = "$ENGINE_DIAGNOSTIC"
-      - name: Prepare pinned toolchain and complete locked dependency graphs
+          printf 'runtime commit %s\nbuild commit %s\nbuild tree %s\nbuild product %s\nruntime product %s\nbuild run %s\nrunner digest %s\n' "$GITHUB_SHA" "$BUILD_COMMIT" "$BUILD_TREE" "$BUILD_PRODUCT" "$RUNTIME_PRODUCT" "$BUILD_RUN" "$RUNNER_SHA" > "$logs/source.txt"
+      - name: Download and verify exact successful build artifact
         shell: bash
         env:
-          CARGO_HOME: ${{ runner.temp }}/root-hold-cargo
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          test ! -e "$CARGO_HOME"
-          rustup toolchain install "$TOOLCHAIN" --profile minimal --component clippy
-          rustup target add --toolchain "$TOOLCHAIN" "$TARGET"
-          rustc "+$TOOLCHAIN" -vV | tee "$RUNNER_TEMP/root-hold-logs/rustc.txt"
-          grep -Fx "commit-hash: $RUST_COMMIT" "$RUNNER_TEMP/root-hold-logs/rustc.txt"
-          grep -Fx 'host: aarch64-unknown-linux-gnu' "$RUNNER_TEMP/root-hold-logs/rustc.txt"
-          cargo "+$TOOLCHAIN" fetch --locked --manifest-path app/Cargo.toml
-          cargo "+$TOOLCHAIN" fetch --locked --manifest-path engine/Cargo.toml
-          cargo "+$TOOLCHAIN" fetch --locked --manifest-path app/tools/host-authority-proof/Cargo.toml
-      - name: Build only fixed static ET_EXEC diagnostic binaries
-        shell: bash
-        env:
-          CARGO_HOME: ${{ runner.temp }}/root-hold-cargo
-          CARGO_NET_OFFLINE: 'true'
-          CARGO_INCREMENTAL: '0'
-          CARGO_BUILD_JOBS: '2'
-          RUSTFLAGS: '-C relocation-model=static -C target-feature=+crt-static -C link-arg=-no-pie'
-        run: |
-          set -euo pipefail
-          logs="$RUNNER_TEMP/root-hold-logs"
-          export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER="$(rustc "+$TOOLCHAIN" --print sysroot)/lib/rustlib/aarch64-unknown-linux-gnu/bin/rust-lld"
-          test -x "$CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER"
-          # Preserve the actual result of each independent target even when another fails.
-          run_build() {
-            local name="$1" limit="$2"
-            shift 2
-            export CARGO_TARGET_DIR="$RUNNER_TEMP/root-hold-$name-target"
-            local -a status
-            set +e
-            timeout "$limit" cargo "+$TOOLCHAIN" build --offline --locked --release --target "$TARGET" "$@" 2>&1 | tee "$logs/$name-build.txt"
-            status=("${PIPESTATUS[@]}")
-            set -e
-            printf '%s %s\n' "${status[0]}" "${status[1]}" > "$logs/$name-build.exit.txt"
+          logs="$RUNNER_TEMP/root-hold-runtime-logs"
+          archive="$RUNNER_TEMP/root-hold-payload.zip"
+          payload="$RUNNER_TEMP/root-hold-payload"
+          api=https://api.github.com/repos/veltile/vmcrate/actions
+          request() {
+            curl --silent --show-error --fail --proto '=https' --proto-redir '=https' --max-time 45 -H "Authorization: Bearer $GH_TOKEN" -H 'Accept: application/vnd.github+json' -H 'X-GitHub-Api-Version: 2022-11-28' "$@"
           }
-          run_build app 16m --manifest-path app/Cargo.toml --features root-hold-qualification --bin veltile-hold-qualify-app
-          run_build engine 16m --manifest-path engine/Cargo.toml -p vmicro --features root-hold-qualification --bin vmicro
-          run_build broker 12m --manifest-path app/tools/host-authority-proof/Cargo.toml --features root-hold-qualification --bin veltile-host-effectd
-          for name in app engine broker; do
-            test "$(cat "$logs/$name-build.exit.txt")" = '0 0'
-          done
-          # The broker library's original tests must still pass on both libc ABIs.
-          manifest=app/tools/host-authority-proof/Cargo.toml
-          export CARGO_TARGET_DIR="$RUNNER_TEMP/root-hold-broker-target"
-          for abi in gnu musl; do
-            if test "$abi" = gnu; then
-              export RUSTFLAGS=''
-              target=aarch64-unknown-linux-gnu
-            else
-              export RUSTFLAGS='-C relocation-model=static -C target-feature=+crt-static -C link-arg=-no-pie'
-              target="$TARGET"
-            fi
-            timeout 12m cargo "+$TOOLCHAIN" test --offline --locked --target "$target" --manifest-path "$manifest" --lib -- --list 2>&1 | tee "$logs/broker-$abi-list.txt"
-            timeout 3m cargo "+$TOOLCHAIN" test --offline --locked --target "$target" --manifest-path "$manifest" --lib -- --test-threads=1 2>&1 | tee "$logs/broker-$abi-tests.txt"
-            grep -E '^test .* \.\.\. ok$' "$logs/broker-$abi-tests.txt" | LC_ALL=C sort > "$logs/broker-$abi-names.txt"
-            test "$(wc -l < "$logs/broker-$abi-names.txt")" -eq 35
-            printf '%s  %s\n' '1b6953deb0f1e27f1feb69e22965291e43cfec01ff8aafc0bed1524d6b9613f2' "$logs/broker-$abi-names.txt" | sha256sum -c -
-            grep -E '^test result: ok\. 35 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;' "$logs/broker-$abi-tests.txt"
-            sed -n 's/^\(.*\): test$/test \1 ... ok/p' "$logs/broker-$abi-list.txt" | LC_ALL=C sort > "$logs/broker-$abi-listed-names.txt"
-            cmp "$logs/broker-$abi-names.txt" "$logs/broker-$abi-listed-names.txt"
-          done
-          export RUSTFLAGS=''
-          timeout 5m cargo "+$TOOLCHAIN" clippy --offline --locked --target aarch64-unknown-linux-gnu --manifest-path "$manifest" --all-targets -- -D warnings 2>&1 | tee "$logs/broker-gnu-clippy.txt"
-          binaries="$RUNNER_TEMP/root-hold-binaries"
-          mkdir -m 700 "$binaries"
-          cp "$RUNNER_TEMP/root-hold-app-target/$TARGET/release/veltile-hold-qualify-app" "$binaries/app"
-          cp "$RUNNER_TEMP/root-hold-engine-target/$TARGET/release/vmicro" "$binaries/engine"
-          cp "$RUNNER_TEMP/root-hold-broker-target/$TARGET/release/veltile-host-effectd" "$binaries/broker"
+          request --output "$logs/build-run.json" "$api/runs/$BUILD_RUN"
+          request --output "$logs/build-receipt.json" "$api/artifacts/$RECEIPT_ID"
+          request --output "$logs/build-payload.json" "$api/artifacts/$PAYLOAD_ID"
+          python3 -I - "$logs" <<'PY'
+          import json, os, pathlib, sys
+          p=pathlib.Path(sys.argv[1]); e=os.environ
+          branch="ci/qualification-app-arm64-root-hold-build-r3"
+          run=json.loads((p/"build-run.json").read_bytes())
+          assert (run["id"],run["status"],run["conclusion"],run["run_attempt"],run["event"],run["head_sha"],run["head_branch"],run["repository"]["full_name"]) == (int(e["BUILD_RUN"]),"completed","success",1,"push",e["BUILD_COMMIT"],branch,"veltile/vmcrate")
+          for name,ident,digest,size in (("receipt","RECEIPT_ID","RECEIPT_SHA",18804),("payload","PAYLOAD_ID","PAYLOAD_SHA",2475374)):
+              artifact=json.loads((p/f"build-{name}.json").read_bytes())
+              expected="root-hold-arm64-diagnostic-build-r3-"+("receipts" if name=="receipt" else "binaries")
+              assert (artifact["id"],artifact["name"],artifact["size_in_bytes"],artifact["digest"],artifact["expired"]) == (int(e[ident]),expected,size,"sha256:"+e[digest],False)
+              w=artifact["workflow_run"]
+              assert (w["id"],w["head_sha"],w["head_branch"])==(int(e["BUILD_RUN"]),e["BUILD_COMMIT"],branch)
+          PY
+          request --location --max-redirs 2 --max-filesize 2475374 --output "$archive" "$api/artifacts/$PAYLOAD_ID/zip"
+          test "$(wc -c < "$archive")" -eq 2475374
+          printf '%s  %s\n' "$PAYLOAD_SHA" "$archive" | sha256sum -c -
+          mkdir -m 700 "$payload"
+          python3 -I - "$archive" "$payload" <<'PY'
+          import hashlib, os, pathlib, stat, struct, sys, zipfile
+          archive, dest=map(pathlib.Path,sys.argv[1:])
+          expected={"app":(1459600,os.environ["APP_SHA"]),"engine":(3443712,os.environ["ENGINE_SHA"]),"broker":(1443520,os.environ["BROKER_SHA"])}
+          digests="".join(f"{expected[n][1]}  {n}\n" for n in expected).encode()
+          with zipfile.ZipFile(archive) as z:
+              members=z.infolist()
+              assert len(members)==4 and {m.filename for m in members}==set(expected)|{"SHA256SUMS"}
+              for m in members:
+                  assert not m.is_dir() and stat.S_IFMT(m.external_attr>>16) in (0,stat.S_IFREG)
+                  size=len(digests) if m.filename=="SHA256SUMS" else expected[m.filename][0]
+                  assert m.file_size==size
+                  data=z.read(m)
+                  if m.filename=="SHA256SUMS":
+                      assert data==digests
+                  else:
+                      assert hashlib.sha256(data).hexdigest()==expected[m.filename][1] and data[:7]==b"\x7fELF\x02\x01\x01"
+                      kind,machine=struct.unpack_from("<HH",data,16)
+                      off=struct.unpack_from("<Q",data,32)[0]; hdr,ents,num=struct.unpack_from("<HHH",data,52)
+                      assert (kind,machine,hdr,ents)==(2,183,64,56) and 1<=num<=128 and 64<=off and off+ents*num<=len(data)
+                      types=[struct.unpack_from("<I",data,off+i*ents)[0] for i in range(num)]
+                      assert 1 in types and 2 not in types and 3 not in types
+                  (dest/m.filename).write_bytes(data)
+          PY
+          cp "$payload/SHA256SUMS" "$logs/binary-digests.txt"
           for file in app engine broker; do
-            test -s "$binaries/$file" && test ! -L "$binaries/$file"
-            readelf --wide -h -l -d "$binaries/$file" > "$logs/$file-elf.txt"
+            readelf --wide -h -l -d "$payload/$file" > "$logs/$file-elf.txt"
             grep -Eq 'Type: +EXEC' "$logs/$file-elf.txt"
             grep -Eq 'Machine: +AArch64' "$logs/$file-elf.txt"
             ! grep -Eq '(^|[[:space:]])(INTERP|DYNAMIC)([[:space:]]|$)' "$logs/$file-elf.txt"
           done
-          (cd "$binaries" && sha256sum app engine broker > SHA256SUMS)
-          cp "$binaries/SHA256SUMS" "$logs/binary-digests.txt"
           test -z "$(git -C app status --porcelain --untracked-files=all)"
-          test "$(git -C engine write-tree)" = "$ENGINE_DIAGNOSTIC"
-          git -C engine diff --quiet
-          printf '%s\n' 'Build-only diagnostic binaries. Native installed root broker trust, provider and VM NOT_RUN.' > "$logs/scope.txt"
-      - name: Preserve all build receipts
+      - name: Run isolated native root-HOLD trust fixture, no VM or grant
+        shell: bash
+        run: |
+          set -euo pipefail
+          logs="$RUNNER_TEMP/root-hold-runtime-logs"
+          payload="$RUNNER_TEMP/root-hold-payload"
+          runner=app/tools/host-authority-proof/qualification/root_hold_runner.py
+          stage=/run/veltile-root-hold-stage
+          # Only the exact disposable hosted ARM runner may stage root-owned
+          # diagnostic fixtures. No root execution from the mutable checkout.
+          sudo -n /usr/bin/python3 -I - <<'PY' | tee "$logs/root-stage.txt"
+          import os, platform, stat, pathlib, pwd, grp
+          assert os.getuid()==os.geteuid()==0 and platform.system()=="Linux" and platform.machine()=="aarch64"
+          assert pathlib.Path("/proc/self/uid_map").read_text().split()==["0","0","4294967295"]
+          for ns in ("user","pid","mnt"):
+              assert os.readlink(f"/proc/self/ns/{ns}")==os.readlink(f"/proc/1/ns/{ns}")
+          fields=dict(line.split(":",1) for line in pathlib.Path("/proc/self/status").read_text().splitlines() if ":" in line)
+          for n in ("NSpid","NStgid"):
+              assert fields[n].split()==[str(os.getpid())]
+          required=sum(1<<bit for bit in (0,1,3,5,6,7,19))
+          for name in ("CapEff","CapPrm","CapBnd"):
+              assert int(fields[name].strip(),16)&required==required
+          for name in ("/run","/etc","/var/lib","/home","/usr/libexec"):
+              m=pathlib.Path(name).lstat()
+              assert stat.S_ISDIR(m.st_mode) and m.st_uid==0 and m.st_mode&0o022==0
+          for name in ("/etc/veltile-compute","/var/lib/veltile","/run/veltile","/run/veltile-root-hold-stage","/usr/libexec/veltile-root-hold-proof","/home/veltile-hold-a","/home/veltile-hold-b"):
+              assert not os.path.lexists(name)
+          for name, uid in (("veltile-hold-a",62001),("veltile-hold-b",62002)):
+              for lookup,key in ((pwd.getpwnam,name),(pwd.getpwuid,uid),(grp.getgrnam,name),(grp.getgrgid,uid)):
+                  try: lookup(key)
+                  except KeyError: continue
+                  raise RuntimeError("preexisting qualification identity")
+          # No root-owned product path exists yet.
+          os.mkdir("/run/veltile-root-hold-stage",0o700)
+          print("ROOT_STAGE_FRESH=PASS no product paths or accounts")
+          PY
+          sudo -n /usr/bin/install -o root -g root -m 0600 -- "$runner" "$stage/runner.py"
+          for file in app engine broker; do
+            sudo -n /usr/bin/install -o root -g root -m 0600 -- "$payload/$file" "$stage/$file"
+          done
+          printf '%s  %s\n' "$RUNNER_SHA" "$stage/runner.py" "$APP_SHA" "$stage/app" "$ENGINE_SHA" "$stage/engine" "$BROKER_SHA" "$stage/broker" | sudo -n /usr/bin/sha256sum -c - | tee "$logs/root-stage-digests.txt"
+          set +e
+          sudo -n --preserve-env=GITHUB_ACTIONS,GITHUB_REPOSITORY,GITHUB_REF,GITHUB_RUN_ATTEMPT,RUNNER_ENVIRONMENT,GITHUB_SHA /usr/bin/python3 -I "$stage/runner.py" --execute-hosted-root-hold --proof-sha "$GITHUB_SHA" --app "$stage/app" --app-sha "$APP_SHA" --engine "$stage/engine" --engine-sha "$ENGINE_SHA" --broker "$stage/broker" --broker-sha "$BROKER_SHA" 2>&1 | tee "$logs/root-runtime.txt"
+          status=("${PIPESTATUS[@]}")
+          set -e
+          printf '%s %s\n' "${status[0]}" "${status[1]}" > "$logs/root-runtime.exit.txt"
+          test "${status[0]} ${status[1]}" = '0 0'
+          grep -Fx 'ROOT_HOLD_NATIVE_TRUST=PASS actual pinned nonroot direct client and root broker; no provider, VM, or grant' "$logs/root-runtime.txt"
+          test -z "$(git -C app status --porcelain --untracked-files=all)"
+      - name: Preserve runtime proof receipts
         if: always()
         shell: bash
         run: |
-          logs="$RUNNER_TEMP/root-hold-logs"
-          if test -d "$logs"; then (cd "$logs" && sha256sum *.txt > SHA256SUMS); fi
-      - name: Upload diagnostic receipts
+          logs="$RUNNER_TEMP/root-hold-runtime-logs"
+          if test -d "$logs"; then
+            (cd "$logs"; shopt -s nullglob; files=(*.txt *.json); if test "${#files[@]}" -gt 0; then sha256sum "${files[@]}" > SHA256SUMS; fi)
+          fi
+      - name: Upload runtime proof receipts
         if: always()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
-          name: root-hold-arm64-diagnostic-build-r3-receipts
-          path: ${{ runner.temp }}/root-hold-logs
-          retention-days: 7
-      - name: Upload exact static diagnostic binaries
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
-        with:
-          name: root-hold-arm64-diagnostic-build-r3-binaries
-          path: ${{ runner.temp }}/root-hold-binaries
+          name: root-hold-arm64-runtime-r1-receipts
+          path: ${{ runner.temp }}/root-hold-runtime-logs
           retention-days: 7
