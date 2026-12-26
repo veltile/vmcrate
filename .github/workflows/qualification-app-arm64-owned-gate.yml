@@ -2,7 +2,7 @@ name: Application Linux ARM64 durable Stop admission rehearsal qualification
 
 on:
   push:
-    branches: [ci/qualification-app-arm64-owned-durable-stop-r2]
+    branches: [ci/qualification-app-arm64-owned-durable-stop-r3]
 
 permissions:
   contents: read
@@ -12,14 +12,14 @@ jobs:
     if: >-
       github.repository == 'veltile/vmcrate' &&
       github.event_name == 'push' &&
-      github.ref == 'refs/heads/ci/qualification-app-arm64-owned-durable-stop-r2' &&
+      github.ref == 'refs/heads/ci/qualification-app-arm64-owned-durable-stop-r3' &&
       github.event.created == true &&
       github.run_attempt == 1
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 40
     env:
-      BASE_SHA: 7924c27fc53971d1964de96aa613ddd590d80f3a
-      PRODUCT_TREE: dffe1a8cf938d505dcef86c394f88185439498ad
+      BASE_SHA: cf29639fe77d42720c8ae2af3e08c5911b69ac58
+      PRODUCT_TREE: 19e1e0211619797dc2f2d95c4428e5d725c6278a
       TOOLCHAIN: 1.100.1-aarch64-unknown-linux-gnu
       RUST_COMMIT: 20ddd01716a87c0fcf06ae4752d85a4abc15bcdf
       LC_ALL: C
@@ -34,7 +34,7 @@ jobs:
         shell: bash
         run: |
           test "$GITHUB_REPOSITORY:$GITHUB_EVENT_NAME:$GITHUB_REF:$GITHUB_RUN_ATTEMPT" = \
-            "veltile/vmcrate:push:refs/heads/ci/qualification-app-arm64-owned-durable-stop-r2:1"
+            "veltile/vmcrate:push:refs/heads/ci/qualification-app-arm64-owned-durable-stop-r3:1"
           test "$(uname -s):$(uname -m)" = Linux:aarch64
           test "$(id -u)" -ne 0
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
@@ -71,6 +71,7 @@ jobs:
           printf 'Checked Stop R1 run51987303125 commit6a598b424ba4f676b65778b979f12e94f173d091 product cc65060ab9df06f901d2ee9366a2b0310da7bc9d passed all343 tests, exact19 targets, all nested names, inventory, doc, SBOM and spelling. Strict lint alone failed in a test fixture; one-line R2 explicit LaunchEvents default, same test names and coverage. Actual R1 complete passing-test-line SHA256 ea191497526f0174f75cd38f5c88042d6756cc0d56cdadc78037387c45b52457.\n' >> "$logs/inventory-transition.txt"
           printf 'Checked Stop R2 exact native run51987820328 commit7b56cb7ef830700fa410ab0d0153c3664b99d5ab product3bf125de3aa8aadfbb117de59968e53c239ec060 all gates green, 343 passed (273 library +70 other), sorted exact passing-test-line SHA256 ea191497526f0174f75cd38f5c88042d6756cc0d56cdadc78037387c45b52457. Eight additive durable Stop admission rehearsal tests expected: 351 total/281 library/19 targets. Test-only; no project caller, provider or production activation.\n' >> "$logs/inventory-transition.txt"
           printf 'Durable Stop R1 run51988816519 commit7924c27fc53971d1964de96aa613ddd590d80f3a product0111fc109edd2fe74c04999ca3005481fbe3bab1 all351 native tests, exact19 targets, inventory, doc, SBOM and spelling passed; strict lint alone failed three diagnostics. R2 separates held inode statx from the serializable value type and corrects fixture import and doc formatting without changing checks; sorted exact passing names SHA256 6cc6fcb0f5dbd67f6122b27bb0f49f70d091a6c68029ba582e7b687b17f5999f.\n' >> "$logs/inventory-transition.txt"
+          printf 'Durable Stop R2 exact native run51989569257 commitcf29639fe77d42720c8ae2af3e08c5911b69ac58 productdffe1a8cf938d505dcef86c394f88185439498ad failed compilation before tests: stale child fixture Identity::read after extraction. R3 calls the exact existing read_identity helper in one fixture line only. Actual R2 artifact SHA256 477ee04ab3bd08f7d7b6ca352bbe0ed2988e5030320b76a73dc39385492e7da7; no R2 test count claim. Required exact 351 names and 19 targets unchanged.\n' >> "$logs/inventory-transition.txt"
           {
             uname -srm
             id -u
@@ -301,7 +302,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
-          name: application-quality-linux-arm64-owned-durable-stop-r2
+          name: application-quality-linux-arm64-owned-durable-stop-r3
           path: ${{ runner.temp }}/application-quality
           if-no-files-found: warn
           retention-days: 7

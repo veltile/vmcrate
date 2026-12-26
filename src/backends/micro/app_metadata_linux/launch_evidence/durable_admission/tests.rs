@@ -309,7 +309,7 @@ fn durable_stop_partial_foreign_and_linked_records_are_preserved() -> Result<()>
         }
         let invalid_seal = AdmissionSeal {
             raw_sha256: hash(b"independent wrong receipt"),
-            intent: Identity::read(&File::open(&f.marker)?)?,
+            intent: read_identity(&File::open(&f.marker)?)?,
         };
         let before = fs::read(&leaf)?;
         let inode = fs::symlink_metadata(&leaf)?.ino();
