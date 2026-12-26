@@ -42,6 +42,11 @@ fn open_root(path: &Path) -> Result<Option<File>> {
     Ok(Some(file))
 }
 
+#[cfg(test)]
+pub(super) fn checked_stop_root(path: &Path) -> Result<Option<File>> {
+    open_root(path)
+}
+
 fn qualified_root(file: &File) -> Result<()> {
     private(file, true)?;
     require_local_ext(file)

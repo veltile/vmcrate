@@ -1606,6 +1606,10 @@ pub(in crate::commands) fn project_apply_confirm(
     ProjectApplyOutcome { rows, result }
 }
 
+// A project-locked checked Stop rehearsal only; production dispatch is HOLD.
+#[cfg(all(test, target_os = "linux"))]
+mod linux_checked_stop;
+
 #[cfg(test)]
 mod fenced_apply_tests {
     use super::*;

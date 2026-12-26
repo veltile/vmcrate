@@ -11,6 +11,7 @@ mod plan;
 use super::super::{
     APP, MARKER, MAX_BYTES, Slot, directory, entry_exists, legacy_absent, same_inode,
 };
+use super::stop_status::check_stopped_status;
 use super::{Commit, Key, Record, Terminal, hash, hex, open_root, provider_directory, read_lock};
 use crate::config::Config;
 use anyhow::{Context as _, Result, bail};
@@ -123,22 +124,6 @@ pub(in crate::backends::micro) fn checked_stop(
     terminal.revalidate(&root, key)?;
     same_inode(&root, &exact_root(cfg, key)?)?;
     Ok(terminal.sha)
-}
-
-fn check_stopped_status(raw: &[u8], key: &Key, pid: u32) -> Result<()> {
-    let value: serde_json::Value = serde_json::from_slice(raw)?;
-    let image = value["image"]
-        .as_str()
-        .is_some_and(|value| !value.is_empty());
-    let expected = serde_json::json!({
-        "schema_version":2,"name":key.name,"state":"stopped","generation":key.generation,
-        "attempt_id":key.attempt,"owner_run_id":key.owner,"disk_id":key.disk,"pid":pid,
-        "image":value["image"],"agent":{"peer":"unknown","exec2":false,"flush":false}
-    });
-    if !image || !framed(&serde_json::to_vec(&expected)?, raw) {
-        bail!("provider observation is not exact stopped state");
-    }
-    Ok(())
 }
 
 #[derive(Debug, Deserialize, Eq, PartialEq, Serialize)]

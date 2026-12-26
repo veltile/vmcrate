@@ -72,6 +72,12 @@ pub(crate) static MICRO: MicroBackend = MicroBackend;
 #[allow(clippy::redundant_pub_crate)]
 pub(crate) struct MicroBackend;
 
+// Checked Linux Stop is unqualified and is compiled only in test fixtures.
+// The public Stop path remains fail-closed until separate activation.
+#[cfg(all(test, target_os = "linux"))]
+#[allow(clippy::redundant_pub_crate)]
+pub(crate) mod checked_stop;
+
 #[cfg(target_os = "linux")]
 mod app_metadata_linux;
 

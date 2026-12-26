@@ -10,6 +10,11 @@ use std::fs::File;
 use std::io::Read as _;
 use std::os::unix::fs::MetadataExt as _;
 
+#[cfg(test)]
+pub(in crate::backends::micro) mod stop_snapshot;
+#[cfg(test)]
+pub(in crate::backends::micro) mod stop_status;
+
 const LIMIT: u64 = 1024 * 1024;
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[allow(clippy::redundant_pub_crate)]
@@ -1153,5 +1158,69 @@ mod tests {
         assert!(fresh(&cfg, &key).is_err());
         assert!(!engine.join("db").exists());
         Ok(())
+    }
+    #[test]
+    fn checked_stop_snapshot_requires_exact_held_v3_and_launch_specification() -> Result<()> {
+        let (_tmp, cfg, key) = fixture();
+        let launch = publish_launch(&cfg, &key)?;
+        assert!(
+            stop_snapshot::terminal_snapshot(&cfg, &key, &launch.spec, None, launch.boot).is_err()
+        );
+        let sha = publish_qualified_stop(&cfg, &key, &launch)?;
+        let snapshot =
+            stop_snapshot::terminal_snapshot(&cfg, &key, &launch.spec, None, launch.boot)?;
+        assert_eq!(snapshot.sha, sha);
+        assert_eq!(hash(&snapshot.raw), sha);
+        assert_eq!(snapshot.pid, 42);
+        assert!(
+            stop_snapshot::terminal_snapshot(&cfg, &key, &"f".repeat(64), None, launch.boot)
+                .is_err()
+        );
+        assert!(
+            stop_snapshot::terminal_snapshot(
+                &cfg,
+                &key,
+                &launch.spec,
+                None,
+                "22222222-2222-2222-2222-222222222222"
+            )
+            .is_err()
+        );
+        let mut tamper: Value = serde_json::from_slice(&snapshot.raw)?;
+        tamper["guest_ack_sha256"] = json!("f".repeat(64));
+        let path = launch.locks.join(format!(
+            "{}.{}.firecracker-qualified-terminal.json",
+            key.name, key.attempt
+        ));
+        fs::write(path, serde_json::to_vec(&tamper)?)?;
+        assert!(
+            stop_snapshot::terminal_snapshot(&cfg, &key, &launch.spec, None, launch.boot).is_err()
+        );
+        Ok(())
+    }
+    #[test]
+    fn checked_stop_replaced_same_tuple_spec_boot_commit_is_not_admitted() -> Result<()> {
+        let (_tmp, cfg, key) = fixture();
+        let mut launch = publish_launch(&cfg, &key)?;
+        let admitted_commit = launch.commit_sha.clone();
+        let path = launch.locks.join(format!(
+            "{}.{}.firecracker-commit.json",
+            key.name, key.attempt
+        ));
+        let mut replacement: Value = serde_json::from_slice(&fs::read(&path)?)?;
+        replacement["marker_sha256"] = json!("9".repeat(64));
+        let raw = serde_json::to_vec(&replacement)?;
+        fs::write(path, &raw)?;
+        launch.commit_sha = hash(&raw);
+        // A fully internally valid successor receipt for the same app tuple,
+        // specification, boot and PID cannot substitute for the admitted commit.
+        publish_qualified_stop(&cfg, &key, &launch)?;
+        let snapshot =
+            stop_snapshot::terminal_snapshot(&cfg, &key, &launch.spec, None, launch.boot)?;
+        assert_eq!(snapshot.commit_sha, launch.commit_sha);
+        assert_ne!(snapshot.commit_sha, admitted_commit);
+        assert!(stop_snapshot::check_admitted_terminal(&snapshot, 42, &admitted_commit).is_err());
+        assert!(stop_snapshot::check_admitted_terminal(&snapshot, 43, &launch.commit_sha).is_err());
+        stop_snapshot::check_admitted_terminal(&snapshot, 42, &launch.commit_sha)
     }
 }
