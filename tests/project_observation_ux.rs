@@ -90,17 +90,28 @@ printf '{"schema_version":2,"name":"%s","pid":123,"image":"fixture","state":"%s"
             let state = scratch.join("state");
             let scope = state.join("p").join(&owner[..25]);
             fs::create_dir_all(&scope).unwrap();
+            if cfg!(target_os = "linux") {
+                fs::set_permissions(&scope, fs::Permissions::from_mode(0o700)).unwrap();
+            }
             fs::create_dir(scratch.join("home")).unwrap();
             fs::create_dir(scratch.join("temp")).unwrap();
             let mut machines = BTreeMap::new();
             for (name, phase) in rows {
-                let slot = scope.join("micro").join(name);
+                let app_root = scope.join(if cfg!(target_os = "linux") {
+                    "micro-meta"
+                } else {
+                    "micro"
+                });
+                let slot = app_root.join(name);
                 fs::create_dir_all(&slot).unwrap();
-                fs::write(
-                    slot.join("instance.conf"),
-                    format!("ATTEMPT_ID={ATTEMPT}\n"),
-                )
-                .unwrap();
+                let marker = slot.join("instance.conf");
+                fs::write(&marker, format!("ATTEMPT_ID={ATTEMPT}\n")).unwrap();
+                if cfg!(target_os = "linux") {
+                    for dir in [&app_root, &slot] {
+                        fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).unwrap();
+                    }
+                    fs::set_permissions(marker, fs::Permissions::from_mode(0o600)).unwrap();
+                }
                 machines.insert(name, json!({
                     "phase": phase,
                     "generation": GENERATION,

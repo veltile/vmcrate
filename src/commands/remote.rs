@@ -92,14 +92,25 @@ pub(crate) fn exec_project_named(
     }
     // The runtime binding is re-read at the authorization boundary: a status
     // answer alone does not prove that this attempt still owns the slot.
-    let path = ctx.state.dir.join("micro").join(name).join("instance.conf");
-    let contents = std::fs::read_to_string(&path)
-        .with_context(|| format!("{name}: cannot re-read runtime binding before exec"))?;
-    let fields: std::collections::BTreeMap<_, _> = contents
-        .lines()
-        .filter_map(|line| line.split_once('='))
-        .collect();
-    if fields.get("OWNER_RUN_ID") != Some(&owner) || fields.get("ATTEMPT_ID") != Some(&attempt) {
+    #[cfg(target_os = "linux")]
+    let binding_matches = {
+        let fields = crate::backends::micro::read_instance(&cfg, name)
+            .with_context(|| format!("{name}: cannot re-read app binding before exec"))?;
+        fields.get("OWNER_RUN_ID").map(String::as_str) == Some(owner)
+            && fields.get("ATTEMPT_ID").map(String::as_str) == Some(attempt)
+    };
+    #[cfg(not(target_os = "linux"))]
+    let binding_matches = {
+        let path = ctx.state.dir.join("micro").join(name).join("instance.conf");
+        let contents = std::fs::read_to_string(&path)
+            .with_context(|| format!("{name}: cannot re-read runtime binding before exec"))?;
+        let fields: std::collections::BTreeMap<_, _> = contents
+            .lines()
+            .filter_map(|line| line.split_once('='))
+            .collect();
+        fields.get("OWNER_RUN_ID") == Some(&owner) && fields.get("ATTEMPT_ID") == Some(&attempt)
+    };
+    if !binding_matches {
         return Err(error(
             Failure::Invalid,
             format!("{name}: runtime owner/attempt binding changed before exec"),

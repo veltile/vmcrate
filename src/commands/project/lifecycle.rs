@@ -2689,21 +2689,35 @@ fn confirmed_stopped(scope: &ProjectScope, name: &str, run: &MachineRun) -> Resu
     Ok(scope.observe(name, run)?.is_none())
 }
 
+fn require_linux_retirement_admission(name: &str, run: &MachineRun) -> Result<()> {
+    if cfg!(target_os = "linux") && run.desired.backend == "micro" {
+        return exit::fail(
+            Failure::Unsupported,
+            format!("{name}: Linux app/provider retirement is on HOLD; preserving both namespaces"),
+        );
+    }
+    Ok(())
+}
+
+fn require_destroy_backends(state: &ProjectState) -> Result<()> {
+    if let Some((name, _)) = state.machines.iter().find(|(_, run)| tart::is_tart(run)) {
+        return Err(tart_destroy_unsupported(name));
+    }
+    for (name, run) in &state.machines {
+        require_linux_retirement_admission(name, run)?;
+    }
+    Ok(())
+}
+
 fn destroy(scope: &ProjectScope, confirmed: bool) -> Result<i32> {
-    // Fail without touching provider or project state for known Tart
+    // Fail without touching provider or project state for unsupported
     // targets, then repeat under the normal mutation lock for mixed races.
-    let reject_tart = |state: &ProjectState| -> Result<()> {
-        if let Some((name, _)) = state.machines.iter().find(|(_, run)| tart::is_tart(run)) {
-            return Err(tart_destroy_unsupported(name));
-        }
-        Ok(())
-    };
     let before = scope.read()?;
     reject_utm_manifest_mutation(scope, &before)?;
-    reject_tart(&before)?;
+    require_destroy_backends(&before)?;
     let _guard = scope.lock()?;
     let mut current = scope.read()?;
-    reject_tart(&current)?;
+    require_destroy_backends(&current)?;
     // The whole set is admitted before the first effect. The runtime
     // admission runs before the phase refusal, so a record bound to another
     // owner is reported as such, whatever the phase says.
@@ -2873,6 +2887,7 @@ fn destroy_file(
 }
 
 fn destroy_revision(scope: &ProjectScope, name: &str, run: &MachineRun) -> Result<DestroyRevision> {
+    require_linux_retirement_admission(name, run)?;
     if tart::is_tart(run) {
         return Err(tart_destroy_unsupported(name));
     }
@@ -2933,6 +2948,7 @@ fn destroy_revision(scope: &ProjectScope, name: &str, run: &MachineRun) -> Resul
 }
 
 fn destroy_proof(scope: &ProjectScope, current: &ProjectState) -> Result<DestroyProof> {
+    require_destroy_backends(current)?;
     if current.machines.len() > DESTROY_TARGET_LIMIT {
         return Err(invalid(format!(
             "dashboard destroy is limited to {DESTROY_TARGET_LIMIT} targets"
@@ -2954,6 +2970,7 @@ fn destroy_proof(scope: &ProjectScope, current: &ProjectState) -> Result<Destroy
 }
 
 fn destroy_admission(scope: &ProjectScope, current: &ProjectState) -> Result<()> {
+    require_destroy_backends(current)?;
     for (name, run) in &current.machines {
         // For UTM this is the CLI destroy admission's own guard: the bound
         // receipt's owned readback must confirm the exact package stopped.
@@ -3087,6 +3104,7 @@ fn destroy_one_with_disk(
     expected: Option<&DestroyRevision>,
 ) -> Result<()> {
     let run = &current.machines[name];
+    require_linux_retirement_admission(name, run)?;
     if run.is_utm() {
         // The dashboard ticket pinned and re-proved the exact registered
         // package identity; the deletion admission itself (receipt binding,

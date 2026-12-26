@@ -395,6 +395,10 @@ fn validate_private_root(path: &std::path::Path) -> Result<()> {
         "state root {} must be a real directory (symlinks and files are refused)",
         path.display()
     );
+    #[cfg(target_os = "linux")]
+    // SAFETY: geteuid reads the effective credential without side effects.
+    let uid = Some(unsafe { libc::geteuid() });
+    #[cfg(not(target_os = "linux"))]
     let uid = std::process::Command::new("/usr/bin/id")
         .arg("-u")
         .output()

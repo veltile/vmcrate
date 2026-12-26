@@ -116,6 +116,30 @@ mod pty {
         output: Vec<u8>,
     }
 
+    fn fixture_app_slot(scope: &Path, name: &str) -> PathBuf {
+        let app_root = if cfg!(target_os = "linux") {
+            scope.join("micro-meta")
+        } else {
+            scope.join("micro")
+        };
+        let slot = app_root.join(name);
+        fs::create_dir_all(&slot).unwrap();
+        if cfg!(target_os = "linux") {
+            for dir in [scope, &app_root, &slot] {
+                fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).unwrap();
+            }
+        }
+        slot
+    }
+
+    fn write_fixture_app_marker(slot: &Path, contents: &str) {
+        let marker = slot.join("instance.conf");
+        fs::write(&marker, contents).unwrap();
+        if cfg!(target_os = "linux") {
+            fs::set_permissions(marker, fs::Permissions::from_mode(0o600)).unwrap();
+        }
+    }
+
     fn attributes(slave: &File) -> libc::termios {
         let mut attrs = MaybeUninit::uninit();
         // The kernel writes termios to writable storage on success.
@@ -487,6 +511,7 @@ esac
         let scope = fixture.0.join("state/p").join(&owner[..25]);
         assert!(!scope.join("project.json").exists());
         assert!(!scope.join("micro").exists());
+        assert!(!scope.join("micro-meta").exists());
         assert_eq!(
             fs::read_to_string(fixture.0.join("calls")).unwrap(),
             "capabilities\ncapabilities\n"
@@ -613,8 +638,7 @@ esac
             Sha256::digest(manifest.as_os_str().as_encoded_bytes())
         );
         let scope = fixture.0.join("state/p").join(&owner[..25]);
-        let slot = scope.join("micro/demo");
-        fs::create_dir_all(&slot).unwrap();
+        let slot = fixture_app_slot(&scope, "demo");
         let attempt = "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd";
         let generation = "abababababababababababababababab";
         let state = scope.join("project.json");
@@ -623,11 +647,7 @@ esac
             "desired": {"image": "fixture", "digest": "fixture", "cpu": 1, "memory": 384, "exec": false}
         }}}).to_string();
         fs::write(&state, &original).unwrap();
-        fs::write(
-            slot.join("instance.conf"),
-            format!("ATTEMPT_ID={attempt}\n"),
-        )
-        .unwrap();
+        write_fixture_app_marker(&slot, &format!("ATTEMPT_ID={attempt}\n"));
         let fake = fixture.0.join("fake-provider");
         fs::write(&fake, format!("#!/bin/sh\nprintf '%s\\n' \"$*\" >> calls\n[ \"$*\" = 'status --name demo --read-only' ] || exit 2\nprintf '%s\\n' '{}'\n", serde_json::json!({
             "schema_version": 2, "name":"demo", "pid":123, "image":"fixture", "state":"agent_unreachable",
@@ -705,8 +725,7 @@ esac
             Sha256::digest(manifest.as_os_str().as_encoded_bytes())
         );
         let scope = fixture.0.join("state/p").join(&owner[..25]);
-        let slot = scope.join("micro/demo");
-        fs::create_dir_all(&slot).unwrap();
+        let slot = fixture_app_slot(&scope, "demo");
         let attempt = "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd";
         let generation = "abababababababababababababababab";
         let journal = scope.join("project.json");
@@ -715,11 +734,7 @@ esac
             "desired": {"image": "fixture", "digest": "fixture", "cpu": 1, "memory": 384, "exec": false}
         }}}).to_string();
         fs::write(&journal, &original).unwrap();
-        fs::write(
-            slot.join("instance.conf"),
-            format!("ATTEMPT_ID={attempt}\n"),
-        )
-        .unwrap();
+        write_fixture_app_marker(&slot, &format!("ATTEMPT_ID={attempt}\n"));
         let fake = fixture.0.join("fake-provider");
         fs::write(&fake, format!(r#"#!/bin/sh
 printf '%s\n' "$*" >> calls
@@ -745,17 +760,11 @@ esac
         fs::write(&state, registry.to_string()).unwrap();
         fs::set_permissions(state.parent().unwrap(), fs::Permissions::from_mode(0o700)).unwrap();
         let owner = registry["owner"].as_str().unwrap();
-        let mut marker = state.parent().unwrap().join("micro/demo");
-        marker.push("instance.conf");
-        fs::write(
-            &marker,
-            format!(
-                "ATTEMPT_ID={attempt}
-OWNER_RUN_ID={owner}
-"
-            ),
-        )
-        .unwrap();
+        let slot = fixture_app_slot(state.parent().unwrap(), "demo");
+        write_fixture_app_marker(
+            &slot,
+            &format!("ATTEMPT_ID={attempt}\nOWNER_RUN_ID={owner}\n"),
+        );
         let image = fixture.0.join("bundle");
         fs::create_dir(&image).unwrap();
         fs::write(image.join("vmlinux"), "kernel").unwrap();
@@ -971,8 +980,7 @@ machines:
             Sha256::digest(manifest.as_os_str().as_encoded_bytes())
         );
         let scope = fixture.0.join("state/p").join(&owner[..25]);
-        let slot = scope.join("micro/demo");
-        fs::create_dir_all(&slot).unwrap();
+        let slot = fixture_app_slot(&scope, "demo");
         let gen1 = "abababababababababababababababab";
         let att1 = "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd";
         let gen2 = "11111111111111111111111111111111";
@@ -990,7 +998,7 @@ machines:
         };
         let state = scope.join("project.json");
         fs::write(&state, registry(gen1, att1)).unwrap();
-        fs::write(slot.join("instance.conf"), format!("ATTEMPT_ID={att1}\n")).unwrap();
+        write_fixture_app_marker(&slot, &format!("ATTEMPT_ID={att1}\n"));
         let fake_dir = fake.display();
         let provider = fixture.0.join("fake-provider");
         fs::write(&provider, format!(r#"#!/bin/sh
@@ -1022,7 +1030,7 @@ esac
         fs::rename(&staged, &state).unwrap();
         fs::write(fake.join("gen.txt"), gen2).unwrap();
         fs::write(fake.join("att.txt"), att2).unwrap();
-        fs::write(slot.join("instance.conf"), format!("ATTEMPT_ID={att2}\n")).unwrap();
+        write_fixture_app_marker(&slot, &format!("ATTEMPT_ID={att2}\n"));
         terminal.until("up 9.000s");
         let rendered = String::from_utf8_lossy(&terminal.output);
         let first = rendered.find("up 1.000s").unwrap();
@@ -1058,13 +1066,8 @@ esac
         let mut machines = serde_json::Map::new();
         for index in 1..=8 {
             let name = format!("row-{index:02}");
-            let slot = scope.join("micro").join(&name);
-            fs::create_dir_all(&slot).unwrap();
-            fs::write(
-                slot.join("instance.conf"),
-                format!("ATTEMPT_ID={attempt}\n"),
-            )
-            .unwrap();
+            let slot = fixture_app_slot(&scope, &name);
+            write_fixture_app_marker(&slot, &format!("ATTEMPT_ID={attempt}\n"));
             machines.insert(name, serde_json::json!({
                 "phase":"ready", "generation": generation, "attempt_id": attempt,
                 "desired": {"image": "fixture", "digest": "fixture", "cpu": 1, "memory": 384, "exec": false}

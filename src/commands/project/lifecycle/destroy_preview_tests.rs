@@ -173,6 +173,7 @@ exit 2
     }
 }
 
+#[cfg(not(target_os = "linux"))]
 #[test]
 fn second_target_disk_replacement_fences_first_target_before_mutation() {
     let fixture = populated_fixture();
@@ -190,6 +191,7 @@ fn second_target_disk_replacement_fences_first_target_before_mutation() {
     assert_eq!(fs::read(registry).unwrap(), before);
 }
 
+#[cfg(not(target_os = "linux"))]
 #[test]
 fn purge_failure_with_valid_preview_stops_before_next_target() {
     let fixture = populated_fixture();
@@ -224,15 +226,25 @@ fn firecracker_workspace_binds_the_expected_hard_link_count() {
 
 #[cfg(target_os = "linux")]
 #[test]
-fn linux_preview_accepts_provider_workspace_link_and_fences_link_changes() {
+fn linux_destroy_is_on_hold_before_provider_or_registry_effects() {
     let fixture = populated_fixture();
     let jail_disk = fixture.disk.with_extension("jail-disk.ext4");
     fs::hard_link(&fixture.disk, &jail_disk).unwrap();
-    let preview = project_destroy_preview(&fixture.parent, &fixture.manifest).unwrap();
-    assert_eq!(preview.targets, ["worker", "worker-two"]);
-    fs::remove_file(jail_disk).unwrap();
-    let result = project_destroy_confirm(&fixture.parent, &preview);
-    assert!(result.result.unwrap_err().to_string().contains("stale"));
+    let registry = fixture.scope.ctx.state.dir.join("project.json");
+    let before = fs::read(&registry).unwrap();
+    let disk_before = fs::read(&fixture.disk).unwrap();
+    // Even a linked provider workspace and a locally consistent record do
+    // not authorize the old purge path for either CLI or TUI.
+    fs::remove_file(&fixture.parent.cfg.micro_bin).unwrap();
+    let preview = project_destroy_preview(&fixture.parent, &fixture.manifest)
+        .err()
+        .expect("Linux retirement must refuse preview");
+    assert!(preview.to_string().contains("retirement is on HOLD"));
+    let refusal = destroy(&fixture.scope, true).unwrap_err();
+    assert!(refusal.to_string().contains("retirement is on HOLD"));
+    assert_eq!(fs::read(registry).unwrap(), before);
+    assert_eq!(fs::read(&fixture.disk).unwrap(), disk_before);
+    assert_eq!(fs::read(&jail_disk).unwrap(), disk_before);
     assert!(!fixture.purges.exists());
 }
 

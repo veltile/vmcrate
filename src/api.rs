@@ -312,6 +312,8 @@ pub(crate) fn vm_project_guest_stats(
     if kind != BackendKind::Micro {
         return Ok(crate::metrics::GuestStats::unsupported(name));
     }
+    #[cfg(target_os = "linux")]
+    backends::micro::require_no_legacy_metadata(cfg, name)?;
     vm_backend(cfg, name)?.require(cfg)?;
     let mut command = backends::micro::vmicro_command(cfg)?;
     command.args(["stats", "--name", name]);
@@ -457,6 +459,8 @@ pub fn run_detached(cfg: &Config, args: &[String], log_file: &Path) -> Result<u3
     if cfg!(target_os = "linux") && selected.kind() == BackendKind::Micro {
         // Defense in depth: a direct API caller cannot bypass the project
         // admission or dispatch Linux growth using an unpinned/HOLD engine.
+        #[cfg(target_os = "linux")]
+        backends::micro::require_no_legacy_metadata(cfg, name)?;
         backends::micro::require_project_capabilities(cfg)?;
     }
     selected.run_detached(cfg, args, log_file)

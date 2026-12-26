@@ -1,8 +1,8 @@
-name: Application Linux ARM64 owned-growth qualification
+name: Application Linux ARM64 owned metadata qualification
 
 on:
   push:
-    branches: [ci/qualification-app-arm64-owned-gate-r2]
+    branches: [ci/qualification-app-arm64-owned-metadata-r1]
 
 permissions:
   contents: read
@@ -12,14 +12,14 @@ jobs:
     if: >-
       github.repository == 'veltile/vmcrate' &&
       github.event_name == 'push' &&
-      github.ref == 'refs/heads/ci/qualification-app-arm64-owned-gate-r2' &&
+      github.ref == 'refs/heads/ci/qualification-app-arm64-owned-metadata-r1' &&
       github.event.created == true &&
       github.run_attempt == 1
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 40
     env:
-      BASE_SHA: 164ab4ef57cebb5e82595693656c009eb847b481
-      PRODUCT_TREE: 2dba4c9d60b085bd302fc7f960a31e6b6bc0dec7
+      BASE_SHA: 421f6cd0ea6fd72c94bc0f36104873952cb7a558
+      PRODUCT_TREE: ae22c5944d59170d0609b79d45a8beb7185bc6d4
       TOOLCHAIN: 1.100.1-aarch64-unknown-linux-gnu
       RUST_COMMIT: 20ddd01716a87c0fcf06ae4752d85a4abc15bcdf
       LC_ALL: C
@@ -34,7 +34,7 @@ jobs:
         shell: bash
         run: |
           test "$GITHUB_REPOSITORY:$GITHUB_EVENT_NAME:$GITHUB_REF:$GITHUB_RUN_ATTEMPT" = \
-            "veltile/vmcrate:push:refs/heads/ci/qualification-app-arm64-owned-gate-r2:1"
+            "veltile/vmcrate:push:refs/heads/ci/qualification-app-arm64-owned-metadata-r1:1"
           test "$(uname -s):$(uname -m)" = Linux:aarch64
           test "$(id -u)" -ne 0
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
@@ -64,6 +64,8 @@ jobs:
           printf 'commit %s\nparent %s\nproduct-tree %s\nrunner %s\nrun %s\nattempt %s\n' \
             "$GITHUB_SHA" "$BASE_SHA" "$PRODUCT_TREE" "$(uname -s -m)" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" > "$logs/source.txt"
           cp tests/inventory.txt "$logs/inventory-spec.txt"
+          printf 'prior native gate run 51978757903; measured total 304\n' > "$logs/inventory-transition.txt"
+          printf 'Current tree intentionally fences generic Linux Stop and retirement; prior non-Linux positive fixtures are retained on those hosts. Current count is measured, not asserted as prior count. Existing inventory floors are unchanged.\n' >> "$logs/inventory-transition.txt"
           {
             uname -srm
             id -u
@@ -120,6 +122,13 @@ jobs:
               grep -Fx "test pty::$name ... ok" "$1"
             done
           ' _ "$logs/test.txt"
+          capture owned-metadata-regressions 2m bash -ec '
+            for name in split_create_and_update_never_create_engine_namespace occupied_engine_or_partial_app_slot_cannot_be_adopted unresolved_pending_record_is_preserved_before_reads_or_updates replaced_held_app_directory_refuses_without_writing_either_inode symlinks_and_nonprivate_roots_are_refused_without_creation; do
+              grep -Fx "test backends::micro::app_metadata_linux::tests::$name ... ok" "$1"
+            done
+            grep -Fx "test backends::micro::shim_tests::linux_mixed_metadata_and_unqualified_retirement_never_call_the_provider ... ok" "$1"
+            grep -Fx "test commands::project::lifecycle::destroy_preview_tests::linux_destroy_is_on_hold_before_provider_or_registry_effects ... ok" "$1"
+          ' _ "$logs/test.txt"
           capture doc-test 4m cargo "+$TOOLCHAIN" test --workspace --locked --doc --all-features
           capture lint-audit 15m bash scripts/check.sh --lint-audit
           capture sbom 3m python3 -I -B scripts/test-sbom.py
@@ -162,7 +171,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
-          name: application-quality-linux-arm64-owned-growth-r2
+          name: application-quality-linux-arm64-owned-metadata-r1
           path: ${{ runner.temp }}/application-quality
           if-no-files-found: warn
           retention-days: 7
