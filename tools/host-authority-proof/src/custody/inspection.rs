@@ -4,10 +4,12 @@ use super::{
     chain::{Chain, Shape},
 };
 use crate::PeerIdentity;
+mod shutdown;
 use anyhow::{Context as _, Result, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
+use shutdown::{Ready, Shutdown};
 use std::{
     fs,
     io::{self, Read as _, Write as _},
@@ -294,7 +296,19 @@ fn serve_one(mut stream: UnixStream) -> Result<()> {
     let exe = native_executable(&stream, peer.uid())?;
     let value = response(&stream, &peer, request, &exe)?;
     exe.revalidate(&stream)?;
-    send(&mut stream, &value)
+    send(&mut stream, &value)?;
+    // Fixed authenticated inspection receipt only; never emit request bytes,
+    // paths, executable hashes, policy contents or a grant.
+    let operation = value["operation"]
+        .as_str()
+        .context("inspection operation")?;
+    let status = value["status"].as_str().context("inspection status")?;
+    writeln!(
+        io::stdout().lock(),
+        "HOST_AUTHORITY_INSPECTION uid={} operation={operation} status={status} growth_authorized=false",
+        peer.uid()
+    )?;
+    Ok(())
 }
 fn fixed_socket_dir() -> Result<Chain> {
     let mut chain = Chain::root()?;
@@ -319,6 +333,8 @@ pub(crate) fn serve() -> Result<()> {
     if unsafe { libc::getuid() } != 0 || unsafe { libc::geteuid() } != 0 {
         bail!("root inspection service required");
     }
+    // Handle a controlled process stop before binding the inspection endpoint.
+    let shutdown = Shutdown::install()?;
     // Refuse absent, incomplete or malformed installation before bind.
     drop(HostAuthority::open()?);
     let chain = fixed_socket_dir()?;
@@ -327,6 +343,7 @@ pub(crate) fn serve() -> Result<()> {
         _ => bail!("inspection socket present or inaccessible; no replacement"),
     }
     let listener = UnixListener::bind(Path::new(SOCKET)).context("fixed inspection socket bind")?;
+    listener.set_nonblocking(true)?;
     let original = socket_inode()?;
     chain.revalidate()?;
     // Root-owned parent excludes unprivileged replacement; credentials
@@ -339,7 +356,29 @@ pub(crate) fn serve() -> Result<()> {
         {
             bail!("inspection listener name changed");
         }
-        let (stream, _) = listener.accept()?;
+        match shutdown.wait(Some(&listener), 500)? {
+            Ready::Shutdown => {
+                chain.revalidate()?;
+                let final_socket = socket_inode()?;
+                if (
+                    final_socket.dev(),
+                    final_socket.ino(),
+                    final_socket.mode() & 0o777,
+                ) != (original.dev(), original.ino(), 0o666)
+                {
+                    bail!("inspection socket changed during shutdown");
+                }
+                return Ok(());
+            }
+            Ready::Timeout => continue,
+            Ready::Listener => {}
+        }
+        let (stream, _) = match listener.accept() {
+            Ok(value) => value,
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => continue,
+            Err(error) => return Err(error.into()),
+        };
+        stream.set_nonblocking(false)?;
         chain.revalidate()?;
         let accepted = socket_inode()?;
         if accepted.dev() != original.dev() || accepted.ino() != original.ino() {

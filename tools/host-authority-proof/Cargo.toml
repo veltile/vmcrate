@@ -17,3 +17,8 @@ sha2 = "0.10"
 
 [lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
+
+[[test]]
+name = "inspection_shutdown_native"
+path = "tests/inspection_shutdown_native.rs"
+harness = false
