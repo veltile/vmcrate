@@ -2,6 +2,7 @@
 """Root-HOLD fixture solely for a fresh hosted Linux ARM64 proof runner."""
 import argparse
 import ctypes
+from collections import Counter
 import fcntl
 import hashlib
 import json
@@ -20,6 +21,7 @@ import sys
 import tempfile
 import time
 
+STAGE = Path("/run/veltile-root-hold-stage")
 ROOT = Path("/usr/libexec/veltile-root-hold-proof")
 APP = ROOT / "vmcrate-hold"
 ENGINE = ROOT / "vmicro"
@@ -30,7 +32,17 @@ RUN = Path("/run/veltile")
 SOCKET = RUN / "host-effect-v2.sock"
 A = ("veltile-hold-a",62001,Path("/home/veltile-hold-a"))
 B = ("veltile-hold-b",62002,Path("/home/veltile-hold-b"))
-BRANCH = "refs/heads/ci/qualification-app-arm64-root-hold-r1"
+BRANCH = "refs/heads/ci/qualification-app-arm64-root-hold-r2"
+V3_ABSENT = (
+    CONFIG / "host-v3.json",
+    CONFIG / "host-v3-enabled.pending",
+    STORE / "host-v3",
+    STORE / "host-v3.pending",
+    RUN / "host-authority-v3.sock",
+    RUN / "host-effect-v3.sock",
+)
+REQUIRED_CAPS = sum(1 << bit for bit in (0, 1, 3, 5, 6, 7, 19))
+
 
 def require(ok, reason):
     if not ok:
@@ -72,10 +84,22 @@ def preflight():
     require(platform.system()=="Linux" and platform.machine()=="aarch64" and os.getuid()==os.geteuid()==0,"requires root in disposable Linux ARM64 runner")
     require(os.environ.get("GITHUB_ACTIONS")=="true" and os.environ.get("GITHUB_REPOSITORY")=="veltile/vmcrate" and os.environ.get("GITHUB_REF")==BRANCH and os.environ.get("GITHUB_RUN_ATTEMPT")=="1" and os.environ.get("RUNNER_ENVIRONMENT")=="github-hosted","not the scoped hosted proof")
     require(Path("/proc/self/uid_map").read_text().split()==["0","0","4294967295"],"not initial UID namespace")
-    for namespace in ("pid","user"):
+    for namespace in ("pid","user","mnt"):
         require(os.readlink(f"/proc/self/ns/{namespace}")==os.readlink(f"/proc/1/ns/{namespace}"),f"not initial {namespace} namespace")
-    for field in ("CapEff","CapPrm","CapBnd"):
-        require(int(status_field(field),16)&(1<<19),"root CAP_SYS_PTRACE unavailable")
+    for field in ("NSpid", "NStgid"):
+        require(status_field(field).split() == [str(os.getpid())], "nested PID namespace")
+    for field in ("CapEff", "CapPrm", "CapBnd"):
+        require(int(status_field(field), 16) & REQUIRED_CAPS == REQUIRED_CAPS,
+                "required root CHOWN/DAC_OVERRIDE/FOWNER/KILL/SETGID/SETUID/SYS_PTRACE unavailable")
+    stage = STAGE.lstat()
+    require(stat.S_ISDIR(stage.st_mode) and stage.st_uid == stage.st_gid == 0
+            and stat.S_IMODE(stage.st_mode) == 0o700, "root staging custody refused")
+    require(Path(__file__) == STAGE / "runner.py", "script outside fixed root stage")
+    for name in ("runner.py", "app", "engine", "broker"):
+        held = (STAGE / name).lstat()
+        require(stat.S_ISREG(held.st_mode) and held.st_uid == held.st_gid == 0
+                and held.st_nlink == 1 and stat.S_IMODE(held.st_mode) == 0o600,
+                "root stage file custody refused")
     proc=os.open("/proc",os.O_RDONLY|os.O_DIRECTORY|os.O_CLOEXEC)
     try: require(fstype(proc)==0x9fa0,"procfs unqualified")
     finally: os.close(proc)
@@ -94,13 +118,13 @@ def preflight():
     finally: left.close(); right.close()
     for name in ("firecracker","jailer","tart","utmctl"):
         require(shutil.which(name) is None,"unexpected provider in PATH")
-    for path in (ROOT,CONFIG,STORE,RUN,A[2],B[2]): absent(path)
+    for path in (ROOT,CONFIG,STORE,RUN,A[2],B[2],*V3_ABSENT): absent(path)
     for name,uid,_ in (A,B):
         for lookup,key in ((pwd.getpwnam,name),(pwd.getpwuid,uid),(grp.getgrnam,name),(grp.getgrgid,uid)):
             try: lookup(key)
             except KeyError: continue
             raise RuntimeError("fixture account or group already exists")
-    print("ROOT_PRECONDITIONS=PASS initial namespaces CAP_SYS_PTRACE PIDFS SO_PEERPIDFD and absent fixture paths; no provider or KVM open",flush=True)
+    print("ROOT_PRECONDITIONS=PASS initial namespaces required capabilities PIDFS SO_PEERPIDFD root staging and absent fixture paths; no provider or KVM open",flush=True)
 
 def fresh_dir(path,mode=0o700,uid=0,gid=0):
     absent(path); path.mkdir(mode=mode)
@@ -193,8 +217,9 @@ def main():
     args=parser.parse_args()
     require(len(args.proof_sha)==40 and all(c in "0123456789abcdef" for c in args.proof_sha) and args.proof_sha==os.environ.get("GITHUB_SHA"),"unexpected workflow commit")
     preflight()
-    for name in ("app","engine","broker"):
-        static_elf(getattr(args,name),getattr(args,name+"_sha"))
+    for name in ("app", "engine", "broker"):
+        require(getattr(args, name) == STAGE / name, "source outside root stage")
+        static_elf(getattr(args, name), getattr(args, name + "_sha"))
     fresh_dir(ROOT,0o755); fresh_dir(CONFIG); os.chmod(CONFIG,0o755)
     fresh_dir(STORE); fresh_dir(RUN); os.chmod(RUN,0o755)
     for source,destination,digest in ((args.app,APP,args.app_sha),(args.engine,ENGINE,args.engine_sha),(args.broker,BROKER,args.broker_sha)):
@@ -206,6 +231,8 @@ def main():
     require(account_a.pw_gid!=account_b.pw_gid,"fixture account groups alias")
     proposal,spawn,slot,prior_paths=fixture(account_a)
     policy={"schema":"veltile.dev/host-generation-lease/v2","installation":[35]*16,"authorized_uids":[account_a.pw_uid],"certified_fresh":True,"enabled":False,"coordinator_sha256":list(bytes.fromhex(args.app_sha)),"engine_sha256":list(bytes.fromhex(args.engine_sha)),"broker_sha256":list(bytes.fromhex(args.broker_sha)),"provider":"linux_firecracker","limit":{"vcpu":8,"memory_mib":8192,"disk_bytes":8<<30}}
+    for path in V3_ABSENT:
+        absent(path)
     fresh_file(CONFIG/"enrollment.lock",b"",0o600)
     policy_path=CONFIG/"host-v2.json"
     fresh_file(policy_path,canonical(policy),0o644)
@@ -216,11 +243,38 @@ def main():
     os.replace(CONFIG/"host-v2-enabled.pending",policy_path)
     fd=os.open(CONFIG,os.O_RDONLY|os.O_DIRECTORY|os.O_CLOEXEC);os.fsync(fd);os.close(fd)
     journal=STORE/"host-v2"/"journal";anchor=STORE/"host-v2"/"ledger-tip"
-    before=(journal.read_bytes(),anchor.read_bytes(),journal.stat().st_ino,anchor.stat().st_ino)
-    require(len(before[0].splitlines())==1 and json.loads(before[0])==policy,"fresh journal is not exact zero-charge genesis")
+    def snapshot():
+        entries = []
+        for path in (journal, anchor):
+            m = path.lstat()
+            require(stat.S_ISREG(m.st_mode) and m.st_uid == m.st_gid == 0
+                    and m.st_nlink == 1 and stat.S_IMODE(m.st_mode) == 0o600,
+                    "ledger file custody refused")
+            entries.append((path.read_bytes(), m.st_dev, m.st_ino, m.st_mode))
+        require(entries[0][1:3] != entries[1][1:3], "journal aliases anchor")
+        return entries
+
+    before = snapshot()
+    genesis, tip = before[0][0], before[1][0]
+    require(genesis.endswith(b"\n") and len(genesis.splitlines()) == 1
+            and json.loads(genesis) == policy, "fresh journal is not exact zero-charge genesis")
+    header = b"VHTIP001" + bytes(policy["installation"])
+    expected_tip = (header + struct.pack(">IQ", 0, len(genesis))
+                    + hashlib.sha256(genesis[:-1]).digest() + hashlib.sha256(genesis).digest()
+                    + hashlib.sha256(header).digest())
+    require(tip == expected_tip, "anchor is not exact independent zero-event tip")
+    for path in V3_ABSENT:
+        absent(path)
     log=tempfile.TemporaryFile()
     daemon=subprocess.Popen([str(BROKER)],stdin=subprocess.DEVNULL,stdout=log,stderr=log,env={})
     daemon_pidfd=os.pidfd_open(daemon.pid)
+    def audit_snapshot(label):
+        # Positional read: the live child's shared log cursor must not move.
+        audit = os.pread(log.fileno(), 65537, 0)
+        require(len(audit) <= 65536, "broker audit overflow")
+        print(label + " bytes=" + str(len(audit)) + " sha256=" + sha(audit), flush=True)
+        print(audit.decode(errors="replace"), flush=True)
+        return audit
     try:
         end=time.monotonic()+5
         while not SOCKET.exists():
@@ -229,6 +283,10 @@ def main():
         require(stat.S_ISSOCK(SOCKET.stat().st_mode) and SOCKET.stat().st_uid==0,"wrong listener")
         def case(mode,binary=APP,accepted=True):
             rc,out,err=scoped_call([binary],account_a,canonical({"mode":mode,"proposal":proposal,"spawn":list(spawn)}))
+            print("SCENARIO_RECEIPT mode=" + mode + " rc=" + str(rc)
+                  + " stdout_sha256=" + sha(out) + " stderr_sha256=" + sha(err), flush=True)
+            if err:
+                print(err.decode(errors="replace"), flush=True)
             if accepted:
                 require(rc==0 and out==b"root-hold-scenario-qualified\n","diagnostic scenario failed: "+mode+" "+err.decode(errors="replace"))
             else:
@@ -245,23 +303,45 @@ def main():
         code="import socket; s=socket.socket(socket.AF_UNIX); s.settimeout(3); s.connect('/run/veltile/host-effect-v2.sock'); assert s.recv(1)==b''"
         rc,_,_=scoped_call(["/usr/bin/python3","-I","-c",code],account_b)
         require(rc==0,"UID2 pre-frame refusal not observed")
+    except BaseException:
+        # Evidence survives the first failed assertion. This cannot turn a
+        # failed scenario into PASS or trigger a second exchange.
+        try:
+            audit_snapshot("BROKER_AUDIT_BEFORE_CLEANUP")
+            current = snapshot()
+            print("FAILURE_LEDGER_UNCHANGED=" + str(current == before)
+                  + " JOURNAL_SHA256=" + sha(current[0][0])
+                  + " ANCHOR_SHA256=" + sha(current[1][0]), flush=True)
+            print("FAILURE_SCOPE_UNCHANGED=" + str(not slot.exists()
+                  and tuple(slot.parent.rglob("*")) == prior_paths), flush=True)
+        except Exception as diagnostic_error:
+            print("FAILURE_RECEIPT_UNAVAILABLE: " + str(diagnostic_error), flush=True)
+        raise
     finally:
-        if daemon.poll() is None:
-            try: signal.pidfd_send_signal(daemon_pidfd,signal.SIGTERM)
-            except ProcessLookupError: pass
-        require(daemon.wait(timeout=5)==0,"broker exact child failed to exit normally")
-        os.close(daemon_pidfd)
-    log.seek(0); audit=log.read(65537);require(len(audit)<=65536,"broker audit overflow");log.close()
+        try:
+            if daemon.poll() is None:
+                try: signal.pidfd_send_signal(daemon_pidfd,signal.SIGTERM)
+                except ProcessLookupError: pass
+            waited = daemon.wait(timeout=5)
+            print("BROKER_EXACT_CHILD_WAIT=" + str(waited), flush=True)
+            require(waited==0,"broker exact child failed to exit normally")
+        finally:
+            os.close(daemon_pidfd)
+            audit = audit_snapshot("BROKER_AUDIT_AFTER_CLEANUP")
+            log.close()
     lines=audit.decode().splitlines()
-    expected={"prepared_hold":2,"session_refused":1,"parent_refused":1,"pin_refused":1,"uid_refused":1,"alias_refused":1}
-    for key,count in expected.items():
-        require(lines.count("ROOT_HOLD_AUDIT "+key)==count,"missing native audit witness: "+key)
+    expected = {"opened": 5, "prepared_hold": 2, "session_refused": 1, "parent_refused": 1,
+                "pin_refused": 1, "uid_refused": 1, "alias_refused": 1}
+    observed = Counter(line for line in lines if line.startswith("ROOT_HOLD_AUDIT "))
+    require(observed == Counter({"ROOT_HOLD_AUDIT " + key: count
+                                for key, count in expected.items()}), "native audit witnesses differ")
     print("\n".join(lines))
-    after=(journal.read_bytes(),anchor.read_bytes(),journal.stat().st_ino,anchor.stat().st_ino)
-    require(before==after,"ledger or anchor changed")
+    require(before == snapshot(), "ledger or anchor changed")
+    for path in V3_ABSENT:
+        absent(path)
     require(not slot.exists() and tuple(slot.parent.rglob("*"))==prior_paths,"engine runtime namespace changed")
     require(policy_path.read_bytes()==canonical(policy),"policy changed")
-    print("ZERO_CHARGE_LEDGER_SHA256="+sha(before[0])+" ANCHOR_SHA256="+sha(before[1]))
+    print("ZERO_CHARGE_LEDGER_SHA256="+sha(genesis)+" ANCHOR_SHA256="+sha(tip))
     print("ROOT_HOLD_NATIVE_TRUST=PASS actual pinned nonroot direct client and root broker; no provider, VM, or grant")
 
 if __name__=="__main__":
