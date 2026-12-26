@@ -1,8 +1,8 @@
-name: Application ARM64 native quality
+name: Application Linux ARM64 quality recheck
 
 on:
   push:
-    branches: [ci/qualification-app-arm64-quality]
+    branches: [ci/qualification-app-arm64-quality-r2]
 
 permissions:
   contents: read
@@ -12,7 +12,7 @@ jobs:
     if: >-
       github.repository == 'veltile/vmcrate' &&
       github.event_name == 'push' &&
-      github.ref == 'refs/heads/ci/qualification-app-arm64-quality' &&
+      github.ref == 'refs/heads/ci/qualification-app-arm64-quality-r2' &&
       github.event.created == true &&
       github.run_attempt == 1
     strategy:
@@ -23,15 +23,11 @@ jobs:
             runner: ubuntu-24.04-arm
             host: aarch64-unknown-linux-gnu
             system: Linux:aarch64
-          - lane: macos-arm64
-            runner: macos-15
-            host: aarch64-apple-darwin
-            system: Darwin:arm64
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 35
     env:
-      BASE_SHA: 47dd9e26fe538f728116ce7075715b5fdef75f4a
-      PRODUCT_TREE: 9dec61e1f4340b3e455ad0be86d6890f1d74cd76
+      BASE_SHA: 27335f4a232fe59441e0ffea67c7b47f84913546
+      PRODUCT_TREE: 416c842c30e8cf13aee54bfb29201661e5213f71
       TOOLCHAIN: 1.100.1-${{ matrix.host }}
       RUST_COMMIT: 20ddd01716a87c0fcf06ae4752d85a4abc15bcdf
       EXPECTED_HOST: ${{ matrix.host }}
@@ -49,14 +45,14 @@ jobs:
         shell: bash
         run: |
           test "$GITHUB_REPOSITORY:$GITHUB_EVENT_NAME:$GITHUB_REF:$GITHUB_RUN_ATTEMPT" = \
-            "veltile/vmcrate:push:refs/heads/ci/qualification-app-arm64-quality:1"
+            "veltile/vmcrate:push:refs/heads/ci/qualification-app-arm64-quality-r2:1"
           test "$(uname -s):$(uname -m)" = "$EXPECTED_SYSTEM"
           test "$(id -u)" -ne 0
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           test "$(git show -s --format=%P HEAD)" = "$BASE_SHA"
           test -z "$(git status --porcelain --untracked-files=all)"
           file=.github/workflows/qualification-app-arm64-quality.yml
-          test "$(git diff --name-status HEAD^ HEAD -- "$file")" = "$(printf 'A\t%s' "$file")"
+          test "$(git diff --name-status HEAD^ HEAD -- "$file")" = "$(printf 'M\t%s' "$file")"
           idx=$(mktemp -d "$RUNNER_TEMP/app-product-index.XXXXXXXX")
           trap 'rm -f "$idx/index"; rmdir "$idx"' EXIT
           GIT_INDEX_FILE="$idx/index" git read-tree HEAD
