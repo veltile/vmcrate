@@ -2,7 +2,7 @@ name: Application Linux ARM64 owned metadata qualification
 
 on:
   push:
-    branches: [ci/qualification-app-arm64-owned-metadata-r1]
+    branches: [ci/qualification-app-arm64-owned-metadata-r2]
 
 permissions:
   contents: read
@@ -12,14 +12,14 @@ jobs:
     if: >-
       github.repository == 'veltile/vmcrate' &&
       github.event_name == 'push' &&
-      github.ref == 'refs/heads/ci/qualification-app-arm64-owned-metadata-r1' &&
+      github.ref == 'refs/heads/ci/qualification-app-arm64-owned-metadata-r2' &&
       github.event.created == true &&
       github.run_attempt == 1
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 40
     env:
-      BASE_SHA: 421f6cd0ea6fd72c94bc0f36104873952cb7a558
-      PRODUCT_TREE: ae22c5944d59170d0609b79d45a8beb7185bc6d4
+      BASE_SHA: dd2fc49aba8cd63f007f6d4e0d0fed26a8cfa27d
+      PRODUCT_TREE: 08bbcf7a6ecfbbb7c82cce9c6b0f212226a0f111
       TOOLCHAIN: 1.100.1-aarch64-unknown-linux-gnu
       RUST_COMMIT: 20ddd01716a87c0fcf06ae4752d85a4abc15bcdf
       LC_ALL: C
@@ -34,7 +34,7 @@ jobs:
         shell: bash
         run: |
           test "$GITHUB_REPOSITORY:$GITHUB_EVENT_NAME:$GITHUB_REF:$GITHUB_RUN_ATTEMPT" = \
-            "veltile/vmcrate:push:refs/heads/ci/qualification-app-arm64-owned-metadata-r1:1"
+            "veltile/vmcrate:push:refs/heads/ci/qualification-app-arm64-owned-metadata-r2:1"
           test "$(uname -s):$(uname -m)" = Linux:aarch64
           test "$(id -u)" -ne 0
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
@@ -128,6 +128,15 @@ jobs:
             done
             grep -Fx "test backends::micro::shim_tests::linux_mixed_metadata_and_unqualified_retirement_never_call_the_provider ... ok" "$1"
             grep -Fx "test commands::project::lifecycle::destroy_preview_tests::linux_destroy_is_on_hold_before_provider_or_registry_effects ... ok" "$1"
+            for name in linux_generic_stop_refuses_record_without_generation linux_generic_stop_refuses_degraded_followup_before_observation linux_generic_stop_cannot_accept_typed_absence_as_retirement linux_generic_stop_refuses_bare_unknown_after_stopped_state linux_delete_running_vm_preserves_both_namespaces_without_provider resources_persist_for_the_next_spawn_and_disk_refuses; do
+              grep -Fx "test backends::micro::shim_tests::$name ... ok" "$1"
+            done
+            for name in stale_manifest_never_saves_or_calls_a_provider linux_changed_workspace_link_cannot_produce_or_confirm_destroy_ticket linux_replaced_second_disk_never_admits_first_target linux_unqualified_purge_never_advances_or_dispatches_a_target; do
+              grep -Fx "test commands::project::lifecycle::destroy_preview_tests::$name ... ok" "$1"
+            done
+            for name in a_verified_running_machine_yields_the_fake_sample the_failure_knob_yields_unreachable; do
+              grep -Fx "test project_metrics_lane::$name ... ok" "$1"
+            done
           ' _ "$logs/test.txt"
           capture doc-test 4m cargo "+$TOOLCHAIN" test --workspace --locked --doc --all-features
           capture lint-audit 15m bash scripts/check.sh --lint-audit
@@ -171,7 +180,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
-          name: application-quality-linux-arm64-owned-metadata-r1
+          name: application-quality-linux-arm64-owned-metadata-r2
           path: ${{ runner.temp }}/application-quality
           if-no-files-found: warn
           retention-days: 7

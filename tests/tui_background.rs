@@ -386,6 +386,24 @@ exit 2
         micro
     }
 
+    #[cfg(target_os = "linux")]
+    fn create_linux_held_app_slot(
+        scope: &std::path::Path,
+        machine: &str,
+        owner: &str,
+    ) -> std::io::Result<()> {
+        use std::os::unix::fs::DirBuilderExt as _;
+        fs::set_permissions(scope, fs::Permissions::from_mode(0o700))?;
+        let slot = scope.join("micro-meta").join(machine);
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&slot)?;
+        let marker = slot.join("instance.conf");
+        fs::write(&marker, format!("IMAGE=fixture\nOWNER_RUN_ID={owner}\n"))?;
+        fs::set_permissions(&marker, fs::Permissions::from_mode(0o600))
+    }
+
     impl Env {
         /// One admitted micro machine `demo` in phase `phase`, a registry
         /// the test writes directly, and a fake vmicro whose answers are
@@ -413,6 +431,8 @@ exit 2
             let state = root.join("state");
             let scope = state.join("p").join(&owner[..25]);
             fs::create_dir_all(&scope).unwrap();
+            #[cfg(target_os = "linux")]
+            create_linux_held_app_slot(&scope, &machine, &owner).unwrap();
             let registry = serde_json::json!({"owner": owner, "machines": {"demo": {
                 "phase": phase, "generation": generation, "attempt_id": attempt,
                 "desired": {"image": "fixture", "digest": "fixture", "cpu": 1, "memory": 384, "exec": false}

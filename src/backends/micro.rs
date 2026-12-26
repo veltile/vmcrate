@@ -2840,43 +2840,48 @@ exit 2
             Some("stopped")
         );
 
+        assert_checked_stop_exit_contract(&dir, &cfg, backend).unwrap();
+    }
+
+    fn assert_checked_stop_exit_contract(
+        dir: &TempDir,
+        cfg: &Config,
+        backend: &MicroBackend,
+    ) -> Result<()> {
         if cfg!(target_os = "linux") {
-            let before = calls_log(&dir);
-            let refused = backend.stop_checked(&cfg, "vm-c", Duration::from_secs(5));
+            let before = calls_log(dir);
+            let refused = backend.stop_checked(cfg, "vm-c", Duration::from_secs(5));
             assert!(
-                refused
-                    .unwrap_err()
-                    .to_string()
-                    .contains("generic stop is on HOLD")
+                refused.is_err_and(|error| error.to_string().contains("generic stop is on HOLD"))
             );
-            assert_eq!(calls_log(&dir), before);
-            return;
+            assert_eq!(calls_log(dir), before);
+            return Ok(());
         }
         // Status explicitly confirms absence; an idempotent stop has no
         // provider stop call to confuse with the same numeric exit.
-        let calls_before = calls_log(&dir)
+        let calls_before = calls_log(dir)
             .lines()
             .filter(|line| line.starts_with("stop "))
             .count();
-        backend
-            .stop_checked(&cfg, "vm-c", Duration::from_secs(5))
-            .unwrap();
+        backend.stop_checked(cfg, "vm-c", Duration::from_secs(5))?;
         assert_eq!(
-            calls_log(&dir)
+            calls_log(dir)
                 .lines()
                 .filter(|line| line.starts_with("stop "))
                 .count(),
             calls_before
         );
         // A stop-command failure is not an absence observation.
-        fs::write(fake_dir(&dir).join("state.vm-c"), "stopped").unwrap();
-        set_mode(&dir, "mode-stop-exit", "126");
+        fs::write(fake_dir(dir).join("state.vm-c"), "stopped")?;
+        set_mode(dir, "mode-stop-exit", "126");
         let err = backend
-            .stop_checked(&cfg, "vm-c", Duration::from_secs(5))
-            .unwrap_err()
+            .stop_checked(cfg, "vm-c", Duration::from_secs(5))
+            .err()
+            .context("expected a protocol refusal")?
             .to_string();
         assert!(err.contains("protocol violation"), "{err}");
-        clear_mode(&dir, "mode-stop-exit");
+        clear_mode(dir, "mode-stop-exit");
+        Ok(())
     }
 
     #[test]
@@ -2909,12 +2914,19 @@ exit 2
         let inst = read_instance(&cfg, "vm-r").unwrap();
         assert_eq!(inst["CPU"], "6");
 
-        // set_resources on a ghost fails closed
+        // A ghost has no held application slot; no state or provider effect.
+        let calls_before = calls_log(&dir);
         let err = backend
             .set_resources(&cfg, "ghost", "2", "1024")
             .unwrap_err()
             .to_string();
-        assert!(err.contains("not a micro instance"), "{err}");
+        if cfg!(target_os = "linux") {
+            assert!(err.contains("Linux app metadata slot is missing"), "{err}");
+        } else {
+            assert!(err.contains("not a micro instance"), "{err}");
+        }
+        assert!(!app_instance_dir(&cfg, "ghost").exists());
+        assert_eq!(calls_log(&dir), calls_before);
 
         // vmicro owns the disk layer: resizing refuses
         let err = backend
@@ -3005,27 +3017,7 @@ exit 2
         let sentinel = engine.join("engine-evidence");
         fs::write(&sentinel, b"retained").unwrap();
         let calls_before = calls_log(&dir);
-        let generic_stop = MICRO.stop_checked(&cfg, name, Duration::from_secs(1));
-        assert!(
-            generic_stop
-                .unwrap_err()
-                .to_string()
-                .contains("generic stop is on HOLD")
-        );
-        let purge = purge_bound(&cfg, name, "owner", "generation", "attempt", "disk");
-        assert!(
-            purge
-                .unwrap_err()
-                .to_string()
-                .contains("retirement is on HOLD")
-        );
-        let delete = MICRO.delete_checked_timeout(&cfg, name, Duration::from_secs(1));
-        assert!(
-            delete
-                .unwrap_err()
-                .to_string()
-                .contains("retirement is on HOLD")
-        );
+        assert_linux_unqualified_teardown_held(&cfg, name);
         let legacy = engine.join(INSTANCE_FILE);
         fs::write(&legacy, b"foreign sentinel").unwrap();
         assert!(registry_slot_vacant(&cfg, name).is_err());
@@ -3043,6 +3035,103 @@ exit 2
         assert_eq!(fs::read(&legacy).unwrap(), b"foreign sentinel");
         assert_eq!(fs::read(&sentinel).unwrap(), b"retained");
         assert_eq!(calls_log(&dir), calls_before);
+    }
+
+    #[cfg(target_os = "linux")]
+    fn assert_linux_unqualified_teardown_held(cfg: &Config, name: &str) {
+        let generic_stop = MICRO.stop_checked(cfg, name, Duration::from_secs(1));
+        assert!(
+            generic_stop.is_err_and(|error| error.to_string().contains("generic stop is on HOLD"))
+        );
+        let purge = purge_bound(cfg, name, "owner", "generation", "attempt", "disk");
+        assert!(purge.is_err_and(|error| error.to_string().contains("retirement is on HOLD")));
+        let delete = MICRO.delete_checked_timeout(cfg, name, Duration::from_secs(1));
+        assert!(delete.is_err_and(|error| error.to_string().contains("retirement is on HOLD")));
+    }
+
+    // The old generic-Stop cases remain executable on non-Linux hosts.
+    // On Linux each equivalent fixture now proves refusal before the
+    // shim can report (or act upon) an unqualified observation.
+    #[cfg(target_os = "linux")]
+    fn assert_linux_generic_stop_held(state: &str, modes: &[(&str, &str)]) -> Result<()> {
+        let dir = tmpdir("micro-linux-stop-fixture");
+        write_shim(&dir);
+        let cfg = new_cfg(&dir);
+        let image = local_image(&dir);
+        let name = "vm-stop-held";
+        MICRO.clone(&cfg, &image.to_string_lossy(), name)?;
+        let fake_state = fake_dir(&dir).join(format!("state.{name}"));
+        fs::write(&fake_state, state)?;
+        for &(mode, value) in modes {
+            set_mode(&dir, mode, value);
+        }
+        let app = app_instance_path(&cfg, name);
+        let before = fs::read(&app)?;
+        let engine = instance_dir(&cfg, name);
+        fs::create_dir_all(&engine)?;
+        let disk = engine.join("provider-evidence");
+        fs::write(&disk, b"retained")?;
+        let calls = calls_log(&dir);
+        let refusal = MICRO.stop_checked(&cfg, name, Duration::from_secs(5));
+        assert!(refusal.is_err_and(|error| error.to_string().contains("generic stop is on HOLD")));
+        assert_eq!(fs::read(&app)?, before);
+        assert_eq!(fs::read(&disk)?, b"retained");
+        assert_eq!(fs::read_to_string(&fake_state)?, state);
+        assert_eq!(calls_log(&dir), calls);
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_generic_stop_refuses_record_without_generation() {
+        assert_linux_generic_stop_held("running", &[("mode-no-generation", "1")]).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_generic_stop_refuses_degraded_followup_before_observation() {
+        for followup in ["agent_unreachable", "process_unknown", "unknown", "absent"] {
+            assert_linux_generic_stop_held("running", &[("mode-status-followup", followup)])
+                .unwrap();
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_generic_stop_cannot_accept_typed_absence_as_retirement() {
+        assert_linux_generic_stop_held("running", &[("mode-status-followup", "confirmed_absent")])
+            .unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_generic_stop_refuses_bare_unknown_after_stopped_state() {
+        assert_linux_generic_stop_held("stopped", &[("mode-stop-exit", "129")]).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_delete_running_vm_preserves_both_namespaces_without_provider() {
+        let dir = tmpdir("micro-linux-delete");
+        write_shim(&dir);
+        let cfg = new_cfg(&dir);
+        let image = local_image(&dir);
+        let name = "vm-d";
+        MICRO.clone(&cfg, &image.to_string_lossy(), name).unwrap();
+        set_mode(&dir, "state.vm-d", "running");
+        let app = app_instance_path(&cfg, name);
+        let before = fs::read(&app).unwrap();
+        let engine = instance_dir(&cfg, name);
+        fs::create_dir_all(&engine).unwrap();
+        let disk = engine.join("provider-evidence");
+        fs::write(&disk, b"retained").unwrap();
+        let calls = calls_log(&dir);
+        let refusal = MICRO.delete_checked_timeout(&cfg, name, Duration::from_secs(5));
+        assert!(refusal.is_err_and(|error| error.to_string().contains("retirement is on HOLD")));
+        MICRO.delete(&cfg, name);
+        assert_eq!(fs::read(&app).unwrap(), before);
+        assert_eq!(fs::read(&disk).unwrap(), b"retained");
+        assert_eq!(calls_log(&dir), calls);
     }
 
     /// The `state_checked` deadline is honored (a stalled vmicro cannot

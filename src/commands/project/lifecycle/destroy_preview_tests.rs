@@ -44,6 +44,7 @@ fn empty_preview_cannot_create_project_state_or_a_ticket() {
     assert!(!parent.state.dir.exists());
 }
 
+#[cfg(not(target_os = "linux"))]
 #[test]
 fn stale_manifest_never_saves_or_calls_a_provider() {
     let fixture = populated_fixture();
@@ -56,6 +57,19 @@ fn stale_manifest_never_saves_or_calls_a_provider() {
     assert_eq!(result.rows, [] as [String; 0]);
     assert!(!fixture.purges.exists());
     assert_eq!(fs::read(registry).unwrap(), before);
+}
+
+// An old ticket must not bypass Linux retirement HOLD, even if a stale
+// UI confirmation is carried across a manifest edit.
+#[cfg(target_os = "linux")]
+#[test]
+fn stale_manifest_never_saves_or_calls_a_provider() {
+    let fixture = populated_fixture();
+    let registry = fixture.scope.ctx.state.dir.join("project.json");
+    let before = fs::read(&registry).unwrap();
+    let legacy_ticket = held_linux_ticket(&fixture).unwrap();
+    fs::write(&fixture.manifest, format!("{}# edit\n", manifest_bytes())).unwrap();
+    assert_linux_destroy_confirm_held(&fixture, &legacy_ticket, &before).unwrap();
 }
 
 #[test]
@@ -120,8 +134,21 @@ exit 2
         let generation = "b".repeat(32);
         let disk_id = "d".repeat(32);
         let digest = format!("sha256:{}", "a".repeat(64));
+        #[cfg(target_os = "linux")]
+        let marker = {
+            use std::os::unix::fs::DirBuilderExt as _;
+            let app = scope.ctx.state.dir.join("micro-meta").join(name);
+            fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(&app)
+                .unwrap();
+            app.join("instance.conf")
+        };
+        #[cfg(not(target_os = "linux"))]
+        let marker = instance.join("instance.conf");
         fs::write(
-            instance.join("instance.conf"),
+            &marker,
             format!(
                 "OWNER_RUN_ID={}\nIMAGE_DIGEST={digest}\nDELEGATION={}\n",
                 scope.owner,
@@ -129,6 +156,8 @@ exit 2
             ),
         )
         .unwrap();
+        #[cfg(target_os = "linux")]
+        fs::set_permissions(&marker, fs::Permissions::from_mode(0o600)).unwrap();
         fs::write(
             instance.join("disk.json"),
             serde_json::json!({"disk_id":disk_id}).to_string(),
@@ -246,6 +275,109 @@ fn linux_destroy_is_on_hold_before_provider_or_registry_effects() {
     assert_eq!(fs::read(&fixture.disk).unwrap(), disk_before);
     assert_eq!(fs::read(&jail_disk).unwrap(), disk_before);
     assert!(!fixture.purges.exists());
+}
+
+#[cfg(target_os = "linux")]
+fn held_linux_ticket(fixture: &Populated) -> Result<ProjectDestroyPreview> {
+    let scope = &fixture.scope;
+    Ok(ProjectDestroyPreview {
+        scope: ProjectScopeKey(scope.manifest.clone()),
+        targets: vec!["worker".into(), "worker-two".into()],
+        proof: DestroyProof {
+            scope: scope.manifest.clone(),
+            state_root: scope.ctx.state.dir.canonicalize()?,
+            micro_bin: scope.ctx.cfg.micro_bin.clone(),
+            fingerprint: manifest_snapshot(scope)?.fingerprint,
+            // No owned Linux retirement revision can be issued yet.
+            revisions: Vec::new(),
+        },
+    })
+}
+
+#[cfg(target_os = "linux")]
+fn assert_linux_destroy_confirm_held(
+    fixture: &Populated,
+    ticket: &ProjectDestroyPreview,
+    before: &[u8],
+) -> Result<()> {
+    // Even the initial provider probe is impossible; the retirement guard
+    // must give its own error without advancing either registry row.
+    fs::remove_file(&fixture.parent.cfg.micro_bin)?;
+    let result = project_destroy_confirm(&fixture.parent, ticket);
+    assert!(
+        result
+            .result
+            .is_err_and(|error| error.to_string().contains("retirement is on HOLD"))
+    );
+    assert!(result.rows.is_empty());
+    assert!(!fixture.purges.exists());
+    assert_eq!(
+        fs::read(fixture.scope.ctx.state.dir.join("project.json"))?,
+        before
+    );
+    assert!(
+        fixture
+            .scope
+            .ctx
+            .state
+            .dir
+            .join("micro-meta/worker/instance.conf")
+            .is_file()
+    );
+    assert!(
+        fixture
+            .scope
+            .ctx
+            .state
+            .dir
+            .join("micro-meta/worker-two/instance.conf")
+            .is_file()
+    );
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn linux_changed_workspace_link_cannot_produce_or_confirm_destroy_ticket() {
+    let fixture = populated_fixture();
+    let link = fixture.disk.with_extension("jail-disk.ext4");
+    fs::hard_link(&fixture.disk, &link).unwrap();
+    let before = fs::read(fixture.scope.ctx.state.dir.join("project.json")).unwrap();
+    let ticket = held_linux_ticket(&fixture).unwrap();
+    let preview = project_destroy_preview(&fixture.parent, &fixture.manifest);
+    assert!(
+        preview
+            .err()
+            .is_some_and(|error| error.to_string().contains("retirement is on HOLD"))
+    );
+    fs::remove_file(&link).unwrap();
+    assert_linux_destroy_confirm_held(&fixture, &ticket, &before).unwrap();
+    assert_eq!(fs::read(&fixture.disk).unwrap(), b"disk");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn linux_replaced_second_disk_never_admits_first_target() {
+    let fixture = populated_fixture();
+    let before = fs::read(fixture.scope.ctx.state.dir.join("project.json")).unwrap();
+    let ticket = held_linux_ticket(&fixture).unwrap();
+    let replacement = fixture.disk.with_extension("replacement");
+    fs::write(&replacement, b"replacement bytes").unwrap();
+    fs::rename(replacement, &fixture.disk).unwrap();
+    assert_linux_destroy_confirm_held(&fixture, &ticket, &before).unwrap();
+    assert_eq!(fs::read(fixture.disk).unwrap(), b"replacement bytes");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn linux_unqualified_purge_never_advances_or_dispatches_a_target() {
+    let fixture = populated_fixture();
+    let before = fs::read(fixture.scope.ctx.state.dir.join("project.json")).unwrap();
+    let ticket = held_linux_ticket(&fixture).unwrap();
+    assert_linux_destroy_confirm_held(&fixture, &ticket, &before).unwrap();
+    let state = fixture.scope.read().unwrap();
+    assert_eq!(state.machines["worker"].phase, Phase::Stopped);
+    assert_eq!(state.machines["worker-two"].phase, Phase::Stopped);
 }
 
 #[test]

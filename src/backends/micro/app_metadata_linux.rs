@@ -68,7 +68,7 @@ fn make_root(path: &Path) -> Result<File> {
     let parent = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
+        .unwrap_or_else(|| Path::new("."));
     let parent =
         open_named_directory(parent).context("Linux app state parent is absent or aliased")?;
     require_local_ext(&parent)?;
