@@ -1,6 +1,5 @@
 //! Validate and normalize parsed manifests in stable diagnostic order.
 
-use super::API_VERSION;
 use super::LoadError;
 use super::PolicyLayer;
 use super::ProjectDocument;
@@ -10,6 +9,7 @@ use super::schema::MachineRaw;
 use super::schema::ProjectDocumentRaw;
 use super::schema::RouteRaw;
 use super::topology::validate_dependencies;
+use super::{API_VERSION, DriverName, classify_driver, valid_machine_name};
 
 /// Validate an already-parsed raw document (also the unit-test seam).
 pub(super) fn validate(raw: ProjectDocumentRaw) -> Result<ProjectDocument, LoadError> {
@@ -56,7 +56,7 @@ fn validate_identity<'a>(
     seen: &mut Vec<&'a str>,
     violations: &mut Vec<Violation>,
 ) {
-    if crate::security::check_vm_name(&machine.name).is_err() {
+    if !valid_machine_name(&machine.name) {
         violations.push(Violation::new(
             format!("{prefix}.name"),
             "invalid_machine_name",
@@ -177,7 +177,7 @@ fn validate_target_and_edges(machine: &MachineRaw, prefix: &str, violations: &mu
     }
     let mut seen_dependencies: Vec<&str> = Vec::new();
     for dependency in &machine.depends_on {
-        if crate::security::check_vm_name(dependency).is_err() {
+        if !valid_machine_name(dependency) {
             violations.push(Violation::new(
                 format!("{prefix}.dependsOn"),
                 "invalid_dependency_name",
@@ -213,7 +213,7 @@ fn validate_routes(machines: &[MachineRaw], routes: &[RouteRaw], violations: &mu
             ));
         }
         for (side, endpoint) in [("from", &route.from), ("to", &route.to)] {
-            if crate::security::check_vm_name(endpoint).is_err() {
+            if !valid_machine_name(endpoint) {
                 violations.push(Violation::new(
                     format!("{field}.{side}"),
                     "invalid_route_endpoint",
@@ -285,27 +285,23 @@ fn validate_driver(machine: &MachineRaw, prefix: &str, violations: &mut Vec<Viol
     if let Some(driver) = &machine.driver {
         // Known-but-unavailable drivers are HOST facts, not typos: the
         // spelling parses, this host does not provide the runtime.
-        let known = crate::backends::BackendKind::parse(driver);
-        if crate::backends::BackendKind::removed_backend_error(driver).is_some() {
-            violations.push(Violation::new(
+        match classify_driver(driver) {
+            DriverName::Removed => violations.push(Violation::new(
                 format!("{prefix}.driver"),
                 "driver_removed",
                 PolicyLayer::Host,
-            ));
-        } else if known == Some(crate::backends::BackendKind::Avf)
-            || known == Some(crate::backends::BackendKind::Qemu)
-        {
-            violations.push(Violation::new(
+            )),
+            DriverName::Avf | DriverName::Qemu => violations.push(Violation::new(
                 format!("{prefix}.driver"),
                 "driver_reserved",
                 PolicyLayer::Host,
-            ));
-        } else if known.is_none() && driver != "utm" {
-            violations.push(Violation::new(
+            )),
+            DriverName::Unknown => violations.push(Violation::new(
                 format!("{prefix}.driver"),
                 "unknown_driver",
                 PolicyLayer::Project,
-            ));
+            )),
+            DriverName::Tart | DriverName::Micro | DriverName::HyperV | DriverName::Utm => {}
         }
     }
 }

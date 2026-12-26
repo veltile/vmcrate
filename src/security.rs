@@ -15,11 +15,7 @@ use anyhow::{Result, bail};
 /// a file name or inside a guest shell snippet: VM names, SSH users. The
 /// first character may not be `.` or `-` (no dotfiles, no option-like names).
 fn valid_token(name: &str) -> bool {
-    !name.is_empty()
-        && name.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
-        && name
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+    project_spec::valid_name_token(name)
 }
 
 /// A VM name becomes a file name under the state dir (`<name>.conf`) and is

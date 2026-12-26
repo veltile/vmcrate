@@ -1,0 +1,17 @@
+[package]
+name = "veltile-project-spec"
+version = "0.1.6"
+edition = "2024"
+description = "Pure declarative Veltile project specification and scoped Create validation"
+repository = "https://github.com/veltile/vmcrate"
+license = "MIT OR Apache-2.0"
+
+[lib]
+name = "project_spec"
+
+[lints]
+workspace = true
+
+[dependencies]
+sha2 = "=0.10.9"
+yaml-rust2 = "=0.10.4"

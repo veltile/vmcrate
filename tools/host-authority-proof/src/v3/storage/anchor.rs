@@ -1,5 +1,7 @@
 //! Separate v3 durable tip history. Neither file may catch up the other
 //! after a crash. Paired rollback is outside the local model.
+#[cfg(all(test, target_os = "linux", target_arch = "aarch64"))]
+mod dispatcher;
 use super::{MAX_EVENTS, sync};
 use crate::ledger::Digest;
 use crate::{Decision, Refusal};
