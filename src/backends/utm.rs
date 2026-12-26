@@ -156,6 +156,10 @@ impl OwnedImport {
     }
 
     #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+    #[allow(
+        clippy::unused_self,
+        reason = "keep the receipt-bound API; the unsupported host must not inspect or dispatch"
+    )]
     pub(crate) fn observe(&self, _timeout: Duration) -> Result<&'static str> {
         exit::fail(
             Failure::Unsupported,

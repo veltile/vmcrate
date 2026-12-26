@@ -72,11 +72,12 @@ fn a_forced_stop_of_a_live_utm_machine_refuses_before_any_record_change() {
         .downcast_ref::<exit::CommandError>()
         .expect("the force refusal must carry its typed failure");
     assert_eq!(typed.failure, Failure::Unsupported);
-    assert!(
-        typed.message.contains("never uses force"),
-        "{}",
-        typed.message
-    );
+    let reason = if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        "never uses force"
+    } else {
+        "requires a macOS/arm64 host"
+    };
+    assert!(typed.message.contains(reason), "{}", typed.message);
     // The refusal is a policy refusal before any effect: the phase was
     // never moved to `Stopping` and the registry is byte-identical.
     assert_eq!(fs::read(&registry).unwrap(), before);
