@@ -1,8 +1,8 @@
-name: Application Linux ARM64 owned checked Stop rehearsal qualification
+name: Application Linux ARM64 durable Stop admission rehearsal qualification
 
 on:
   push:
-    branches: [ci/qualification-app-arm64-owned-checked-stop-r2]
+    branches: [ci/qualification-app-arm64-owned-durable-stop-r1]
 
 permissions:
   contents: read
@@ -12,14 +12,14 @@ jobs:
     if: >-
       github.repository == 'veltile/vmcrate' &&
       github.event_name == 'push' &&
-      github.ref == 'refs/heads/ci/qualification-app-arm64-owned-checked-stop-r2' &&
+      github.ref == 'refs/heads/ci/qualification-app-arm64-owned-durable-stop-r1' &&
       github.event.created == true &&
       github.run_attempt == 1
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 40
     env:
-      BASE_SHA: 6a598b424ba4f676b65778b979f12e94f173d091
-      PRODUCT_TREE: 3bf125de3aa8aadfbb117de59968e53c239ec060
+      BASE_SHA: 7b56cb7ef830700fa410ab0d0153c3664b99d5ab
+      PRODUCT_TREE: 0111fc109edd2fe74c04999ca3005481fbe3bab1
       TOOLCHAIN: 1.100.1-aarch64-unknown-linux-gnu
       RUST_COMMIT: 20ddd01716a87c0fcf06ae4752d85a4abc15bcdf
       LC_ALL: C
@@ -34,7 +34,7 @@ jobs:
         shell: bash
         run: |
           test "$GITHUB_REPOSITORY:$GITHUB_EVENT_NAME:$GITHUB_REF:$GITHUB_RUN_ATTEMPT" = \
-            "veltile/vmcrate:push:refs/heads/ci/qualification-app-arm64-owned-checked-stop-r2:1"
+            "veltile/vmcrate:push:refs/heads/ci/qualification-app-arm64-owned-durable-stop-r1:1"
           test "$(uname -s):$(uname -m)" = Linux:aarch64
           test "$(id -u)" -ne 0
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
@@ -69,6 +69,7 @@ jobs:
           printf 'Retirement R1 run 51985456732 commit 4577820487791e41fec251accdbcc8640ab8d873 product 8ea1f405f1c407d5edc7ecca6fbd93f9fb59a597 passed all 328 tests, exact 19 targets, inventory, doc tests, SBOM and spelling; strict lint alone failed with eleven diagnostics. R2 fixes observed style errors without changing test names, evidence schemas or enabling provider calls. Exact R1 passing-test-line SHA256 f36c1c9469ba0a1c326482b8d476e1e7d0661306f02b3769854ecc304125f31f.\n' >> "$logs/inventory-transition.txt"
           printf 'Retirement R2 exact native run51986207408 commit1373c752ee8f2e167a9a06f96597efebfafdec02 product846f4d104db6c0d39e9e0ba8a71eaa21c63185f9 all gates green, 328 passed (258 library +70 other), sorted exact passing-test-line SHA256 f36c1c9469ba0a1c326482b8d476e1e7d0661306f02b3769854ecc304125f31f. Fifteen additive checked Stop rehearsal tests expected: 343 total/273 library/19 targets. Test-only; production Stop/Purge and growth remain on HOLD.\n' >> "$logs/inventory-transition.txt"
           printf 'Checked Stop R1 run51987303125 commit6a598b424ba4f676b65778b979f12e94f173d091 product cc65060ab9df06f901d2ee9366a2b0310da7bc9d passed all343 tests, exact19 targets, all nested names, inventory, doc, SBOM and spelling. Strict lint alone failed in a test fixture; one-line R2 explicit LaunchEvents default, same test names and coverage. Actual R1 complete passing-test-line SHA256 ea191497526f0174f75cd38f5c88042d6756cc0d56cdadc78037387c45b52457.\n' >> "$logs/inventory-transition.txt"
+          printf 'Checked Stop R2 exact native run51987820328 commit7b56cb7ef830700fa410ab0d0153c3664b99d5ab product3bf125de3aa8aadfbb117de59968e53c239ec060 all gates green, 343 passed (273 library +70 other), sorted exact passing-test-line SHA256 ea191497526f0174f75cd38f5c88042d6756cc0d56cdadc78037387c45b52457. Eight additive durable Stop admission rehearsal tests expected: 351 total/281 library/19 targets. Test-only; no project caller, provider or production activation.\n' >> "$logs/inventory-transition.txt"
           {
             uname -srm
             id -u
@@ -202,15 +203,43 @@ jobs:
               grep -Fx "$expected" "$1"
             done < "$2"
           ' _ "$logs/test.txt" "$logs/checked-stop-test-names.txt"
-          capture owned-checked-stop-inventory 2m bash -ec '
+          printf '%s\n' \
+            'test backends::micro::app_metadata_linux::launch_evidence::durable_admission::tests::durable_stop_fresh_is_exclusive_and_uncertain_replay_never_resends ... ok' \
+            'test backends::micro::app_metadata_linux::launch_evidence::durable_admission::tests::durable_stop_held_app_marker_and_journal_replacement_cannot_revalidate ... ok' \
+            'test backends::micro::app_metadata_linux::launch_evidence::durable_admission::tests::durable_stop_invalid_active_admission_cannot_create_journal ... ok' \
+            'test backends::micro::app_metadata_linux::launch_evidence::durable_admission::tests::durable_stop_partial_foreign_and_linked_records_are_preserved ... ok' \
+            'test backends::micro::app_metadata_linux::launch_evidence::durable_admission::tests::durable_stop_recovers_only_exact_v3_without_new_admission ... ok' \
+            'test backends::micro::app_metadata_linux::launch_evidence::durable_admission::tests::durable_stop_recovery_refuses_wrong_seal_and_same_bytes_intent_replacement ... ok' \
+            'test backends::micro::app_metadata_linux::launch_evidence::durable_admission::tests::durable_stop_rejects_stale_boot_pid_commit_owner_pin_and_operation ... ok' \
+            'test backends::micro::app_metadata_linux::launch_evidence::durable_admission::tests::durable_stop_replaced_commit_and_valid_successor_v3_cannot_recover ... ok' \
+            > "$logs/durable-stop-test-names.txt"
+          capture owned-durable-stop-regressions 2m bash -ec '
+            test "$(wc -l < "$2")" -eq 8
+            test "$(LC_ALL=C sort -u "$2" | wc -l)" -eq 8
+            printf "%s  %s\n" "02cfc97583b4d87ef2eecbc75daf637da695cf3dafa1b883822cad39018be667" "$2" | sha256sum -c -
+            while IFS= read -r expected; do
+              test "$(grep -Fxc "$expected" "$1")" -eq 1
+              grep -Fx "$expected" "$1"
+            done < "$2"
+          ' _ "$logs/test.txt" "$logs/durable-stop-test-names.txt"
+          capture owned-durable-stop-inventory 2m bash -ec '
             grep -E "^test .* \.\.\. ok$" "$1" | LC_ALL=C sort > "$2/all-passing-test-names.txt"
-            test "$(wc -l < "$2/all-passing-test-names.txt")" -eq 343
-            test "$(LC_ALL=C sort -u "$2/all-passing-test-names.txt" | wc -l)" -eq 343
-            printf "%s  %s\n" "ea191497526f0174f75cd38f5c88042d6756cc0d56cdadc78037387c45b52457" "$2/all-passing-test-names.txt" | sha256sum -c -
-            grep -Fvx -f "$2/checked-stop-test-names.txt" "$2/all-passing-test-names.txt" > "$2/retirement-passing-test-names.txt"
+            test "$(wc -l < "$2/all-passing-test-names.txt")" -eq 351
+            test "$(LC_ALL=C sort -u "$2/all-passing-test-names.txt" | wc -l)" -eq 351
+            printf "%s  %s\n" "6cc6fcb0f5dbd67f6122b27bb0f49f70d091a6c68029ba582e7b687b17f5999f" "$2/all-passing-test-names.txt" | sha256sum -c -
+            grep -Fvx -f "$2/durable-stop-test-names.txt" "$2/all-passing-test-names.txt" > "$2/checked-stop-passing-test-names.txt"
+            test "$(wc -l < "$2/checked-stop-passing-test-names.txt")" -eq 343
+            printf "%s  %s\n" "ea191497526f0174f75cd38f5c88042d6756cc0d56cdadc78037387c45b52457" "$2/checked-stop-passing-test-names.txt" | sha256sum -c -
+            python3 -I -c "import json,sys; d=json.load(open(sys.argv[1])); c=d[\"counts\"]; expected=json.loads(sys.argv[2]); assert not d[\"parse_errors\"]; assert len(c)==19; assert {k:v[\"passed\"] for k,v in c.items()}==expected; assert not any(v[\"failed\"] or v[\"results\"]!=1 for v in c.values()); assert sum(expected.values())==351; print(\"19 exact targets, 281 library, 351 total; 343 exact prior names plus eight durable Stop rehearsal\")" "$2/target-counts.txt" "$3"
+          ' _ "$logs/test.txt" "$logs" '{"bin:vmcrate":0,"lib:vmcrate":281,"test:cli":2,"test:guest_transport":5,"test:legacy_removed":5,"test:micro_integrity":0,"test:operation_locks":3,"test:project_admission_fence":0,"test:project_agent_unreachable":0,"test:project_beta":3,"test:project_cli_ux":8,"test:project_observation_ux":4,"test:project_recovery":0,"test:project_tart":0,"test:project_tart_unlisted":0,"test:project_tui_ux":15,"test:project_unrecorded_start":0,"test:tui_background":25,"test:utm_project_preview":0}'
+          capture owned-checked-stop-inventory 2m bash -ec '
+            test "$(wc -l < "$2/checked-stop-passing-test-names.txt")" -eq 343
+            test "$(LC_ALL=C sort -u "$2/checked-stop-passing-test-names.txt" | wc -l)" -eq 343
+            printf "%s  %s\n" "ea191497526f0174f75cd38f5c88042d6756cc0d56cdadc78037387c45b52457" "$2/checked-stop-passing-test-names.txt" | sha256sum -c -
+            grep -Fvx -f "$2/checked-stop-test-names.txt" "$2/checked-stop-passing-test-names.txt" > "$2/retirement-passing-test-names.txt"
             test "$(wc -l < "$2/retirement-passing-test-names.txt")" -eq 328
             printf "%s  %s\n" "f36c1c9469ba0a1c326482b8d476e1e7d0661306f02b3769854ecc304125f31f" "$2/retirement-passing-test-names.txt" | sha256sum -c -
-            python3 -I -c "import json,sys; d=json.load(open(sys.argv[1])); c=d[\"counts\"]; expected=json.loads(sys.argv[2]); assert not d[\"parse_errors\"]; assert len(c)==19; assert {k:v[\"passed\"] for k,v in c.items()}==expected; assert not any(v[\"failed\"] or v[\"results\"]!=1 for v in c.values()); assert sum(expected.values())==343; print(\"19 exact targets, 273 library, 343 total; 328 exact prior names plus 15 checked Stop rehearsal\")" "$2/target-counts.txt" "$3"
+            python3 -I -c "import json,sys; d=json.load(open(sys.argv[1])); c=d[\"counts\"]; expected=json.loads(sys.argv[2]); assert not d[\"parse_errors\"]; assert len(c)==19; actual={k:v[\"passed\"] for k,v in c.items()}; actual[\"lib:vmcrate\"]-=8; assert actual==expected; assert not any(v[\"failed\"] or v[\"results\"]!=1 for v in c.values()); assert sum(expected.values())==343; print(\"19 exact targets, 273 library, 343 total; 328 exact prior names plus 15 checked Stop rehearsal\")" "$2/target-counts.txt" "$3"
           ' _ "$logs/test.txt" "$logs" '{"bin:vmcrate":0,"lib:vmcrate":273,"test:cli":2,"test:guest_transport":5,"test:legacy_removed":5,"test:micro_integrity":0,"test:operation_locks":3,"test:project_admission_fence":0,"test:project_agent_unreachable":0,"test:project_beta":3,"test:project_cli_ux":8,"test:project_observation_ux":4,"test:project_recovery":0,"test:project_tart":0,"test:project_tart_unlisted":0,"test:project_tui_ux":15,"test:project_unrecorded_start":0,"test:tui_background":25,"test:utm_project_preview":0}'
           capture owned-retirement-inventory 2m bash -ec '
             test "$(wc -l < "$2/retirement-passing-test-names.txt")" -eq 328
@@ -219,7 +248,7 @@ jobs:
             grep -Fvx -f "$2/retirement-test-names.txt" "$2/retirement-passing-test-names.txt" > "$2/readiness-passing-test-names.txt"
             test "$(wc -l < "$2/readiness-passing-test-names.txt")" -eq 320
             printf "%s  %s\n" "36220216bd67375b990b342b29ae851ed7a5874ceed794cb5f903f9ffe5152be" "$2/readiness-passing-test-names.txt" | sha256sum -c -
-            python3 -I -c "import json,sys; d=json.load(open(sys.argv[1])); c=d[\"counts\"]; expected=json.loads(sys.argv[2]); assert not d[\"parse_errors\"]; assert len(c)==19; actual={k:v[\"passed\"] for k,v in c.items()}; actual[\"lib:vmcrate\"]-=15; assert actual==expected; assert not any(v[\"failed\"] or v[\"results\"]!=1 for v in c.values()); assert sum(expected.values())==328; print(\"19 exact targets, 258 library, 328 total; 320 exact prior names plus eight retirement\")" "$2/target-counts.txt" "$3"
+            python3 -I -c "import json,sys; d=json.load(open(sys.argv[1])); c=d[\"counts\"]; expected=json.loads(sys.argv[2]); assert not d[\"parse_errors\"]; assert len(c)==19; actual={k:v[\"passed\"] for k,v in c.items()}; actual[\"lib:vmcrate\"]-=23; assert actual==expected; assert not any(v[\"failed\"] or v[\"results\"]!=1 for v in c.values()); assert sum(expected.values())==328; print(\"19 exact targets, 258 library, 328 total; 320 exact prior names plus eight retirement\")" "$2/target-counts.txt" "$3"
           ' _ "$logs/test.txt" "$logs" '{"bin:vmcrate":0,"lib:vmcrate":258,"test:cli":2,"test:guest_transport":5,"test:legacy_removed":5,"test:micro_integrity":0,"test:operation_locks":3,"test:project_admission_fence":0,"test:project_agent_unreachable":0,"test:project_beta":3,"test:project_cli_ux":8,"test:project_observation_ux":4,"test:project_recovery":0,"test:project_tart":0,"test:project_tart_unlisted":0,"test:project_tui_ux":15,"test:project_unrecorded_start":0,"test:tui_background":25,"test:utm_project_preview":0}'
           capture owned-readiness-inventory 2m bash -ec '
             test "$(wc -l < "$2/readiness-passing-test-names.txt")" -eq 320
@@ -271,7 +300,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
-          name: application-quality-linux-arm64-owned-checked-stop-r2
+          name: application-quality-linux-arm64-owned-durable-stop-r1
           path: ${{ runner.temp }}/application-quality
           if-no-files-found: warn
           retention-days: 7

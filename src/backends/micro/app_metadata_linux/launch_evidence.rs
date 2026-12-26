@@ -773,6 +773,9 @@ fn own_history_leaf(machine: &str, leaf: &str) -> bool {
 }
 
 #[cfg(test)]
+pub(in crate::backends::micro) mod durable_admission;
+
+#[cfg(test)]
 mod retirement;
 
 #[cfg(test)]
