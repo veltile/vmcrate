@@ -89,6 +89,9 @@ pub(in crate::commands) struct MachineRun {
     phase: Phase,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     utm_import: Option<crate::backends::utm::OwnedImport>,
+    #[cfg(all(test, target_os = "linux"))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    checked_stop: Option<crate::backends::micro::checked_stop::durable::StoredStop>,
     #[serde(default)]
     launch_events: crate::metrics::LaunchEvents,
 }
@@ -1288,6 +1291,8 @@ fn prepare_utm_with(
             operation: Some(reservation.clone()),
             phase: Phase::CreatePending,
             utm_import: None,
+            #[cfg(all(test, target_os = "linux"))]
+            checked_stop: None,
             launch_events: crate::metrics::LaunchEvents::default(),
         },
     );
@@ -1610,6 +1615,9 @@ pub(in crate::commands) fn project_apply_confirm(
 #[cfg(all(test, target_os = "linux"))]
 mod linux_checked_stop;
 
+#[cfg(all(test, target_os = "linux"))]
+mod linux_durable_stop;
+
 #[cfg(test)]
 mod fenced_apply_tests {
     use super::*;
@@ -1782,6 +1790,8 @@ mod fenced_apply_tests {
             operation: Some("start".into()),
             phase,
             utm_import: None,
+            #[cfg(all(test, target_os = "linux"))]
+            checked_stop: None,
             launch_events: crate::metrics::LaunchEvents::default(),
         };
         scope.ctx.state.ensure().unwrap();
@@ -2067,6 +2077,8 @@ fn apply_tart_one(
             operation: Some("create".into()),
             phase: Phase::CreatePending,
             utm_import: None,
+            #[cfg(all(test, target_os = "linux"))]
+            checked_stop: None,
             launch_events: crate::metrics::LaunchEvents::default(),
         },
     );
@@ -2358,6 +2370,8 @@ fn apply_micro_one(
                 operation: Some("create".into()),
                 phase: Phase::CreatePending,
                 utm_import: None,
+                #[cfg(all(test, target_os = "linux"))]
+                checked_stop: None,
                 launch_events: crate::metrics::LaunchEvents::default(),
             },
         );
@@ -4525,6 +4539,8 @@ mod readiness_deadline_tests {
             operation: Some("create".into()),
             phase: Phase::Starting,
             utm_import: None,
+            #[cfg(all(test, target_os = "linux"))]
+            checked_stop: None,
             launch_events: crate::metrics::LaunchEvents {
                 provider_started_ms: Some(99),
                 ..Default::default()

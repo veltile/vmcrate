@@ -17,6 +17,8 @@ pub(in crate::backends::micro) mod stop_status;
 
 const LIMIT: u64 = 1024 * 1024;
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(test, derive(serde::Deserialize, serde::Serialize))]
+#[cfg_attr(test, serde(deny_unknown_fields))]
 #[allow(clippy::redundant_pub_crate)]
 pub(crate) struct Key {
     pub(crate) name: String,
@@ -74,7 +76,7 @@ pub(in crate::backends::micro) fn hex(value: &str, len: usize) -> bool {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
-fn hash(bytes: &[u8]) -> String {
+pub(in crate::backends::micro) fn hash(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 
@@ -300,7 +302,11 @@ impl Terminal {
     }
 }
 
-fn ack_hash(k: &Key, nonce: &str, request: [u8; 16]) -> Result<String> {
+pub(in crate::backends::micro) fn ack_hash(
+    k: &Key,
+    nonce: &str,
+    request: [u8; 16],
+) -> Result<String> {
     let id = |s: &str| -> Result<[u8; 16]> {
         if !hex(s, 32) {
             bail!("invalid shutdown attempt/nonce");
@@ -450,7 +456,7 @@ fn owned_disk_record(slot: &File) -> Result<(File, DiskIdentity)> {
     Ok((file, document))
 }
 
-fn mount_id(file: &File) -> Result<u64> {
+pub(in crate::backends::micro) fn mount_id(file: &File) -> Result<u64> {
     use std::os::fd::AsRawFd as _;
     let mut value = std::mem::MaybeUninit::<libc::statx>::zeroed();
     // SAFETY: held descriptor, empty name, and writable statx output; no pathname traversal.
@@ -774,6 +780,8 @@ fn own_history_leaf(machine: &str, leaf: &str) -> bool {
 
 #[cfg(test)]
 pub(in crate::backends::micro) mod durable_admission;
+#[cfg(test)]
+pub(in crate::backends::micro) mod project_stop_row;
 
 #[cfg(test)]
 mod retirement;

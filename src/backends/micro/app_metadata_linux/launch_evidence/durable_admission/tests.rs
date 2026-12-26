@@ -37,7 +37,7 @@ impl Fixture {
             state_dir: scratch.join("state"),
             backend: crate::backends::BackendKind::Micro,
             tart_bin: String::new(),
-            micro_bin: String::new(),
+            micro_bin: "/fixture/vmicro".into(),
             hyperv_powershell: String::new(),
             hyperv_vmconnect: String::new(),
             locale: crate::i18n::Locale::default(),
@@ -61,7 +61,10 @@ impl Fixture {
             private_dir(path)?;
         }
         let marker = app_slot.join("instance.conf");
-        write_record(&marker, marker_text(&key).as_bytes())?;
+        let text = marker_text(&key);
+        write_record(&marker, text.as_bytes())?;
+        let fields = crate::state::parse_conf(&text);
+        let spec = super::super::super::super::checked_stop::launch_spec(&cfg, &key, &fields)?;
         let expected = Expected {
             key,
             operation_id: "1".repeat(32),
@@ -69,7 +72,7 @@ impl Fixture {
             boot_id: current_boot()?,
             pid: 42,
             commit_sha256: "2".repeat(64),
-            spec_sha256: "3".repeat(64),
+            spec_sha256: spec.sha,
             previous: None,
         };
         let mut fixture = Self {
@@ -174,6 +177,11 @@ fn marker_text(key: &Key) -> String {
         ("EXPECTED_DISK_ID".into(), key.disk.clone()),
         ("IMAGE_DIGEST".into(), key.image_digest.clone()),
         ("OWNER_RUN_ID".into(), key.owner.clone()),
+        ("BINARY".into(), "/fixture/vmicro".into()),
+        ("IMAGE".into(), "/fixture/image".into()),
+        ("CPU".into(), "1".into()),
+        ("MEMORY_MB".into(), "512".into()),
+        ("PROJECT_INTENT".into(), "create".into()),
     ]);
     super::super::super::super::conf_text(&fields)
 }

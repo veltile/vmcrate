@@ -23,6 +23,9 @@ use std::os::unix::process::CommandExt as _;
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
+#[allow(clippy::redundant_pub_crate)]
+pub(crate) mod durable;
+
 const STOP_WAIT: Duration = Duration::from_secs(65);
 const OUTPUT_LIMIT: u64 = 1024 * 1024;
 
@@ -104,10 +107,10 @@ fn require_implementation(cfg: &Config, pin: &OsStr) -> Result<()> {
     check_pin(pin)
 }
 
-struct StopSpec<'a> {
-    sha: String,
-    predecessor: Option<(&'a str, &'a str)>,
-    boot: String,
+pub(super) struct StopSpec<'a> {
+    pub(super) sha: String,
+    pub(super) predecessor: Option<(&'a str, &'a str)>,
+    pub(super) boot: String,
 }
 
 fn current_boot() -> Result<String> {
@@ -127,11 +130,17 @@ fn current_boot() -> Result<String> {
     Ok(boot.into())
 }
 
-fn launch_spec<'a>(
+pub(super) fn launch_spec<'a>(
     cfg: &Config,
     key: &Key,
     record: &'a BTreeMap<String, String>,
 ) -> Result<StopSpec<'a>> {
+    if linux_key_from_record(&key.name, record)? != *key
+        || record.get("BINARY").map(String::as_str) != Some(cfg.micro_bin.as_str())
+        || cfg.micro_bin.is_empty()
+    {
+        bail!("checked Stop held app key or configured executable differs");
+    }
     let predecessor = match instance_value(record, "PROJECT_INTENT")? {
         "create"
             if key.disk == key.attempt

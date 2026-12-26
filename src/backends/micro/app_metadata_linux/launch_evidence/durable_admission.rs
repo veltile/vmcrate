@@ -30,11 +30,11 @@ pub(in crate::backends::micro) struct Prior {
     pub(in crate::backends::micro) terminal_sha256: String,
 }
 
-/// Future wiring must construct this from the same held canonical marker,
-/// using the checked driver's shared launch-spec parser (including project
-/// intent, predecessor and configured binary) and its pinned active query.
-/// This isolated module checks exact engine evidence, but is not that parser.
-#[derive(Clone, Debug, Eq, PartialEq)]
+/// Construct from the checked driver's shared held-marker launch-spec parser
+/// and its typed active observation. The journal independently re-derives
+/// the same spec, predecessor, boot, key and configured binary.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
 pub(in crate::backends::micro) struct Expected {
     pub(in crate::backends::micro) key: Key,
     pub(in crate::backends::micro) operation_id: String,
@@ -255,6 +255,7 @@ impl Expected {
 }
 
 struct AppScope<'a> {
+    cfg: &'a Config,
     slot: Slot<'a>,
     marker: Record,
 }
@@ -264,7 +265,7 @@ impl<'a> AppScope<'a> {
         let slot =
             Slot::open(cfg, &expected.key.name, false)?.context("missing active app slot")?;
         let marker = Record::open(&slot.dir, MARKER, MAX_BYTES)?;
-        let scope = Self { slot, marker };
+        let scope = Self { cfg, slot, marker };
         scope.revalidate(expected)?;
         Ok(scope)
     }
@@ -282,6 +283,14 @@ impl<'a> AppScope<'a> {
                 != expected.key
         {
             bail!("foreign app metadata for durable Stop admission");
+        }
+        let spec =
+            super::super::super::checked_stop::launch_spec(self.cfg, &expected.key, &fields)?;
+        if spec.sha != expected.spec_sha256
+            || spec.predecessor != expected.predecessor()
+            || spec.boot != expected.boot_id
+        {
+            bail!("durable Stop held marker spec, predecessor or boot differs");
         }
         Ok(())
     }
@@ -402,6 +411,30 @@ impl Fresh<'_> {
         check_active(cfg, &self.held.scope, &self.held.expected)?;
         self.held.verify_seal(persisted)
     }
+}
+
+/// Read-only whole-project preflight fence. An occupied or aliased
+/// journal entry is HOLD before any sibling's phase write.
+pub(in crate::backends::micro) fn require_vacant(cfg: &Config, key: &Key) -> Result<()> {
+    key.verify()?;
+    let root = open_root(&cfg.state_dir)?.context("missing qualified Stop root")?;
+    if let Some(journal) = directory(&root, JOURNAL)? {
+        let leaf = CString::new(format!(
+            "{}.{}.{}.stop-intent.json",
+            key.name, key.generation, key.attempt
+        ))?;
+        if entry_exists(&journal, &leaf)? {
+            bail!("occupied durable Stop intent; no new admission");
+        }
+        same_inode(
+            &journal,
+            &directory(&root, JOURNAL)?.context("Stop journal disappeared")?,
+        )?;
+    }
+    same_inode(
+        &root,
+        &open_root(&cfg.state_dir)?.context("Stop root disappeared")?,
+    )
 }
 
 /// Exclusive admission under a held project operation lock. Any failure

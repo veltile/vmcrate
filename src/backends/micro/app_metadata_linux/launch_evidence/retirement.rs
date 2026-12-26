@@ -623,4 +623,7 @@ impl<'a> AppRetirement<'a> {
 }
 
 #[cfg(test)]
+mod durable_purge;
+
+#[cfg(test)]
 mod tests;
