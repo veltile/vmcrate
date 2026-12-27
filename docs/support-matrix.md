@@ -1,4 +1,4 @@
-# Support matrix — 0.1.6
+# Support matrix — 0.1.7
 
 One matrix for the release. Evidence labels are used precisely; nothing is
 "supported" beyond what the evidence column states. The implemented tuples come from
@@ -11,23 +11,10 @@ real UTM 5.0.9 installation, with the 0.1.5 release adding the three new UTM
 surfaces live-verified on the same-pin 0.1.5 rebuild (binary `9331f2db…` at
 release pin `cfcf988a`, not the bundle binary `49733e95…`; see the row), alongside the
 earlier preview-scope evidence (stopped import, custody, status, refusal pins).
-0.1.6 is the current release — a robustness-and-hygiene release that changes no
-implemented profile and no surface; both P0 lanes PASS on the 0.1.6 bytes
-(2026-12-26, label `pre-release-lab-2026-12-26 (0.1.6)`): the macOS clean-profile
-lane (`r29-lab-macos/`, 49 steps incl. the 2.664 s cold-helper first-apply and
-the `S08e` direct vmagent-pin extraction) and the Linux nested-KVM lane
-(`r29-lab-linux/`, two cycles incl. the LIVE Destroy 5/5 with the host-side
-re-derivation 69 = 28 + 41 and the live flush-`0x40` ack `features: "0x7d"`);
-both lanes digest-verified the new guest image `sha256:b0c810b6…`, and the
-macOS lane installed the released bundle `veltile-0.1.6-macos-arm64.tar.gz`
-(sha `4f516f0f…`, the license texts inside from the start); the other rows
-stand on their recorded 0.1.5-and-earlier lanes. There is no PRE-release
-UTM lane at 0.1.6 — the 0.1.5 UTM verification stands on the same-pin rebuild
-(binary `9331f2db…` at release pin `cfcf988a`, not the bundle binary
-`49733e95…`),
-and the post-release bundle-byte UTM lane (`r30-lab-utm6/`, 2026-12-26)
-re-verified the unchanged surface on the TRUE 0.1.6 bundle bytes, all
-PASS (see the [0.1.6 notes](releases/0.1.6.md)).
+0.1.7 is the current release — the Linux-robustness release that changes no
+implemented profile and no surface; the evidence below stays on its recorded
+lanes (0.1.6 and earlier bytes) and the labs on the 0.1.7 bytes are pending
+(see the [0.1.7 notes](releases/0.1.7.md)).
 
 ## Implemented profiles
 
@@ -211,4 +198,4 @@ machine:
 
 A profile moves from "NOT verified" to a live-run label only through recorded PASS
 verdicts on the same vmcrate/vmicro artefact pair; release history lives in Git and in
-[docs/releases/](releases/0.1.6.md).
+[docs/releases/](releases/0.1.7.md).
