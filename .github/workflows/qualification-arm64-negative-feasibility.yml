@@ -1,0 +1,109 @@
+name: Hosted ARM64 negative-lane feasibility
+on:
+  push:
+    branches: [ci/qualification-arm64-negative-feasibility-r1]
+permissions:
+  actions: read
+  contents: read
+jobs:
+  preflight:
+    if: >-
+      github.repository == 'veltile/vmcrate' &&
+      github.event_name == 'push' &&
+      github.ref == 'refs/heads/ci/qualification-arm64-negative-feasibility-r1' &&
+      github.event.created == true && github.run_attempt == 1
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 9
+    defaults:
+      run:
+        shell: bash
+    env:
+      PARENT: 739935ef87e57ff8b1c3030c194c6134c3cca056
+      PRODUCT_TREE: 32f26063a0de0cb48fd5959c78149c841516c490
+      PROBE: tools/host-qualification/negative-feasibility/probe.py
+      VERIFY: tools/host-qualification/negative-feasibility/verify.py
+      WORKFLOW: .github/workflows/qualification-arm64-negative-feasibility.yml
+      PRIOR_PROOF: .github/workflows/qualification-app-arm64-owned-gate.yml
+    steps:
+      - name: Checkout exact proof commit
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          path: app
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify first push and unchanged product tree
+        id: scope
+        run: |
+          set -euo pipefail
+          umask 077
+          logs="$RUNNER_TEMP/veltile-arm64-negative-feasibility"
+          mkdir "$logs"
+          test "$GITHUB_REPOSITORY:$GITHUB_REF:$GITHUB_RUN_ATTEMPT:$RUNNER_ENVIRONMENT" = 'veltile/vmcrate:refs/heads/ci/qualification-arm64-negative-feasibility-r1:1:github-hosted'
+          /usr/bin/python3 -I -B -c 'import json,os; d=json.load(open(os.environ["GITHUB_EVENT_PATH"])); assert d["created"] is True and d["forced"] is False and d["deleted"] is False and d["before"]=="0"*40 and d["after"]==os.environ["GITHUB_SHA"]'
+          test "$(uname -s):$(uname -m)" = Linux:aarch64
+          test "$(id -u)" -ne 0
+          grep -Eq '^CapEff:[[:space:]]+0+$' /proc/self/status
+          test "$(git -C app rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git -C app show -s --format=%P HEAD)" = "$PARENT"
+          test -z "$(git -C app status --porcelain=v1 --untracked-files=all)"
+          test "$(git -C app diff --name-status HEAD^ HEAD)" = "$(printf 'A\t%s\n' "$WORKFLOW" "$PROBE" "$VERIFY")"
+          scratch=$(mktemp -d "$RUNNER_TEMP/host-feasibility-index.XXXXXXXX")
+          trap 'rm -f "$scratch/index"; rmdir "$scratch"' EXIT
+          export GIT_INDEX_FILE="$scratch/index"
+          git -C app read-tree HEAD
+          git -C app update-index --force-remove -- "$WORKFLOW" "$PROBE" "$VERIFY" "$PRIOR_PROOF"
+          test "$(git -C app write-tree)" = "$PRODUCT_TREE"
+          printf 'commit %s\nparent %s\nproduct-tree %s\nrun %s\nattempt %s\n' \
+            "$GITHUB_SHA" "$PARENT" "$PRODUCT_TREE" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" > "$logs/identity.txt"
+          git -C app ls-tree HEAD -- "$WORKFLOW" "$PROBE" "$VERIFY" >> "$logs/identity.txt"
+      - name: Observe native root capabilities with no writes
+        id: host
+        run: |
+          set -euo pipefail
+          umask 077
+          logs="$RUNNER_TEMP/veltile-arm64-negative-feasibility"
+          git -C app show "$GITHUB_SHA:$PROBE" | sudo -n /usr/bin/env -i \
+            GITHUB_ACTIONS="$GITHUB_ACTIONS" GITHUB_REPOSITORY="$GITHUB_REPOSITORY" \
+            GITHUB_EVENT_NAME="$GITHUB_EVENT_NAME" GITHUB_REF="$GITHUB_REF" \
+            GITHUB_RUN_ATTEMPT="$GITHUB_RUN_ATTEMPT" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" \
+            GITHUB_SHA="$GITHUB_SHA" GITHUB_RUN_ID="$GITHUB_RUN_ID" \
+            /usr/bin/python3 -I -B - host-read-only > "$logs/host.json"
+      - name: Check exact artifact authorization headers, no downloads
+        id: transport
+        if: ${{ !cancelled() && steps.scope.outcome == 'success' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          umask 077
+          logs="$RUNNER_TEMP/veltile-arm64-negative-feasibility"
+          /usr/bin/python3 -I -B "app/$PROBE" transport-headers > "$logs/transport.json"
+      - name: Verify raw feasibility receipts
+        if: ${{ !cancelled() && steps.host.outcome == 'success' && steps.transport.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          umask 077
+          logs="$RUNNER_TEMP/veltile-arm64-negative-feasibility"
+          /usr/bin/python3 -I -B "app/$VERIFY" \
+            "$logs/host.json" "$logs/transport.json" "$GITHUB_SHA" "$GITHUB_RUN_ID" | tee "$logs/verdict.json"
+      - name: Seal available receipts
+        if: always()
+        run: |
+          set -euo pipefail
+          umask 077
+          logs="$RUNNER_TEMP/veltile-arm64-negative-feasibility"
+          if test -d "$logs"; then
+            cd "$logs"
+            for f in identity.txt host.json transport.json verdict.json; do
+              if test -f "$f"; then sha256sum -- "$f"; fi
+            done > SHA256SUMS
+          fi
+      - name: Upload feasibility only
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: hosted-arm64-negative-feasibility-r1
+          path: ${{ runner.temp }}/veltile-arm64-negative-feasibility
+          if-no-files-found: error
+          retention-days: 7
